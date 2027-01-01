@@ -818,6 +818,28 @@ function completionFacts(entities: any): void {
 }
 
 
+const HASHED = /\{(?:md5|sha\d+)(?::hex)?\}/
+
+// The plugins of the binary feature that an upload in parts needs.
+function partsPlugins({ part, complete }: PartsSession): string[] {
+  const texts = [part.fields, complete?.fields, complete?.item]
+    .flatMap((one): any[] => 'string' === typeof one ? [one] : Object.values(one ?? {}))
+  return [PARTS_PLUGIN, ...('link' === part.bytes.kind ? ['indirect'] : []),
+    ...(texts.some((text) => HASHED.test(text)) ? ['digest'] : [])]
+}
+
+
+// What the operations of an upload in parts require of the caller.
+function partsRequired(ent: any, session: PartsSession, entities: any): OpShapeItem[] {
+  return [session.part, session.complete, session.held].flatMap((one) => null == one ? [] : [one])
+    .map((one) => {
+      const owner = sessionOwner(ent, entities, one)
+      return exampleRequired(onlyPoints(owner, one.op, sessionPoints(owner, one)), one.op)
+        .filter((it: OpShapeItem) => one.args?.includes(it.name))
+    }).reduce(withMore, [])
+}
+
+
 // A read takes a part by the link it hands out, and never by a body.
 function partBytes(points: any[], opname: string): PartBytes | undefined {
   const takes = points.map((pt): PartBytes | undefined => {
@@ -1504,6 +1526,13 @@ function exampleReach(entity: any, opname: string): { items: OpShapeItem[], pt: 
 }
 
 
+// Whether the plain create that an example shows opens an upload in parts.
+function opensUpload(ent: any): boolean {
+  const { pt } = exampleReach(ent, 'create')
+  return null != pt && '' === pointAction(pt) && true !== pt.fact?.completes
+}
+
+
 function entityIdField(ent: any): string | null {
   if (null == ent) {
     return null
@@ -2046,6 +2075,8 @@ export {
   linkedSlotOptions,
   MODEL_META,
   PARTS_PLUGIN,
+  partsPlugins,
+  partsRequired,
   SESSION_DIALECT,
   SESSION_OPS,
   isParts,
@@ -2068,6 +2099,7 @@ export {
   completionFacts,
   exampleView,
   exampleReach,
+  opensUpload,
   exampleRequired,
   entityIdField,
   entityDataIdField,

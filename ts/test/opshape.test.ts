@@ -2157,6 +2157,35 @@ describe('the arguments of a call through a binary handle', () => {
     upload.session.active = false
     deepStrictEqual(names(entityMatchItems(upload)), ['id'])
   })
+
+  test('the example of an upload in parts gives what its operations leave open and its create does not take', () => {
+    const entity = (name: string, op: any, more: any = {}): any => ({ Name: name[0].toUpperCase() + name.slice(1), name,
+      id: { field: 'id', name: 'id' }, fields: { id: { n: 'id', t: '`$STRING`' } }, ...more,
+      op: Object.fromEntries(Object.entries<any>(op).map(([key, point]) => [key, { name: key, points: [point] }])) })
+    const upload_id = arg('param', 'upload_id', true)
+    const region = arg('header', 'x_region', true)
+    const parts: any = {
+      upload: entity('upload', {
+        create: { g: { query: [arg('query', 'folder', true)] }, q: { exist: ['folder'] }, bf: ['title'] },
+        update: { g: { params: [id], query: [arg('query', 'folder', true)], header: [region] },
+          q: { exist: ['id', 'folder', 'x_region'] }, bf: ['parts', 'note', 'lang'], br: ['parts', 'note'] },
+        remove: { g: { params: [id], header: [arg('header', 'x_reason', true)] }, q: { exist: ['id', 'x_reason'] } },
+      }, { session: { active: true, dialect: 'parts',
+        part: { entity: 'part', op: 'create', fields: { upload_id: 'id', no: '{number}' } },
+        complete: { op: 'update', list: 'parts' }, abort: { op: 'remove' },
+        held: { entity: 'part', op: 'list', fields: { upload_id: 'id' } } } }),
+      part: entity('part', {
+        create: { g: { params: [upload_id, arg('param', 'no', true)], query: [arg('query', 'dry', false)],
+          header: [arg('header', 'x_trace', true)] }, q: { exist: ['upload_id', 'no', 'x_trace'] }, rb: BIN },
+        list: { g: { params: [upload_id], query: [arg('query', 'view', true)], header: [region] },
+          q: { exist: ['upload_id', 'view', 'x_region'] } },
+      }),
+    }
+    deepStrictEqual(names(sessionMatchItems(parts.upload, { parts })), ['x_trace', 'note', 'x_region', 'view'])
+    deepStrictEqual(sessionMatchItems(parts.upload), [], 'the entity of a target that sends none')
+    parts.part.op.list.active = false
+    deepStrictEqual(names(sessionMatchItems(parts.upload, { parts })), ['x_trace', 'note', 'x_region'])
+  })
 })
 
 

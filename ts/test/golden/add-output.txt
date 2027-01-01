@@ -1076,7 +1076,7 @@ src/cmp/js/TestLive_js.ts c6282b16f6fc
 src/cmp/js/TestMain_js.ts 8b45d4d8db1a
 src/cmp/js/Test_js.ts 212a62b03e50
 src/cmp/js/Wording_js.ts 19c38aef34e8
-src/cmp/js/fileexample_js.ts 344e5f98187c
+src/cmp/js/fileexample_js.ts c4055d7b3f17
 src/cmp/js/fragment/Config.data.fragment.js 538019a213dd
 src/cmp/js/fragment/Config.fragment.js 913fc90a06ca
 src/cmp/js/fragment/Direct.test.fragment.js dd18adf0ba10
@@ -2574,7 +2574,7 @@ src/cmp/ts/Package_ts.ts a73d048b75ae
 src/cmp/ts/PrepareAuth_ts.ts 9d11feb9ce75
 src/cmp/ts/ReadmeEntity_ts.ts 5bf05d1f89d9
 src/cmp/ts/ReadmeExampleTest_ts.ts 12829706c57a
-src/cmp/ts/ReadmeExamplesTest_ts.ts 1e59dca21c5c
+src/cmp/ts/ReadmeExamplesTest_ts.ts 88fcba4f9ef2
 src/cmp/ts/ReadmeExplanation_ts.ts b4826fdb74b9
 src/cmp/ts/ReadmeHowto_ts.ts 1d1d4481c536
 src/cmp/ts/ReadmeInstall_ts.ts 45f7a559d8d1
@@ -2595,7 +2595,7 @@ src/cmp/ts/TestLive_ts.ts c397a3ab3b8d
 src/cmp/ts/TestMain_ts.ts 8b45d4d8db1a
 src/cmp/ts/Test_ts.ts e5c125bcc0dd
 src/cmp/ts/Wording_ts.ts f26359b62cac
-src/cmp/ts/fileexample_ts.ts 6dddbcb96210
+src/cmp/ts/fileexample_ts.ts 6d85c9f79a51
 src/cmp/ts/fragment/Config.data.fragment.ts 074818a17765
 src/cmp/ts/fragment/Config.fragment.ts e74268151c6e
 src/cmp/ts/fragment/Direct.test.fragment.ts 67fdd13e5495

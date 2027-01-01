@@ -282,7 +282,6 @@ class SourceCursor {
   async release(): Promise<void> {
     const reader = this.#reader
     this.#reader = undefined
-    this.#held = undefined
     this.failed = true
     try {
       await reader?.return?.(undefined)

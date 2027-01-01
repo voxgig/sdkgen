@@ -35,6 +35,8 @@ exports.entityActions = entityActions;
 exports.entitySlots = entitySlots;
 exports.linkFact = linkFact;
 exports.linkedSlotOptions = linkedSlotOptions;
+exports.partsPlugins = partsPlugins;
+exports.partsRequired = partsRequired;
 exports.isParts = isParts;
 exports.warnSessionsOff = warnSessionsOff;
 exports.shipsPlugin = shipsPlugin;
@@ -55,6 +57,7 @@ exports.pointRequestShape = pointRequestShape;
 exports.completionFacts = completionFacts;
 exports.exampleView = exampleView;
 exports.exampleReach = exampleReach;
+exports.opensUpload = opensUpload;
 exports.exampleRequired = exampleRequired;
 exports.entityIdField = entityIdField;
 exports.entityDataIdField = entityDataIdField;
@@ -663,6 +666,23 @@ function completionFacts(entities) {
         }
     });
 }
+const HASHED = /\{(?:md5|sha\d+)(?::hex)?\}/;
+// The plugins of the binary feature that an upload in parts needs.
+function partsPlugins({ part, complete }) {
+    const texts = [part.fields, complete?.fields, complete?.item]
+        .flatMap((one) => 'string' === typeof one ? [one] : Object.values(one ?? {}));
+    return [PARTS_PLUGIN, ...('link' === part.bytes.kind ? ['indirect'] : []),
+        ...(texts.some((text) => HASHED.test(text)) ? ['digest'] : [])];
+}
+// What the operations of an upload in parts require of the caller.
+function partsRequired(ent, session, entities) {
+    return [session.part, session.complete, session.held].flatMap((one) => null == one ? [] : [one])
+        .map((one) => {
+        const owner = sessionOwner(ent, entities, one);
+        return exampleRequired(onlyPoints(owner, one.op, sessionPoints(owner, one)), one.op)
+            .filter((it) => one.args?.includes(it.name));
+    }).reduce(withMore, []);
+}
 // A read takes a part by the link it hands out, and never by a body.
 function partBytes(points, opname) {
     const takes = points.map((pt) => {
@@ -1208,6 +1228,11 @@ function exampleReach(entity, opname) {
             .filter((it) => !it.optional)),
         pt,
     };
+}
+// Whether the plain create that an example shows opens an upload in parts.
+function opensUpload(ent) {
+    const { pt } = exampleReach(ent, 'create');
+    return null != pt && '' === pointAction(pt) && true !== pt.fact?.completes;
 }
 function entityIdField(ent) {
     if (null == ent) {

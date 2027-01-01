@@ -2,9 +2,9 @@ import { each } from 'jostraca'
 import { canonScalarKey } from './canonType'
 import {
   activeArgs, bodyFieldNames, entityDataIdField, entityIdField, entitySession, exampleView, exampleReach,
-  exampleRequired, opParams, opRequestShape, ownPoint, selectablePoints, slotCall, withMore,
+  exampleRequired, isParts, opParams, opRequestShape, ownPoint, partsRequired, selectablePoints, slotCall, withMore,
 } from './opShape'
-import type { BinarySlot, OpShapeItem, SlotWay } from './opShape'
+import type { BinarySlot, OpShapeItem, SlotOptions, SlotWay } from './opShape'
 import { isCredentialArg } from './sentArg'
 import { pointSegments, pointTerminalParam } from './pointPath'
 import { entityListVar, exampleVarName } from './naming'
@@ -132,9 +132,14 @@ function slotCallItems(ent: any, slot: BinarySlot, way: SlotWay): OpShapeItem[] 
 
 
 // What an upload session's example gives its entity's match: each argument its send requires,
-// but for the path, which the record its create answered fills.
-function sessionMatchItems(ent: any): OpShapeItem[] {
-  const session = entitySession(ent)
+// but for the path, which the record its create answered fills, or, for one in parts, all that
+// its create took.
+function sessionMatchItems(ent: any, opts: SlotOptions = {}): OpShapeItem[] {
+  const session = entitySession(ent, opts)
+  if (null != session && isParts(session)) {
+    const given = [ent.id?.name ?? 'id', ...fileCallItems(ent, 'create').map((it) => it.name)]
+    return partsRequired(ent, session, opts.parts).filter((it) => !given.includes(it.name))
+  }
   return null == session ? [] : [session.offset, session.append].map((op) => {
     const { params = [] } = activeArgs(exampleReach(ent, op).pt?.g)
     return requiredItems(ent, op).filter((it: any) => !params.some((p: any) => p.n === it.name))

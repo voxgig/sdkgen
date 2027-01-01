@@ -2103,15 +2103,17 @@ pub fn main() void {
   })
 
 
-  for (const [what, dir, extra, unseeded] of [
-    ['a file example whose record is not seeded', 'ts-readme-unseeded-file', matchSlotModel(), unseededFile],
-    ['a mock client that does not seed the record it loads', 'ts-readme-unseeded-mock', soleOp('load', 'STRING'), unseededMock],
-  ] as const) {
+  for (const [what, dir, extra, unseeded, features] of [
+    ['a file example whose record is not seeded', 'ts-readme-unseeded-file', matchSlotModel, unseededFile],
+    ['a mock client that does not seed the record it loads', 'ts-readme-unseeded-mock', () => soleOp('load', 'STRING'), unseededMock],
+    ['an example of an upload in parts whose record is not there', 'ts-readme-unseeded-parts',
+      () => laneModel('ts', lanePlugins('ts')), unseededParts, ['test', 'log', 'binary']],
+  ] as [string, string, () => string, (readme: string) => string, string[]?][]) {
     test('typescript: the README example tests fail ' + what, async () => {
       ok(Fs.existsSync(TSC), 'no local typescript — run `npm install`')
 
       const sdkroot = Path.join(tmp, dir, 'ts')
-      const files = await generateTo('ts', sdkroot, extra, undefined, { top: true })
+      const files = await generateTo('ts', sdkroot, extra(), features, { top: true })
       linkDeps(sdkroot)
       Fs.appendFileSync(Path.join(sdkroot, 'README.md'), unseeded(String(files['README.md'])))
 
@@ -18208,6 +18210,14 @@ function unseededMock(readme: string): string {
   const copy = example.replace('test01', 'test_none')
   ok(1 < example.split('test01').length - 1, 'the README has no test-mode example that seeds and loads a record:\n' + example)
   return '\n' + copy + '\n'
+}
+
+
+// An upload in parts of a record that nothing created.
+function unseededParts(): string {
+  return '\n```ts\nconst client = new DemoSDK({ feature: { binary: { active: true } } })\n' +
+    'const crate = client.Crate()\ncrate.match({ id: \'crate_none\' })\n' +
+    'await crate.send(client.binary.bytes(new Uint8Array([1, 2, 3, 4])))\n```\n'
 }
 
 

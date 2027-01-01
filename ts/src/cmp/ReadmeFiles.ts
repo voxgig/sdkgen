@@ -5,10 +5,10 @@ import { KIT, getModelPath } from '../types'
 import { atTier } from '../helpers/codec'
 import { codeCell } from '../helpers/doctext'
 import {
-  SESSION_DIALECT, carriedItems, carriedUses, entitySession, entitySlots, handlePoints, linkFact,
-  shipsPlugin, slotMedia,
+  PARTS_PLUGIN, SESSION_DIALECT, carriedItems, carriedUses, entityCollection, entitySession, entitySlots,
+  handlePoints, isParts, linkFact, opensUpload, partsPlugins, shipsPlugin, slotMedia,
 } from '../helpers/opShape'
-import type { BinarySlot, OpShapeItem, SlotWay } from '../helpers/opShape'
+import type { BinarySlot, OpShapeItem, PartsSession, SlotWay } from '../helpers/opShape'
 import { fileCallItems, isIfMatch, sessionMatchItems, slotMatchItems } from '../helpers/opExample'
 import { featureDocs, codeList } from './FeatureDocs'
 import { optionPath } from '../helpers/optionkey'
@@ -74,10 +74,11 @@ const LINK_WAYS: SlotWay[] = ['read', 'write']
 // The handle methods a target's SDK carries: the two of core, then what the
 // binary feature and the plugins the project turned on add. `links` holds the
 // ways in which its handles move bytes by a link, where they do, and `sessions`
-// the dialects in which a link can open an upload session for them.
+// the dialects in which a link can open an upload session for them. `parts` holds
+// the entities, where one of them can send a file in parts.
 function fileMethods(model: any, target: any): {
   feature: boolean, plugins: string[], methods: (FileMethod | PluginMethod)[], links?: SlotWay[],
-  sessions?: string[]
+  sessions?: string[], parts?: any
 } {
   const feature = featureDocs(model, target).some((f: any) => 'binary' === f.name)
   const active: any = !feature ? {} : getModelPath(model,
@@ -95,6 +96,7 @@ function fileMethods(model: any, target: any): {
       links: LINK_WAYS,
       sessions: [...SESSION_DIALECT].filter(([, { plugin }]) => plugins.includes(plugin)).map(([dialect]) => dialect),
     }),
+    ...(!plugins.includes(PARTS_PLUGIN) ? {} : { parts: entityCollection(model) }),
   }
 }
 
@@ -186,6 +188,11 @@ function coreSentence(lang: FileLang, feature: boolean, token: boolean, linked: 
 const HANDLE_ARGS = `The entity's match
 gives the endpoint's arguments: path parameters, which the record can give
 too, and any in the query, a header or a cookie.`
+
+
+const PARTS_ARGS = `Each
+takes its arguments from the entity's record, from what the entity was created
+or loaded with, and from its match.`
 
 
 // Follows an example that gives If-Match `*`.
@@ -544,22 +551,37 @@ ${lang.resume}
 const ReadmeRefSession = cmp(function ReadmeRefSession(props: any) {
   const { target, entity, ctx$ } = props
   const lang: FileLang = props.lang
-  const session = entitySession(entity)
+  const { plugins, parts: entities } = fileMethods(ctx$.model, target)
+  const session = entitySession(entity, { parts: entities })
+  const parts = null != session && isParts(session) ? session : undefined
   const dialect = null == session ? undefined : SESSION_DIALECT.get(session.dialect)
+  const needs = null != parts ? partsPlugins(parts) : null == dialect ? undefined : [dialect.plugin]
 
-  if (null == lang.session || null == dialect || !atTier(target, 'encoded') ||
-    !fileMethods(ctx$.model, target).plugins.includes(dialect.plugin)) {
+  if (null == lang.session || null == needs || !atTier(target, 'encoded') ||
+    !needs.every((plugin) => plugins.includes(plugin))) {
     return
   }
 
   const m = lang.session
+  const words = null == parts ? {
+    form: dialect!.name, runs: 'the entity\'s own operations', of: 'request. ' + HANDLE_ARGS, one: 'append',
+    note: `${m.send.name} finishes only when the server confirms the whole upload, and
+after a failed append it reads the offset the server holds and carries on
+from there; the feature's \`session.attempts\` option bounds a whole
+${m.send.name}, counting both the failures in a row and each offset the server
+moves back. `, end: '',
+  } : {
+    form: 'numbered parts', runs: 'the API\'s operations', of: 'call. ' + PARTS_ARGS, one: 'part',
+    note: partsNote(parts, m), end: null == parts.abort ? '' : ` To give the upload up instead,
+call ${callOf(parts.abort)}.`,
+  }
 
   Content(`### Upload session
 
 This entity is an upload session: an upload that survives a broken
-connection, in ${dialect.name}.
-Beside its operations it has three methods, which drive the upload through the entity's own operations, so
-every pipeline hook and every active feature applies to each request. ${HANDLE_ARGS}
+connection, in ${words.form}.
+Beside its operations it has three methods, which drive the upload through ${words.runs}, so
+every pipeline hook and every active feature applies to each ${words.of}
 
 | Method | Resolves to | Description |
 | --- | --- | --- |
@@ -570,27 +592,51 @@ every pipeline hook and every active feature applies to each request. ${HANDLE_A
   }
 
   Content(`
-${m.send.name} finishes only when the server confirms the whole upload, and
-after a failed append it reads the offset the server holds and carries on
-from there; the feature's \`session.attempts\` option bounds a whole
-${m.send.name}, counting both the failures in a row and each offset the server
-moves back. A resumed session refuses, with \`binary_resume_invalid\`
-before any append, content whose size differs from the session's, or whose
+${words.note}A resumed session refuses, with \`binary_resume_invalid\`
+before any ${words.one}, content whose size differs from the session's, or whose
 bytes up to the token's offset, where they can be read again, differ from
-those the token binds.
+those the token binds.${words.end}
 
 `)
 
-  if (null != lang.sessionExample) {
+  if (null != lang.sessionExample && (null == parts || opensUpload(entity))) {
     Content(`Send content, and resume the upload from its token:
 
 \`\`\`${lang.fence}
 ${lang.sessionExample}
 \`\`\`
 
-${tagNote([...fileCallItems(entity, 'create'), ...sessionMatchItems(entity)])}`)
+${tagNote([...fileCallItems(entity, 'create'), ...sessionMatchItems(entity, { parts: entities })])}`)
   }
 })
+
+
+function callOf(call: { op: string, action?: string, accessor?: string }): string {
+  return callCell(call) + (null == call.accessor ? '' : ' of ' + codeCell(call.accessor))
+}
+
+
+// What an upload in parts calls, how large its parts are, and what goes again.
+function partsNote({ part, complete, held, size }: PartsSession, m: Record<SessionMethod, FileMethodDoc>): string {
+  const { part: fixed, min, max, multiple, count } = size ?? {}
+  const limited = [min, max, multiple, count].some((limit) => null != limit)
+  return [
+    `${m.send.name} cuts the content into parts and calls ${callOf(part)} for each` +
+    ('link' === part.bytes.kind ? ', and uploads the part to the link that it answers with.' : '.'),
+    null == complete ? 'The last part completes the upload.' :
+      `Once every part is there, it calls ${callOf(complete)}, which completes the upload.`,
+    'number' === typeof fixed ? `Each part but the last has ${fixed} bytes.` :
+      'Each part but the last is as large as ' + (null != fixed ? `the record's ${codeCell(fixed)} says.` :
+        'the feature\'s `session.chunk` option says' + (limited ? ', within the limits of the API.' : '.')),
+    'A part that fails goes again, until as many attempts in a row have failed as the',
+    'feature\'s `session.attempts` option allows.',
+    ...(null == complete || null == held ? [] : [
+      `Where the API refuses to complete the upload, each part that ${callOf(held)} does not name goes again, once.`]),
+    '',
+    `Where the upload fails for good, pass what ${m.token.name} answers to ${m.resume.name}, in this client`,
+    `or another: its ${m.send.name} with the same content sends the rest. `,
+  ].join('\n')
+}
 
 
 // The README's look at one entity's files: what its slots are, and one call.

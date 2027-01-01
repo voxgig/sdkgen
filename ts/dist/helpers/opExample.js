@@ -126,9 +126,14 @@ function slotCallItems(ent, slot, way) {
     return fileCallItems({ ...ent, op: { ...ent.op, [op]: { ...ent.op?.[op], points } } }, op, (0, opShape_1.entityIdField)(ent));
 }
 // What an upload session's example gives its entity's match: each argument its send requires,
-// but for the path, which the record its create answered fills.
-function sessionMatchItems(ent) {
-    const session = (0, opShape_1.entitySession)(ent);
+// but for the path, which the record its create answered fills, or, for one in parts, all that
+// its create took.
+function sessionMatchItems(ent, opts = {}) {
+    const session = (0, opShape_1.entitySession)(ent, opts);
+    if (null != session && (0, opShape_1.isParts)(session)) {
+        const given = [ent.id?.name ?? 'id', ...fileCallItems(ent, 'create').map((it) => it.name)];
+        return (0, opShape_1.partsRequired)(ent, session, opts.parts).filter((it) => !given.includes(it.name));
+    }
     return null == session ? [] : [session.offset, session.append].map((op) => {
         const { params = [] } = (0, opShape_1.activeArgs)((0, opShape_1.exampleReach)(ent, op).pt?.g);
         return requiredItems(ent, op).filter((it) => !params.some((p) => p.n === it.name));
