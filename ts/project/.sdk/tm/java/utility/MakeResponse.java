@@ -39,21 +39,26 @@ final class MakeResponse {
 
     spec.step = "response";
 
-    utility.resultBasic.apply(ctx);
-    utility.resultHeaders.apply(ctx);
-    utility.resultBody.apply(ctx);
+    try {
+      utility.resultBasic.apply(ctx);
+      utility.resultHeaders.apply(ctx);
+      utility.resultBody.apply(ctx);
 
-    // GraphQL reports failures as a top-level `errors` array under HTTP 200,
-    // so resultBasic's status check never sees them. Lift them here, before
-    // the response transform tries to unwrap data that is not there.
-    utility.graphqlErrors.apply(ctx);
+      // GraphQL reports failures as a top-level `errors` array under HTTP 200,
+      // so resultBasic's status check never sees them. Lift them here, before
+      // the response transform tries to unwrap data that is not there.
+      utility.graphqlErrors.apply(ctx);
 
-    utility.transformResponse.apply(ctx);
+      utility.transformResponse.apply(ctx);
 
-    // A transfer that goes on from what this answer holds, such as a link.
-    Object answered = ctx.ctrl.transfer == null ? null : ctx.ctrl.transfer.get("answered");
-    if (result.err == null && answered instanceof Consumer) {
-      ((Consumer<Context>) answered).accept(ctx);
+      // A transfer that goes on from what this answer holds, such as a link.
+      Object answered = ctx.ctrl.transfer == null ? null : ctx.ctrl.transfer.get("answered");
+      if (result.err == null && answered instanceof Consumer) {
+        ((Consumer<Context>) answered).accept(ctx);
+      }
+    }
+    catch (RuntimeException err) {
+      throw MakeRequest.abortError(ctx, err);
     }
 
     if (result.err == null) {

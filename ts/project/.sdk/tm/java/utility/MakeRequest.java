@@ -12,7 +12,7 @@ import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.utility.struct.Struct;
 
 @SuppressWarnings({"unchecked"})
-final class MakeRequest {
+public final class MakeRequest {
 
   private MakeRequest() {}
 
@@ -75,13 +75,8 @@ final class MakeRequest {
       fetchErr = err;
     }
 
-    // A request that failed once its signal was done failed because of it,
-    // whatever the transport threw for it.
-    if (fetchErr != null && ctx.ctrl.cancelled()) {
-      response.err = ctx.makeError("request_aborted", "request aborted");
-    }
-    else if (fetchErr != null) {
-      response.err = fetchErr;
+    if (fetchErr != null) {
+      response.err = abortError(ctx, fetchErr);
     }
     else if (fetched == null) {
       Map<String, Object> resmap = new LinkedHashMap<>();
@@ -113,5 +108,13 @@ final class MakeRequest {
     ctx.response = response;
 
     return response;
+  }
+
+  /**
+   * A request that failed once its signal was done failed because of it,
+   * whatever the transport threw for it.
+   */
+  public static RuntimeException abortError(Context ctx, RuntimeException err) {
+    return ctx.ctrl.cancelled() ? ctx.makeError("request_aborted", "request aborted") : err;
   }
 }

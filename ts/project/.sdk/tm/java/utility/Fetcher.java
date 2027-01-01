@@ -581,7 +581,10 @@ public final class Fetcher {
 
     HttpRequest.Builder reqb;
     try {
-      reqb = HttpRequest.newBuilder(URI.create(fullurl)).method(method, bodyPublisher);
+      reqb = HttpRequest.newBuilder(URI.create(fullurl));
+      // A publisher of nothing states a length of 0, which a GET has no use for.
+      reqb = "GET".equals(method) && 0 == bodyPublisher.contentLength() ? reqb.GET()
+          : reqb.method(method, bodyPublisher);
     }
     catch (RuntimeException e) {
       throw new RuntimeException("fetch: invalid url: " + fullurl, e);

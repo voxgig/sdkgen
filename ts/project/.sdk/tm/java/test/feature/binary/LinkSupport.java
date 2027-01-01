@@ -135,7 +135,7 @@ final class LinkSupport {
   }
 
   // The slot's handle, by its link alone but where an operation moves as many bytes as
-  // `direct` itself. An SDK whose model has no slot ships no handle, so the classes of it
+  // `direct` itself, or any number where that is none. An SDK whose model has no slot ships no handle, so the classes of it
   // are those of one that the entity makes.
   static Object handle(ProjectNameSDK client, SdkEntity ent, LinkSlot ref, List<Object> ways,
       Object session, Object direct) throws Exception {
@@ -148,7 +148,7 @@ final class LinkSupport {
     boolean reads = "read".equals(ref.way());
     String op = direct == null ? null : directOps(ref).get(0);
     Object def = create(made, "SlotDef", ref.slot(), reads ? op : null, reads ? null : op,
-        direct == null ? null : (Object) CorpusCase.count(direct), links);
+        direct instanceof Number ? (Object) CorpusCase.count(direct) : null, links);
     return create(made, "BinaryHandle", ent, client.getUtility().makeContext.apply(
         CorpusCase.map("entity", ent), client.getRootCtx()), Map.of(ref.slot(), def), ref.slot());
   }

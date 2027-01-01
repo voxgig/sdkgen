@@ -1,6 +1,6 @@
 package JAVAPACKAGE.sdktest;
 
-// The API of a shared case of uploads in parts: what it holds each request against, and
+// The API of a shared case of an upload in numbered parts: what it holds each request against, and
 // what it answers where the case does not say it.
 
 import static JAVAPACKAGE.sdktest.BinaryTest.mapOf;
@@ -74,7 +74,7 @@ abstract class PartsApi extends PartsUploads {
     return Arrays.copyOfRange(body, from, to);
   }
 
-  private static Map<String, Object> searched(String query) {
+  static Map<String, Object> searched(String query) {
     Map<String, Object> out = new LinkedHashMap<>();
     for (String pair : query.isEmpty() ? new String[0] : query.split("&")) {
       String[] parts = pair.split("=", 2);
@@ -138,7 +138,7 @@ abstract class PartsApi extends PartsUploads {
         .max(Comparator.comparingInt((point) -> asks(point).size())).orElse(Map.of());
   }
 
-  private static List<Object> asks(Map<String, Object> point) {
+  static List<Object> asks(Map<String, Object> point) {
     return list(mapOf(point, "select").get("exist"));
   }
 
@@ -147,7 +147,7 @@ abstract class PartsApi extends PartsUploads {
         .filter((arg) -> name.equals(member(arg, "name"))).findFirst().orElse(null);
   }
 
-  private static String wireOf(Object arg, String name) {
+  static String wireOf(Object arg, String name) {
     return member(arg, "orig") == null ? name : (String) member(arg, "orig");
   }
 
@@ -179,11 +179,11 @@ abstract class PartsApi extends PartsUploads {
         this.uploads++;
         this.entries = new ArrayList<>();
         this.made = null;
-        this.record = recordOf("up-" + this.uploads, res.get("record"));
+        this.record = recordOf(this.entity, this.kase, "up-" + this.uploads, res.get("record"));
         return recorded(point, this.record, headers);
       case "load":
-        this.record = merged(this.opening,
-            recordOf(this.record.get(this.field), res.get("record")));
+        this.record = merged(this.opening, recordOf(this.entity, this.kase,
+            this.record.get(this.field), res.get("record")));
         return recorded(point, this.record, headers);
       case "complete":
         this.made = (Map<String, Object>) changed(this.complete.get("entity") == null
@@ -212,13 +212,25 @@ abstract class PartsApi extends PartsUploads {
     return unquoted(entry instanceof Map ? entry : map("tag", entry));
   }
 
-  private static Object unquoted(Object node) {
+  static Object unquoted(Object node) {
     if (node instanceof Map) {
       Map<String, Object> out = merged(node);
       out.replaceAll((name, value) -> unquoted(value));
       return out;
     }
     return node instanceof String ? ((String) node).replace("\"", "") : node;
+  }
+
+  // States a link for a part's bytes where the model says that a record has it.
+  static void linked(String entity, Map<String, Object> record, Object links, String url) {
+    Object slot = mapOf(mapOf(factsOf(entity), "part"), "bytes").get("slot");
+    Object link = list(links).stream().filter((one) -> "write".equals(member(one, "dir"))
+        && slot.equals(member(one, "slot"))).findFirst().orElseThrow();
+    RunnerSupport.place(record, (String) member(link, "url"), url, true);
+    if (member(link, "expires") != null) {
+      RunnerSupport.place(record, (String) member(link, "expires"),
+          Instant.now().plusSeconds(3600).toString(), true);
+    }
   }
 
   private Map<String, Object> answered(Map<String, Object> req, Map<String, Object> point,
@@ -243,15 +255,8 @@ abstract class PartsApi extends PartsUploads {
         : item instanceof String ? at.apply(item) : listed);
     this.made = own ? record : this.made;
     if ("ask".equals(req.get("op"))) {
-      Object link = list(point.get("links")).stream().filter((one) ->
-          "write".equals(member(one, "dir")) && mapOf(this.part, "bytes").get("slot")
-              .equals(member(one, "slot"))).findFirst().orElseThrow();
       this.url = CorpusCase.ORIGIN.get("far") + "/parts/" + n + "?sig=" + signature(n);
-      RunnerSupport.place(record, (String) member(link, "url"), this.url, true);
-      if (member(link, "expires") != null) {
-        RunnerSupport.place(record, (String) member(link, "expires"),
-            Instant.now().plusSeconds(3600).toString(), true);
-      }
+      linked(this.entity, record, point.get("links"), this.url);
     }
     return recorded(point, record, headers);
   }

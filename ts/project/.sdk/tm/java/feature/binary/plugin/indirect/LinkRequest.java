@@ -28,6 +28,7 @@ import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.feature.binary.BinarySession;
 import JAVAPACKAGE.utility.CallerFetchError;
 import JAVAPACKAGE.utility.Fetcher;
+import JAVAPACKAGE.utility.MakeRequest;
 import JAVAPACKAGE.utility.Media;
 import JAVAPACKAGE.utility.Option;
 import JAVAPACKAGE.utility.Origin;
@@ -297,7 +298,7 @@ final class LinkRequest {
       ctx.result.ok = true;
     }
     catch (RuntimeException thrown) {
-      ctx.ctrl.err = refusal(ctx, ctx.ctrl.cancelled() ? aborted(ctx) : thrown);
+      ctx.ctrl.err = refusal(ctx, MakeRequest.abortError(ctx, thrown));
       if (!Boolean.FALSE.equals(ctx.ctrl.throwing)) {
         throw ctx.ctrl.err;
       }

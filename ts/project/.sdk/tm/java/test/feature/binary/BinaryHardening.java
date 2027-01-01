@@ -1304,16 +1304,15 @@ final class BinaryHardening {
   // The first byte each request to the early listener asked for, "" for none.
   private static final List<String> ASKED = Collections.synchronizedList(new ArrayList<>());
 
-  // A raw listener that declares a whole file, sends part of it, and closes;
-  // a range is answered whole, as a 206.
-  private static String earlyBase(String media) throws Exception {
+  // A raw listener, which answers each connection on a thread of its own.
+  private static String rawBase(Consumer<Socket> answer) throws Exception {
     ServerSocket server = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
     OPEN.add(server);
     Thread accept = new Thread(() -> {
       while (!server.isClosed()) {
         try {
           Socket socket = server.accept();
-          new Thread(() -> early(socket, media)).start();
+          new Thread(() -> answer.accept(socket)).start();
         }
         catch (IOException err) {
           return;
@@ -1325,17 +1324,42 @@ final class BinaryHardening {
     return "http://127.0.0.1:" + server.getLocalPort();
   }
 
+  private static String earlyBase(String media) throws Exception {
+    return rawBase((socket) -> early(socket, media));
+  }
+
+  private static String headOf(Socket socket) throws IOException {
+    InputStream in = socket.getInputStream();
+    StringBuilder head = new StringBuilder();
+    while (!head.toString().endsWith("\r\n\r\n")) {
+      int b = in.read();
+      if (b < 0) {
+        throw new IOException("the client went first");
+      }
+      head.append((char) b);
+    }
+    return head.toString();
+  }
+
+  // Answers an upload without reading it, and closes: 200 below /done, else 413.
+  private static void unread(Socket socket) {
+    try (Socket one = socket) {
+      String said = headOf(one).contains(" /done/") ? "200 OK" : "413 Content Too Large";
+      one.getOutputStream().write(("HTTP/1.1 " + said + "\r\ncontent-type: application/json"
+          + "\r\ncontent-length: 2\r\n\r\n{}").getBytes(StandardCharsets.ISO_8859_1));
+      one.shutdownOutput();
+      Thread.sleep(300);
+    }
+    catch (Exception err) {
+      // The client went first.
+    }
+  }
+
+  // Declares a whole file, sends part of it, and closes; a range is answered whole, as
+  // a 206.
   private static void early(Socket socket, String media) {
     try (Socket one = socket) {
-      InputStream in = one.getInputStream();
-      StringBuilder head = new StringBuilder();
-      while (!head.toString().endsWith("\r\n\r\n")) {
-        int b = in.read();
-        if (b < 0) {
-          return;
-        }
-        head.append((char) b);
-      }
+      String head = headOf(one);
       java.util.regex.Matcher range = java.util.regex.Pattern.compile(
           "\r\nrange: *bytes=(\\d+)-", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(head);
       boolean ranged = range.find();
@@ -1666,6 +1690,30 @@ final class BinaryHardening {
             data.put("$body", source);
             return data;
           }));
+
+      add.apply("an upload answered before it was read whole ends with that answer", () -> {
+        // More than the sockets take at once.
+        byte[] large = new byte[1 << 24];
+        String base = rawBase(BinaryHardening::unread);
+        for (int status : new int[] {413, 200}) {
+          for (Map<String, Object> opts : BinaryTest.has("stream")
+              ? Arrays.asList(null, map("size", large.length), map())
+              : Collections.<Map<String, Object>>singletonList(null)) {
+            ProjectNameSDK sdk = at(base + (200 == status ? "/done" : ""), map(), map());
+            int got = 200;
+            try {
+              new BinaryTest.H(sdk, write).put(opts == null ? large
+                  : sdk.binary.stream(new ByteArrayInputStream(large), opts), null, null);
+            }
+            catch (SdkError err) {
+              got = err.status;
+            }
+            // Elsewhere than on Linux a reset can take the answer with it before it is read.
+            assertTrue(status == got || (-1 == got
+                && !System.getProperty("os.name").startsWith("Linux")), opts + " " + got);
+          }
+        }
+      });
     }
     return out;
   }

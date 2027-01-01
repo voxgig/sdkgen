@@ -63,7 +63,7 @@ abstract class PartsUploads extends CorpusSupport {
   }
 
   // Whether the API's own signature holds a hash of the body, which a form has none of.
-  private static boolean bodyHashed() {
+  static boolean bodyHashed() {
     List<Object> schemes = list(BinaryTest.config().get("schemes"));
     Map<String, Object> signer = schemes.isEmpty() ? Map.of() : mapOf(schemes.get(0), "hmac");
     return Stream.of("sign", "value").anyMatch((part) ->
@@ -83,7 +83,7 @@ abstract class PartsUploads extends CorpusSupport {
         : merged(item).values().stream().map(String::valueOf).toList();
   }
 
-  private static Object inside(Object from, String path) {
+  static Object inside(Object from, String path) {
     Object at = from;
     for (String name : path.split("\\.")) {
       at = member(at, name);
@@ -176,14 +176,14 @@ abstract class PartsUploads extends CorpusSupport {
         + (op.get("action") == null ? "" : ":" + op.get("action"));
   }
 
-  private static long first(String entity) {
+  static long first(String entity) {
     Object first = mapOf(factsOf(entity), "part").get("first");
     return first == null ? 1 : count(first);
   }
 
   // What opens an upload: what its endpoint needs, the size of its parts where the API
   // says that, and what of this body another operation requires as well.
-  private static Map<String, Object> openingOf(String entity, Map<String, Object> kase) {
+  static Map<String, Object> openingOf(String entity, Map<String, Object> kase) {
     List<Map<String, Object>> ops = operations(entity);
     List<Object> declared = ops.stream().flatMap((op) -> pointsOf(entity, op).stream())
         .flatMap((point) -> argumentsOf(point).stream()).map((arg) -> member(arg, "name")).toList();
@@ -203,13 +203,14 @@ abstract class PartsUploads extends CorpusSupport {
     }
   }
 
-  Map<String, Object> recordOf(Object id, Object given) {
+  static Map<String, Object> recordOf(String entity, Map<String, Object> kase, Object id,
+      Object given) {
     Map<String, Object> record = new LinkedHashMap<>();
-    operations(this.entity).stream().flatMap((op) -> textsOf(op.get("fields")).stream())
+    operations(entity).stream().flatMap((op) -> textsOf(op.get("fields")).stream())
         .filter((path) -> !path.contains("{")).forEach((path) -> RunnerSupport.place(record, path,
             id + "-" + path.replaceAll("\\W", "-"), true));
-    sized(this.entity, this.kase, record);
-    return merged(record, map(keyOf(this.entity).field(), id), given);
+    sized(entity, kase, record);
+    return merged(record, map(keyOf(entity).field(), id), given);
   }
 
   // What the braces stand for in the nth part, or in the whole file after the last.
