@@ -865,7 +865,7 @@ static void t_exchange_refused_stream() {
   ASSERT_EQ(once.came, "binary_source_spent FILE 2", "refused stream: not sent again without one");
   ASSERT_TRUE(std::string::npos != once.failed.find("(status 401)"), "refused stream: its cause: " + once.failed);
   direct(once.client);
-  ASSERT_EQ(once.rec->token, 2, "refused stream: the next call buys no token");
+  ASSERT_EQ(once.rec->token, 2, "refused stream: the next call refreshes no token");
   ASSERT_EQ(once.rec->auth(3), expectAuth(once.client.get(), "ACCESS02"), "refused stream: the next call carries it");
 
   ASSERT_EQ(sentAgain(vmap()).came, "200 none,none 2", "refused stream: a request without a body");

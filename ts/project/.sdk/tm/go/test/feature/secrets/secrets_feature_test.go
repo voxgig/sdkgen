@@ -923,7 +923,7 @@ func TestSecretsExchange(t *testing.T) {
 		}
 		directOk(t, client)
 		if 2 != len(w.token()) {
-			t.Fatalf("the next call bought a token: %d", len(w.token()))
+			t.Fatalf("the next call refreshed the token: %d", len(w.token()))
 		}
 		credentialIs(t, w.api()[1].auth, "ACCESS02")
 
