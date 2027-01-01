@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, camelify,
   File, Folder, Fragment,
-  entitySlots, entitySession,
+  entitySlots, linkedSlotOptions, entitySession,
 } from '@voxgig/sdkgen'
 
 import {
@@ -63,7 +63,7 @@ const Entity = cmp(function Entity(props: any) {
 
               ...opfrags,
 
-              '; #BinarySlot': binarySlot(entity),
+              '; #BinarySlot': binarySlot(entitySlots(entity, linkedSlotOptions(model, target))),
 
               '; #SessionDef': sessionDef(entity),
               '; #SessionMark': null == entitySession(entity) ? '' : ':_session SESSION',
@@ -78,8 +78,7 @@ const Entity = cmp(function Entity(props: any) {
 })
 
 
-function binarySlot(entity: any): string {
-  const slots = entitySlots(entity)
+function binarySlot(slots: any[]): string {
   if (0 === slots.length) {
     return ''
   }

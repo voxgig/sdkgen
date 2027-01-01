@@ -1,6 +1,6 @@
 import { flowSteps, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact } from '@voxgig/sdkgen'
 import { flowOwnIdParams, flowRemoveChecked, optionPath } from '@voxgig/sdkgen'
-import { fileContentDigest, entitySlots, entityClassName, entityCollection, leftWrites } from '@voxgig/sdkgen'
+import { fileContentDigest, entitySlots, linkedSlotOptions, entityClassName, entityCollection, leftWrites } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -245,7 +245,7 @@ ${liveStrictNote(strict, '//', '    ')}
         var ent = testsdk.${csharpAccessor(entity.Name)}();
         Assert.NotNull(ent);
     }
-${dofile ? fileFlowTest(model, entity, fileflow, ENVVAR) : ''}`)
+${dofile ? fileFlowTest(model, target, entity, fileflow, ENVVAR) : ''}`)
 
     if (dobasic) {
     Content(`
@@ -498,10 +498,10 @@ ${fixtureIdentity(entity)}
 // size and seed, through the slot's handle, a binary field, or the raw body,
 // and a read compares with what the flow wrote. Steps switched off are left
 // out, as in a basic flow, and a write among them is named.
-function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any): string {
+function fileFlowTest(model: any, target: any, entity: any, flow: any, ENVVAR: any): string {
   const Name = model.const.Name
   const cls = 'global::' + Name + 'Sdk.Entity.' + entityClassName(entity, entityCollection(model))
-  const named = entitySlots(entity).filter((slot: any) => '' !== slot.name).length
+  const named = entitySlots(entity, linkedSlotOptions(model, target)).filter((slot: any) => '' !== slot.name).length
   const steps: any[] = (flowSteps(flow) as any[]).filter((step: any) => false !== step.a)
   const writes = steps.some((step: any) => 'create' === step.o ||
     (step.f || []).some((file: any) => 'put' === file.dir))

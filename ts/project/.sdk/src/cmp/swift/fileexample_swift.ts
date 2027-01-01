@@ -44,8 +44,8 @@ function mapLiteral(items: Item[]): string {
 // The entity's files as this target's reference and README show them. The
 // accessor answers the entity base class, so a block casts to reach binary().
 function fileLang(model: any, ent: any, target: any): FileLang {
-  const { feature, plugins } = fileMethods(model, target)
-  const slots = entitySlots(ent)
+  const { feature, plugins, links, sessions } = fileMethods(model, target)
+  const slots = entitySlots(ent, { links, sessions })
   const eVar = swiftVarName(ent.name)
   const cls = entityClassName(ent, entityCollection(model))
   const Name = model.const.Name

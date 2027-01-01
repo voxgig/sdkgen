@@ -6,7 +6,7 @@ import { swiftTargetDir, swiftTestDir, swiftVarName, swiftString } from './utili
 import {
   cmp, camelify, names,
   Content, File, Folder, Fragment,
-  entityClassName, entityCollection, entitySlots, entitySession,
+  entityClassName, entityCollection, entitySlots, linkedSlotOptions, entitySession,
 } from '@voxgig/sdkgen'
 
 import {
@@ -33,7 +33,7 @@ const Entity = cmp(function Entity(props: any) {
 
   const ff = Path.normalize(__dirname + '/../../../src/cmp/swift/fragment/')
 
-  const binarySlot = binarySlotSource(cls, entitySlots(entity))
+  const binarySlot = binarySlotSource(cls, entitySlots(entity, linkedSlotOptions(model, target)))
   const session = sessionSource(cls, entity.name, entitySession(entity))
 
   // Entity files join the copied runtime under Sources/ProjectNameSDK/entity.

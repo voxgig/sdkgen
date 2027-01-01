@@ -1,6 +1,6 @@
 import {
   cmp, each, File, Content,
-  entityClassName, entityCollection, entitySlots, entitySession,
+  entityClassName, entityCollection, entitySlots, linkedSlotOptions, entitySession,
 } from '@voxgig/sdkgen'
 
 import {
@@ -28,8 +28,8 @@ const CodecEntities = cmp(function CodecEntities(props: any) {
   const accessors = entities.map((e: any) =>
     `    ${swiftString(e.name)}: { $0.${swiftAccessor(e.Name)}() },`)
 
-  const handles = entities.filter((e: any) => 0 < entitySlots(e).length).map((e: any) => {
-    const slots = entitySlots(e)
+  const handles = entities.filter((e: any) => 0 < entitySlots(e, linkedSlotOptions(model, target)).length).map((e: any) => {
+    const slots = entitySlots(e, linkedSlotOptions(model, target))
     const named = slots.filter((s: any) => '' !== s.name).length
     const call = 0 === named ? 'binary()' :
       named < slots.length ? 'binary(slot)' : 'binary(slot ?? "")'

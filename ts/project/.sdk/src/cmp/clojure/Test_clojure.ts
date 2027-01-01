@@ -3,7 +3,7 @@ import type {
   ModelEntity
 } from '@voxgig/apidef'
 
-import { cmp, each, File, Content, Folder, entityCollection, entitySlots,
+import { cmp, each, File, Content, Folder, entityCollection, entitySlots, linkedSlotOptions,
   routeParams } from '@voxgig/sdkgen'
 
 import { TestEntity, fileFlowOf } from './TestEntity_clojure'
@@ -33,7 +33,7 @@ const Test = cmp(function Test(props: any) {
         if (entity.some((e: any) => null != fileFlowOf(model, e))) {
           requires += `\n            [sdk.core :as core]
             [sdk.binary :as binary]` +
-            (entity.some((e: any) => 0 < entitySlots(e).length) ? `
+            (entity.some((e: any) => 0 < entitySlots(e, linkedSlotOptions(model, target)).length) ? `
             [sdk.codec.handle :as handle]` : '') + `
             [sdk.filecontent :as fc]`
         }

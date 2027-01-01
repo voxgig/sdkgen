@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, camelify, names,
   Content, File, Folder, Fragment,
-  entityClassName, entityCollection, entitySlots, entitySession,
+  entityClassName, entityCollection, entitySlots, linkedSlotOptions, entitySession,
 } from '@voxgig/sdkgen'
 
 import {
@@ -33,7 +33,7 @@ const Entity = cmp(function Entity(props: any) {
 
   const ff = Path.normalize(__dirname + '/../../../src/cmp/csharp/fragment/')
 
-  const binarySlot = binarySlotSource(model.const.Name, cls, entitySlots(entity))
+  const binarySlot = binarySlotSource(model.const.Name, cls, entitySlots(entity, linkedSlotOptions(model, target)))
   const session = entitySession(entity)
 
   Folder({ name: 'entity' }, () => {
