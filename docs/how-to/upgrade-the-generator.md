@@ -8865,7 +8865,7 @@ the calls. Without `session-parts`, the SDK is as it was.
 In the documents of every target, the example of an operation no longer shows
 the endpoint that ends such an upload, where the operation has another one.
 
-### Move files by a link, and send large ones in pieces, in a `go`, `py`, or `php` SDK
+### Move files by a link, and send large ones in pieces, in a `go`, `py`, `php`, `rb`, `perl`, or `lua` SDK
 
 A handle of these SDKs now does what a `ts` or `js` handle does with a file
 that the API keeps elsewhere, or takes in pieces:
@@ -8894,16 +8894,37 @@ Without those plugins, four things differ in one of these SDKs with the
 - In test mode, an answer holds a link where the model names one, unless the
   seeded record states its own.
 
-These faults of a file transfer are gone as well:
+These faults are gone as well:
 
-- In `go` and `py`, the error of a transfer that reached a time limit names
-  the limit, in `Timeout` and `timeout`. The field was empty.
-- In `py` and `php`, `progress` counts the bytes of a file that goes in a
-  form. It counted the form's own text too.
-- In `php`, a fault that test mode simulates inside a file's bytes damages a
-  download alone. It damaged the answer to an upload too.
-- In `php`, the error of a refused download keeps its status where the server's
-  answer is compressed and longer than 64 KiB. It had none.
+- In `perl`, a stream is let go when its upload, or its `stream()` read, has
+  ended. What it held stayed in memory as long as the program ran.
+- An upload that the server answers before it has read the whole of it ends
+  with [that answer](../reference/features.md#the-handle). In `py`, `perl`,
+  and `lua`, the call lost the status and failed with the broken connection.
+  In `rb`, it did where the server reset the connection, and in `php` where
+  the answer to a stream was a success.
+- A download that is refused with a compressed answer fails with its status.
+  In `perl`, the call ended with a plain `Could not close socket`. In `php`,
+  it lost the status where the answer was longer than 64 KiB. In `lua`, the
+  error now holds the answer's content.
+- In `go`, `py`, `perl`, and `lua`, the error of a transfer that reached a
+  time limit names the limit, in `timeout` (`Timeout` in `go`). The field was
+  empty.
+- A fault that test mode simulates inside a file's bytes strikes a download
+  alone. In all six, the answer to an upload used it up, and the read that
+  followed came whole.
+- In `rb`, on a Ruby whose `uri` library is older than 0.13.2, a redirect or a
+  page link that begins with `//` goes to the usual port of the host that it
+  names. It kept the API's own port, and the user name and password of the
+  base URL.
+- In `lua`, a request that cannot connect, or whose answer has no status line,
+  fails with the reason. The message named a table instead. A SHA-256 takes
+  less than half the time.
+- In `perl`, `no_proxy` in the environment does not take a request past the
+  proxy that the `proxy` feature names, and a request may state its own
+  `host`.
+- In `py`, a response header that holds a number of thousands of digits does
+  not end a call with a `ValueError`.
 - On PHP 8.5, a file transfer raises no deprecation notice. Each one called
   `curl_close`.
 - On Python 3.12, a stream that an upload has not read to its end is closed

@@ -2783,6 +2783,14 @@ whole. To that end, the last of the bytes that `size` states go out when the
 stream has ended, and a call waits for a stream that stays open after them. A
 stream whose `size` is 0 is read before the request.
 
+A server may answer an upload before it has read the whole of it, and then
+close the connection. Its answer is the call's, a success as well as a
+refusal, and the rest is not sent. A server that closes at once, rather than
+in stages, resets the connection, which can take the answer with it. The call
+then fails as one whose connection broke. It does so after any such answer in
+`rust`, `c`, and `csharp`, in `elixir` for a stream, and in `swift` on Linux
+for a success.
+
 ### Files behind a link
 
 Some APIs keep a file elsewhere and answer with a link to it: a signed URL at
@@ -2798,7 +2806,7 @@ await cover.put(content, { args: { size: content.length } })
 ```
 
 **Targets.** The targets that move files by a link are `ts`, `js`, `go`, `py`,
-and `php`. They are also those that send a file to an
+`php`, `rb`, `perl`, and `lua`. They are also those that send a file to an
 [upload session at a link](#an-upload-session-at-a-link), that send an
 [upload in parts](#uploads-in-parts), and that wait for
 [a file that is not ready](#a-file-that-is-not-ready).
