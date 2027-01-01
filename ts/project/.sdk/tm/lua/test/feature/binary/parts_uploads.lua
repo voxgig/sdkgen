@@ -19,6 +19,7 @@ local M = { ACCESSOR = runner.accessors(support.PROBE) }
 M.HASHES = string.find(support.shown((((CONFIG.schemes or {})[1] or {}).hmac) or {}), "bodyhash", 1, true) ~= nil
 
 local ROLES = { "part", "complete", "abort", "held" }
+M.ROLES = ROLES
 
 
 local function facts_of(entity) return CONFIG.entity[entity].session end
@@ -60,6 +61,7 @@ local function arguments_of(point)
   end
   return out
 end
+M.arguments_of = arguments_of
 
 
 local function points_of(own, op)
@@ -69,6 +71,7 @@ local function points_of(own, op)
   end
   return out
 end
+M.points_of = points_of
 
 
 -- The names of what a load is to be given, which the model's facts leave out.

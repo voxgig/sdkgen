@@ -92,7 +92,7 @@ function LinkFar:step(control)
   if not ready[control] then return true end
   local line = control:receive("*l")
   if line == nil then return false end
-  local plan = json.decode(line)
+  local plan = json.decode(line, 1, json.null)
   control:send(json.encode(next(plan) == nil and self:seen() or self:planned(plan)) .. "\n")
   return true
 end
@@ -207,8 +207,10 @@ local ACTS = {
 }
 
 
+LinkFar.ACTS = ACTS
+
 function LinkFar:act(rule)
-  ACTS[rule ~= nil and rule[1] or "usual"](self, table.unpack(rule or {}, 2, 5))
+  self.ACTS[rule ~= nil and rule[1] or "usual"](self, table.unpack(rule or {}, 2, 5))
 end
 
 
