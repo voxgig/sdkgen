@@ -1,19 +1,20 @@
 # Covering what OpenAPI Generator generates
 
-**Status:** Proposal, 2026-12-15. Nothing here is built or scheduled. An
-item starts when the maintainer rules it in, in the order under
-[Suggested order](#suggested-order) unless a ruling changes it.
+**Status:** Ruled, 2027-01-01. The maintainer answered every question under
+[Rulings](#rulings), and F# (L01) is started. The other items follow in the
+order under [Suggested order](#suggested-order).
 **Basis:** a comparison of what sdkgen generates with what
 [OpenAPI Generator](https://github.com/OpenAPITools/openapi-generator)
 generates, read at the commits under [What was measured](#what-was-measured).
-**Rulings it applies:** the maintainer's, of 2026-12-15.
+**Rulings it applies:** the maintainer's, of 2026-12-15, and R1 to R10, of
+2026-12-26 and 2027-01-01.
 
 | What OpenAPI Generator has | Where it goes |
 |---|---|
 | Client languages sdkgen lacks, and F# | the language pack, `@voxgig/sdkgen-langpack` |
-| Its other targets, documentation apart, and its two WireMock generators | the infrastructure pack, `@voxgig/sdkgen-infrapack` |
+| Its other targets, documentation apart | the infrastructure pack, `@voxgig/sdkgen-infrapack` |
 | Its documentation outputs | docgen, `@voxgig/docgen` |
-| Its other server generators | not covered |
+| Its server generators, the two for WireMock among them | not covered. The validation pack's `ts-mock` is the packs' mock server. |
 
 ## What is assigned
 
@@ -24,13 +25,13 @@ documentation, 8 schema and 1 configuration.
 |---|---|---|
 | Clients in a language sdkgen has | 57 | Covered. sdkgen has one target for each language, and these are library variants of 21 languages. |
 | Clients in a language sdkgen lacks | 17 | Sixteen languages for the language pack: [L02 to L17](#the-language-pack-seventeen-languages). |
-| Clients that write a tool's format | 8 | The infrastructure pack: [T02 to T09](#the-infrastructure-pack-nineteen-targets). |
-| Schema and configuration | 9 | The infrastructure pack: T01 and T12 to T19. `postman-collection` is one of the schema generators, and the pack's `postman` target already covers it. |
-| WireMock servers | 2 | The infrastructure pack: T10 and T11. |
+| Clients that write a tool's format | 8 | The infrastructure pack: [T02 to T09](#the-infrastructure-pack-sixteen-targets). |
+| Schema and configuration | 9 | The infrastructure pack: T01 and T12 to T18. `postman-collection` is one of the schema generators, and the pack's `postman` target already covers it. The configuration generator, `apache2`, is left out (R9). |
+| WireMock servers | 2 | Not covered (R5). |
 | Documentation | 9 | docgen: [six editions](#docgen-nine-outputs-six-editions). |
 | Other servers | 71 | Not covered. Its two F# generators are among them. F# joins the language pack as a client language, L01. |
 
-That is seventeen languages, nineteen infrastructure targets of which one
+That is seventeen languages, sixteen infrastructure targets of which one
 exists, and six documentation editions.
 
 ## The decisions this plan keeps
@@ -48,9 +49,9 @@ does not reopen the decision.
 | Every SDK target carries test mode and its entities | ADR-005 | A new language ships the `test` feature and its entity classes in its first release. |
 | File bytes are neither data nor diagnostics | ADR-006, proposed | A new language describes a binary body in a cleaned copy and never copies it. |
 | The ts target is the archetype of structure | ADR-007, proposed | A new language follows the ts target's files, names and flow. A departure is written down with its language reason. |
-| Every target behaves identically, and an entity operation returns the entity | [AGENTS.md](../AGENTS.md), "Language parity is CRITICAL" and "Entity operations return ENTITIES" | A new language returns the entity instance from every operation. A language with no object to return follows `lean`: a written exception that its suite pins. |
+| Every target behaves identically, and an entity operation returns the entity | [AGENTS.md](../AGENTS.md), "Language parity is CRITICAL" and "Entity operations return ENTITIES" | A new language returns the entity from every operation, and the entity gives its data. None is an exception (R3). A language with no mutable object returns the entity in the form its own programs use, which its design note settles. |
 | A generated SDK never refuses what the API would accept | AGENTS.md, "A declared scheme is not a required credential" | No new target adds a default that refuses, throws or exits. |
-| A structural guard is not a build | AGENTS.md, "Verify on the real toolchain" | A language is not listed in the pack until its generated SDK compiles and its suite runs in CI on that language's toolchain. |
+| A structural guard is not a build | AGENTS.md, "Verify on the real toolchain" | A language is not listed in the pack until it is complete (R1), and its generated SDK compiles and its suite runs in CI on that language's toolchain. |
 | Vendored libraries come from one tag by one tool | AGENTS.md, "Vendored libraries", and [the checkpoint how-to](../docs/how-to/cut-a-checkpoint-and-revendor.md) | struct, omni, plugin and sekreto are ported upstream first and vendored at a shared tag. No library code is written in the pack. |
 | A library port has no third-party runtime dependency | voxgig/struct's agent guide, prime directive 3 | This decides what a Bash port can be: see L14. |
 | sdkgen ships no packages, and a pack's suite runs against the published generator | [pack-repositories.md](../docs/design/pack-repositories.md) | Every item lands in a pack or in docgen. What an item needs from sdkgen's core is a [prerequisite](#prerequisites), released first. |
@@ -68,6 +69,10 @@ files the vendoring routes name.
 |---|---|---|---|
 | The language pack | `lean`, `haskell`, `dart` | 12,012, 15,279 and 23,809 | 11,775, 14,180 and 11,552 |
 | Bundled in sdkgen | twenty | 23,281 (`clojure`) to 51,343 (`go`), median 38,074 | 9,322 to 27,422 |
+
+The bundled targets have grown since. Measured again at sdkgen 5.14.0, they
+run from 33,688 (`clojure`) to 70,099 (`go`) lines of own code, with a
+median of 53,400, and `csharp`, which F# is ported from, has 63,392.
 
 **The four vendored libraries.** Each has 23 ports. The lines are a port's
 whole directory, with its tests and documents.
@@ -89,11 +94,12 @@ hands over to the shared renderer, and at most six template files.
 The content is in docgen's core: `ts/src/content.ts` is 742 lines and
 `ts/src/docgen.ts` 616.
 
-A language at the pack's bar is therefore some 30,000 to 60,000 lines
-across five repositories: struct, omni, plugin, sekreto and the pack.
-Seventeen of them come to between half a million and a million lines. That
-is why this plan stages the bar, orders the languages, and asks for a
-ruling before the expensive or doubtful ones.
+A language at the pack's bar was therefore some 30,000 to 60,000 lines
+across five repositories: struct, omni, plugin, sekreto and the pack. At
+the sizes of sdkgen 5.14.0, a complete one is nearer 75,000, and F# about
+80,000. Seventeen of them come to over a million lines. That is why this
+plan stages the work, orders the languages, and asked for a ruling before
+the expensive or doubtful ones.
 
 Sizes below use this scale.
 
@@ -101,7 +107,7 @@ Sizes below use this scale.
 |---|---|---|
 | S | under 2,000 lines | `postman`, `go-cli` |
 | M | 2,000 to 8,000 lines | `py-data`, `seneca-provider` |
-| L | 12,000 to 25,000 lines | one language target in the pack |
+| L | 12,000 to 25,000 lines; over 50,000 for a complete language at sdkgen 5.14.0 | one language target in the pack |
 | XL | L, and four library ports of some 20,000 lines | one new language, whole |
 
 ## The language pack: seventeen languages
@@ -110,25 +116,25 @@ Sizes below use this scale.
 
 The pack's README states it: a pack target produces a full SDK with the
 same entity model, the same operation pipeline and the same feature set as
-a bundled target. A language reaches that in four stages. Each stage can
-be released, and each says truthfully what the language carries.
+a bundled target. A language reaches that in four stages, and is listed in
+the pack, and released, at the end of the last (R1). The stages order the
+work, and each one's check shows that it is done.
 
-| Stage | Holds | Listed in the pack when |
+| Stage | Holds | Done when |
 |---|---|---|
 | A, core | struct and omni ports upstream. The target definition, the pipeline and its utilities, the entity classes, authentication, errors, `clean` with its sweep, and the `test` feature. Parity `FULL`: the suite drives all 22 sections of the shared corpus through the omni port. | its lane builds the generated SDK and passes its suite under the `open`, `required` and `public` models |
 | B, features | The features that need no capability tag: `log`, `retry`, `timeout`, `ratelimit`, `cache`, `idempotency`, `paging`, `streaming`, `proxy`, `telemetry`, `metrics`, `debug`, `audit`, `clienttrack`, `rbac`, `cost` and `netsim`, each with its offline suite. | each feature's suite passes in the same lane |
 | C, capabilities | plugin and sekreto ports upstream, then the `secrets` feature and the tag `sekreto`. After it the tags `schema`, `sign` and `binary`, which gate the `validate`, `hmac` and `binary` features, and `option`, which says the target reads its options through the option table. | the target's `provides` names the tag and the lane exercises it |
 | D, documents | Every README component, the reference and the agent guide. Generation continues without an optional component a target lacks, and logs `require-missing` for it. | generation logs no `require-missing` for the target |
 
-Two facts make this the right shape. The pack's own three targets stop
-partway through stage C today: each provides `sekreto` and none of the
-other four tags, so a declared gap is a state the pack already ships. And
-`haskell` was `MIRRORED` until it had an omni port; its first corpus run
-then found two defects, which is why stage A asks for the `FULL` tier.
+Stage A asks for the `FULL` tier because of `haskell`, which was `MIRRORED`
+until it had an omni port: its first corpus run then found two defects.
 
-Stage B can be released apart from stage A only once P2 is done. Until
-then a feature with no tag is taken to exist in every SDK target, so a
-language enters with stages A and B together.
+While a language is being built, its target names the features it carries
+so far (P2), so each stage generates and runs its suite on the pack's
+branch before the next begins. The pack's own three targets were listed
+before they were complete: each provides `sekreto` and `option` and none of
+`schema`, `sign` and `binary`. R1 holds for the languages in this plan.
 
 ### The route for one language
 
@@ -147,7 +153,7 @@ language enters with stages A and B together.
    package's name reach the generator from there and from nowhere else,
    and a part left out reads as a neutral form.
 6. Add the language to `provides.target` and `parity` in
-   `sdkgen-package.json`.
+   `sdkgen-package.json`, once it is complete (R1).
 7. Add its lane to `test/sdks.js` and `.github/workflows/sdks.yml`: install
    the toolchain, generate, build, run the suite and read its pass count.
 8. Add its sections to the pack's README.
@@ -204,26 +210,28 @@ Each is XL.
 - GDScript runs inside Godot, where a request is asynchronous. Its
   operations would be awaited, and its suite run under a headless Godot.
 
-**Group C: the language has no stateful object to return.** Each needs a
-design note before any code, as `lean`'s exception has.
+**Group C: the language has no mutable object to return.** Neither is an
+exception (R3): every language has some way to hold JSON data, even if only
+by convention, and its target uses the one its own programs use. Each needs
+a design note before any code, to say what that is.
 
 - Elm has no mutable state, no synchronous I/O and no access to files or
-  the environment. An operation returns a task, and an entity cannot hold
-  state. The target would be free functions over a client value, as
-  `lean`'s are. A secret provider that reads a file or the environment
-  cannot exist, so a sekreto port would hold only the providers that work
-  over HTTP.
-- Bash has no nested data and no JSON reader. A struct port would need an
-  external JSON tool, which struct's rule forbids, or a JSON reader
-  written in Bash. OpenAPI Generator's own Bash client is one script on
-  curl. The proposal is the same shape: a script of one function for each
-  entity operation, on curl and a JSON tool, outside the corpus tiers. The
-  elementdemo reference SDK already defines a `bash` target of its own,
-  and is the place to start.
+  the environment. It holds JSON data as `Json.Encode.Value`, and state as
+  a value a function returns. So an operation returns a task that gives an
+  entity value, and the entity gives its data. A secret provider that reads
+  a file or the environment cannot exist, so a sekreto port would hold only
+  the providers that work over HTTP.
+- Bash has no nested data and no JSON reader. Its programs hold JSON as
+  text, or flattened into an associative array keyed by path, and its
+  design note picks between them. A struct port would need a JSON reader
+  written in Bash, or an external JSON tool, which struct's rule forbids:
+  the note settles that too. The elementdemo reference SDK already defines
+  a `bash` target of its own, and is the place to start.
 
 **Group D: the toolchain is a vendor's service, a vendor's IDE, or not
-released.** None starts before a spike shows that a lane can compile the
-generated SDK and run its suite in CI.
+released.** These three wait behind the other fourteen (R4). None starts
+before a spike shows that a lane can compile the generated SDK and run its
+suite in CI.
 
 - Apex compiles and runs only inside a Salesforce org. Its lane needs a
   Dev Hub credential and a scratch org for each run.
@@ -234,7 +242,7 @@ generated SDK and run its suite in CI.
 - N4JS is an Eclipse project still in incubation, with no official
   release. Its compiler ships as nightly builds on npm.
 
-## The infrastructure pack: nineteen targets
+## The infrastructure pack: sixteen targets
 
 Every target here declares `CONSUMER` parity. The identifiers are OpenAPI
 Generator's. The pack names each target when it is built.
@@ -254,8 +262,6 @@ The `postman` suite runs against it today.
 | T07 | `jmeter` | a JMeter test plan | the model's flows | JMeter without its interface, against the stand-in server | S |
 | T08 | `scala-gatling` | a Gatling simulation | the model's flows | a Gatling run, against the stand-in server | M |
 | T09 | `typescript-playwright` | end-to-end API tests for Playwright | the model's flows | `playwright test`, against the stand-in server | S |
-| T10 | `java-wiremock` | WireMock stubs in Java, with sample requests and responses | the model and the resolved definition | compile, serve the stubs, and run a generated SDK's suite against them | M |
-| T11 | `kotlin-wiremock` | the same in Kotlin | as T10 | as T10 | S |
 | T12 | `avro-schema` | an Avro schema for each entity | the schema walk, P5 | Avro's own parser | S |
 | T13 | `protobuf-schema` | Protocol Buffers messages and gRPC services | P5 | `protoc` | M |
 | T14 | `graphql-schema` | GraphQL types, queries and mutations | P5 | a GraphQL parser builds the schema | S |
@@ -263,7 +269,6 @@ The `postman` suite runs against it today.
 | T16 | `mysql-schema` | MySQL tables | P5 | the script runs in MySQL | S |
 | T17 | `postgresql-schema` | PostgreSQL tables | P5 | the script runs in PostgreSQL | S |
 | T18 | `ktorm-schema` | Ktorm table definitions in Kotlin | P5 | the Kotlin compiler | S |
-| T19 | `apache2` | an Apache configuration with a permission for each route | the model's routes and security | Apache's configuration test | S |
 
 Notes on these.
 
@@ -279,17 +284,14 @@ Notes on these.
   collection does, with the model's own checks as the assertions: a
   created record is listed, an update reads back, a removed record is
   gone.
-- **T10 and T11** are the two server generators the ruling keeps. The
-  validation pack, `@voxgig/sdkgen-validpack`, already generates `ts-mock`,
-  a local HTTP mock of the API for testing an SDK against, so these two
-  could sit there instead: see R5.
+- **T10 and T11** were the two WireMock generators, and **T19** was
+  `apache2`. R5 and R9 leave them out, and their numbers are not reused.
 - **T12 to T18** need nested types. The model's `$ARRAY` and `$OBJECT`
   carry no element or nested schema, so a schema from the model alone is
   one level deep. The resolved definition has the rest, where the build
   publishes it: `postman` samples its request bodies from it, and falls
   back to placeholders by field type without it. Each schema target does
   the same, and lists in its output what it left out, as `postman` does.
-- **T19** is of doubtful use: see R9.
 
 ## docgen: nine outputs, six editions
 
@@ -308,9 +310,9 @@ in that package's `provides.edition`.
 | E5 | `asciidoc` | `asciidoc` | the reference as AsciiDoc | structured pages, P6 | Asciidoctor renders it, and Vale reads it | M |
 | E6 | `cwiki` | `cwiki` | the reference as Confluence wiki markup | P6 | a syntax check | M |
 
-`dynamic-html` gets no edition. It generates a site for a Node server to
-serve, and the `github-pages` edition already generates a site any static
-server serves: see R6.
+`dynamic-html` gets no edition (R6). It generates a site for a Node server
+to serve, and the `github-pages` edition already generates a site any static
+server serves.
 
 Three changes in docgen's core go with these.
 
@@ -325,29 +327,33 @@ Three changes in docgen's core go with these.
 
 | ID | Where | What | Needed by |
 |---|---|---|---|
-| P1 | sdkgen, then each pack | Done in sdkgen, and in general. This row first asked only that a target supply its own column of type names. The maintainer ruled the cause a design flaw: what a target's language is belongs only to that target's templates and builders. sdkgen's own source now names no target (its ADR-008). Each bundled target carries a language module, `src/cmp/<lang>/Language_<lang>.ts`, and a wording module beside it, and a guard test fails on a target's name in the generator. The language pack's `dart`, `haskell` and `lean` have their modules on that pack's branch, which needs the sdkgen release that carries this change before it can install. What remains: the infrastructure pack's `seneca-provider` and `postman` pass the name of the language they wrap to sdkgen's helpers, and docgen keeps a table of its own (P8). Both read the answers sdkgen keeps frozen for a caller that passes a name, until a major release removes them. Each new language in this plan supplies its module from the start. | every language |
-| P2 | sdkgen | Only a feature that declares a tag is checked against a target (`featureApplies`). It is then left out of that target, and generation logs `feature-not-applicable`. A feature with no tag is taken to exist in every SDK target, and eighteen features have none: the seventeen of stage B, and `test`. Let a target say which features it carries, so that one it lacks is left out with the same warning. | stage A released apart from stage B |
+| P1 | sdkgen, then each pack | Done, and in general. This row first asked only that a target supply its own column of type names. The maintainer ruled the cause a design flaw: what a target's language is belongs only to that target's templates and builders. sdkgen's own source now names no target (its ADR-008). Each target, in sdkgen and in both packs, carries a language module, `src/cmp/<lang>/Language_<lang>.ts`, and a guard test fails on a target's name in the generator. The answers sdkgen keeps frozen for a caller that passes a name go at 6.0.0, as ruled. Each new language in this plan supplies its module from the start. | every language |
+| P2 | sdkgen | Done in 4.81.0. A target names the features it carries (`feature.carries`), and generation leaves out any other with the `feature-not-applicable` warning. An SDK target must carry `test`. | a language built in stages |
 | P3 | the language pack | The `sdks` workflow runs every target under three models on each push, each pull request and each night: nine jobs for three targets, and sixty for twenty. On a push or a pull request, run only the lanes of a target whose trees changed, as sdkgen's fingerprinted lanes do, and keep the whole matrix for the night. | from the pack's seventh target |
 | P4 | struct, omni, plugin, sekreto | One checkpoint tag for each batch of new ports, cut as the how-to describes. | every language |
 | P5 | the infrastructure pack | One schema walk: an entity's fields from the model, and its nested types from the resolved definition where the build publishes it, as a neutral tree each schema target prints. The validation pack's `ts-seed` already walks a definition's schemas, through nested objects, lists, `allOf` and `$ref`, and is the place to start. | T12 to T18 |
 | P6 | docgen | Pages as structured blocks. `content.ts` builds a page as a Markdown string. Printing AsciiDoc and wiki markup needs the blocks. Characterise the Markdown and HTML output first, so the change leaves it byte for byte the same. | E5, E6 |
 | P7 | apidef | The two changes the Terraform design names: a field's `readOnly`, `writeOnly`, `deprecated` and `format`, and which fields each of create and update accepts. The design records the first as opened and the second as not started. This plan did not check apidef. | T02, complete |
-| P8 | docgen | docgen phrases an entity example for seven languages: ts, js, py, rb, php, lua and go, from a table of its own keyed by language. In sdkgen the phrasing is now each target's, in its language module. docgen should read that module in place of its table, or a new language's page shows no example. | optional, each language at stage D |
+| P8 | docgen | Done in docgen 0.32.0, on sdkgen 4.81.0. docgen phrases an entity example from the target's language module, so a new language's page shows one from the start. | each language at stage D |
 
-## Rulings needed
+## Rulings
 
-| ID | Question | Recommendation |
+The maintainer's, in answer to this plan's ten questions: R1 to R4 and R8 to
+R10 on 2026-12-26, and R5 to R7 by 2027-01-01. Two differ from what the plan
+recommended, R1 and R3.
+
+| ID | Question | Ruling |
 |---|---|---|
-| R1 | Does a language enter the pack at stage A, with its gaps declared, or only at stage D? | Stage A, once P2 is done. The pack's three targets stop partway through stage C today, and seventeen languages held back until complete would show nothing for a long time. |
-| R2 | Do F# and Groovy get their own ports of the four libraries, or call the C# and Java ports? | Their own. clojure, kotlin and scala each have their own, though all three run on the JVM beside the Java port. Calling the existing ports would save some 20,000 lines for each language, and an F# SDK would then carry a C# project inside it. |
-| R3 | Do Elm and Bash enter as written exceptions to the entity contract, and may Bash depend on a JSON tool? | Yes to both, each after its design note. Without the exception neither language can be covered. |
-| R4 | Apex, Xojo and N4JS: spike, defer or drop? | Defer all three behind the other fourteen. Then one spike each. Apex also needs the maintainer to supply a Dev Hub. |
-| R5 | Do the WireMock stubs go in the infrastructure pack, as ruled, or in the validation pack beside `ts-mock`? | The plan follows the ruling. The validation pack is the closer fit by purpose, and it is unpublished at 0.0.1. A target can move between packs later, by the route a bundled target takes when it is migrated out. |
-| R6 | Is `dynamic-html` covered by `github-pages`? | Yes. A served application adds a server to maintain and no content. |
+| R1 | Does a language enter the pack at stage A, with its gaps declared, or only at stage D? | Only at stage D, complete. The plan recommended stage A. |
+| R2 | Do F# and Groovy get their own ports of the four libraries, or call the C# and Java ports? | Their own. |
+| R3 | Do Elm and Bash enter as written exceptions to the entity contract? | No. Every language has some way to represent JSON data, even if only by convention, and its target uses that language's convention. The plan recommended an exception for each. |
+| R4 | Apex, Xojo and N4JS: spike, defer or drop? | Deferred behind the other fourteen. Then one spike each. Apex's needs the maintainer to supply a Dev Hub. |
+| R5 | Where do the WireMock stubs go? | Nowhere. The packs do not use WireMock: they generate code of their own. The validation pack's `ts-mock`, a mock server an SDK in any language can call, is enough, and no Java or Kotlin one joins it. |
+| R6 | Is `dynamic-html` covered by `github-pages`? | Yes. |
 | R7 | One `html` edition for `html` and `html2`, and one `openapi` edition with a format setting? | Yes to both. |
-| R8 | Does `erlang-proper` need more than the Erlang target? | No. Its PropEr generators are a test aid on top of a client, and are not proposed. |
-| R9 | Build `apache2`? | Last, or not at all. An access-control file generated from an API definition is the one target here with no clear user. |
-| R10 | Is F# first? | Yes. The maintainer asked for it by name, and its nearest target and its toolchain are both in use already, so it proves the whole route at the lowest cost. |
+| R8 | Does `erlang-proper` need more than the Erlang target? | No. The target generates a client only. |
+| R9 | Build `apache2`? | No. It is left out until someone asks for it. |
+| R10 | Is F# first? | Yes. |
 
 ## Suggested order
 
@@ -356,21 +362,20 @@ of demand. A customer asking for a language moves it up.
 
 | Wave | Items | Why here |
 |---|---|---|
-| 0 | P1 in the packs, and P2 | P1 is done in sdkgen and in the language pack, and waits on the sdkgen release that carries it. P2 is small. With both a new language waits on no further sdkgen release, and can enter at stage A. |
-| 1 | L01 F#, stages A to D. E1 `markdown` and E3 `openapi`. T05 `jetbrains-http-client`. | One item of each kind, to prove each route and measure it. Everything after is estimated again from what these cost. |
-| 2 | L02 Groovy and L03 Erlang, stage A. P3, before the pack holds a seventh target. E2 `html` and E4 `plantuml`. T06 `k6`, T07 `jmeter`, T09 `typescript-playwright`, T10 and T11 WireMock. | The cheap rest: runtimes already in use, pages already built, flows already in the model. |
+| 0 | P1 in the packs, and P2 | Done. No new language waits on an sdkgen release. |
+| 1 | L01 F#. E1 `markdown` and E3 `openapi`. T05 `jetbrains-http-client`. | One item of each kind, to prove each route and measure it. Everything after is estimated again from what these cost. |
+| 2 | L02 Groovy and L03 Erlang. P3, before the pack holds a seventh target. E2 `html` and E4 `plantuml`. T06 `k6`, T07 `jmeter`, T09 `typescript-playwright`. | The cheap rest: runtimes already in use, pages already built, flows already in the model. |
 | 3 | L04 Crystal and L05 PowerShell. P5, then T12 to T18. P6, then E5 `asciidoc` and E6 `cwiki`. | Each needs one shared piece built once. |
 | 4 | L06 Julia, L07 R, L08 Nim, L09 Objective-C. T03 `n8n`, T04 `zapier`, T08 `scala-gatling`. | Ordinary new toolchains, and the two automation platforms. |
 | 5 | L10 Ada, L11 Eiffel, L12 GDScript. L13 Elm and L14 Bash, after their design notes. T02 `terraform-provider`, complete once P7 is released. | Smaller audiences, or a prerequisite outside this plan. |
-| 6 | L15 Apex, L16 Xojo, L17 N4JS. T19 `apache2`. | By ruling only: R4 and R9. |
+| 6 | L15 Apex, L16 Xojo, L17 N4JS, each after its spike. | R4. |
 
-Stages B to D of a language follow its stage A in later waves. They are
-not shown.
+A language takes all four stages in its wave (R1).
 
 ## When an item is done
 
-**A language** is done at a stage when the pack's manifest lists it with
-its true tier, its `provides` names only what its suite exercises, its
+**A language** is done when it is complete, the pack's manifest lists it
+with its true tier, its `provides` names only what its suite exercises, its
 lane in the `sdks` workflow passes under the three models and reports a
 pass count, `voxgig-sdkgen package check` passes, and a second generation
 changes no file.
@@ -386,8 +391,8 @@ its text passes the check.
 
 ## Not proposed
 
-- **The 71 other server generators.** Ruled out. They implement an API,
-  and an sdkgen target calls one.
+- **The 73 server generators.** Ruled out. They implement an API, and an
+  sdkgen target calls one. The two for WireMock are among them (R5).
 - **A second client in a language sdkgen has.** OpenAPI Generator's 57
   such generators are choices of HTTP library or framework. sdkgen has one
   target for each language by design.
@@ -398,8 +403,12 @@ its text passes the check.
   own cadence is split out.
 - **PropEr generators for Erlang.** R8.
 - **A served documentation application.** R6.
+- **An Apache access-control file.** R9.
 
 ## What was measured
+
+These are the commits the plan was written from. The bundled targets were
+measured again on 2027-01-01, at sdkgen `5a584fb9`, version 5.14.0.
 
 | Repository | Commit | Version |
 |---|---|---|

@@ -83,11 +83,17 @@ them on a rerun after Maven Central's rate limit. docgen's waits for
 step 6, is built on the branch that carries this update. The rows and
 steps that changed say so.
 
+Updated again at about 14:00 UTC on 2027-01-01: P2 merged and shipped in
+4.81.0, docgen's part merged and shipped in docgen 0.32.0, and the
+maintainer ruled on the plan's ten questions and on the frozen tables.
+Next steps 4 and 5 are done, and next step 6 goes on to F#, whose library
+ports are started. The rows and steps that changed say so.
+
 ## Read first
 
 - `sketch/OPENAPI-GENERATOR-COVERAGE-PLAN.0.md` (on main): what is assigned
   where, the four stages a new language passes through, prerequisites P1 to
-  P8, the suggested waves, and the ten rulings R1 to R10 that are still open.
+  P8, the suggested waves, and the maintainer's ten rulings, R1 to R10.
 - ADR-008 in `ADR.md`: a target's language is known only to that target.
   `AGENTS.md`, "The generator names no target", is the working summary.
 - `docs/how-to/upgrade-the-generator.md`, "Upgrade to 4.76.0", the parts from
@@ -108,9 +114,11 @@ does not. The maintainer has ruled:
 | Languages | The language pack, `@voxgig/sdkgen-langpack`, takes each client language OpenAPI Generator has and sdkgen lacks. |
 | Other targets | The infrastructure pack, `@voxgig/sdkgen-infrapack`, takes OpenAPI Generator's other targets, documentation excepted. |
 | Documentation | docgen takes the documentation outputs, since it renders editions from templates as sdkgen renders targets. |
-| Servers | OpenAPI Generator's server generators are left out, except the two WireMock generators, `java-wiremock` and `kotlin-wiremock`, which go to the infrastructure pack. |
+| Servers | OpenAPI Generator's server generators are left out. The first ruling excepted its two WireMock generators; R5 took them out again, since the packs generate code of their own and the validation pack's `ts-mock` is their mock server. |
 | F# | F# joins the language pack as a target, although OpenAPI Generator has F# only as servers. |
-| The plan | An implementation plan goes in sdkgen's `sketch` folder. Merged as voxgig/sdkgen#796; nothing in it is built. It assigns 17 languages to the language pack, 19 targets to the infrastructure pack, and 9 outputs, as 6 editions, to docgen. |
+| The plan | An implementation plan goes in sdkgen's `sketch` folder. Merged as voxgig/sdkgen#796. It assigns 17 languages to the language pack, 16 targets to the infrastructure pack, and 9 outputs, as 6 editions, to docgen. |
+| The plan's ten questions | Ruled by 2027-01-01, in the plan's "Rulings". The two that differ from its recommendations: a language is listed in the pack only when complete (R1), and Elm and Bash get no exception from the entity contract (R3). |
+| The frozen tables | `ts/src/legacy/` goes at sdkgen 6.0.0, with an upgrade note. |
 | A target's language | What a target's language is belongs only to that target's templates and builders, and this was to be fixed in general before anything else proceeds. sdkgen's per-language tables, with a column of Dart type names in sdkgen although the dart target lives in the pack, were ruled a fundamental design flaw. Done in sdkgen as ADR-008, merged as voxgig/sdkgen#834. |
 
 ## Standing instructions from the maintainer
@@ -133,7 +141,7 @@ does not. The maintainer has ruled:
 
 | Work | Where | State |
 | --- | --- | --- |
-| The plan | `sketch/OPENAPI-GENERATOR-COVERAGE-PLAN.0.md`, voxgig/sdkgen#796 | Merged. R1 to R10 await rulings. |
+| The plan | `sketch/OPENAPI-GENERATOR-COVERAGE-PLAN.0.md`, voxgig/sdkgen#796 | Merged. R1 to R10 are ruled, and the branch that carries this update writes them in. |
 | Each target's language, in sdkgen | voxgig/sdkgen#834, merge commit `d3ab055b` | Merged at 13:32 UTC. Released in 4.76.0. |
 | Two places in sdkgen that named a target | `ts/src/helpers/option.ts`, `ts/src/helpers/surface.ts` | Fixed on branch `claude/pensive-ride-09ve7m`, commit `8ef19bda`. Main merged in at `2adb29ac`, after 4.76.0, and moved to 4.77.0 by `bf8e83a0`; main merged in again at `418c0f28` (`119d7724`), `9c8ce459` (`6912c232`), `012f930d` (`707e36b8`) and `8cfa981f` (`7924d146`), and moved to 4.78.0 by `42899dfc`, once 4.77.0 shipped without it; main at `c708a097` merged in after that as `33ba25f3`, main at `efb0e398` as `8f44f1d5`, and main at `239a5892`, with the 2026-12-16 checkpoint, as `5543c410`. 4.78.0 shipped from `239a5892` without it; main at `e1470828` merged in as `8c0921ac`, `e331096b` moves it to 4.79.0, main at `a9bc8287` merged in as `f145baac`, and main at `9cc3d8c2` as `f7414f35`. 4.79.0 shipped from `29258ff0` without it; main at `29258ff0` merged in as `d302711c`, and `1a1ebd20` moves it to 4.80.0; main at `86320d00` merged in as `278e0fb2`. Pull request voxgig/sdkgen#851, opened at 18:27 UTC, merged at 17:52 UTC on 2026-12-17 as `e7fd0158`, from `fa29d903`, with CodeQL's one alert left open on the maintainer's ruling; voxgig/struct#227 asks for the fix in struct. Released in 4.80.0. No `pending:` pin remains. See next step 1. |
 | The release that carries #834 | 4.76.0, tag `v4.76.0` at `ead640bc` | Published to npm at 16:44 UTC, without next step 1. |
@@ -142,12 +150,13 @@ does not. The maintainer has ruled:
 | The release after 4.78.0 | 4.79.0, tag `v4.79.0` at `29258ff0` | Published to npm at 01:21 UTC on 2026-12-17, without next step 1, which now goes in 4.80.0. |
 | The release after 4.79.0 | 4.80.0, tag `v4.80.0` at `41af4064` | Published to npm at 20:19 UTC on 2026-12-17, with next step 1. voxgig/sdkgen#872, which carried the version bump, folded the notes written for 4.79.1 into "Upgrade to 4.80.0". See next step 2. |
 | The language pack's targets: `dart`, `haskell`, `lean` | voxgig/sdkgen-langpack#118, merge commit `93a8e00` | Merged at 19:29 UTC, after the pack's main at `4dfb9f0` and then at `45c3045`, which carries 0.11.0, merged in without conflicts. Its floor, 4.76.0, is published. Released in 0.12.0, tag `v0.12.0` at `916abb0`, published at 01:59 UTC on 2026-12-17. See next step 3. |
-| How a statement keeps an example call's result | sdkgen, `Language.example.bind`, voxgig/sdkgen#878, merge commit `23a9184d` | Merged at 17:37 UTC on 2026-12-22, once every target's lanes passed; `ts`, `js`, `py`, `rb`, `php`, `lua` and `go` answer it as docgen's table did. Ships in 4.81.0, which the maintainer releases. See next step 4. |
-| docgen's example table | voxgig/docgen, `ts/src/examples.ts`, branch `claude/pensive-ride-09ve7m`, commit `a483105` | Built on docgen's main at `1d1917b`: the table is gone, and docgen reads `example.bind` from the target's module. Its peer range names 4.81.0, so its lockfile, and then its pull request, wait for that release; sdkgen's part of it merged at 17:37 UTC on 2026-12-22. See next step 4. |
+| How a statement keeps an example call's result | sdkgen, `Language.example.bind`, voxgig/sdkgen#878, merge commit `23a9184d` | Merged at 17:37 UTC on 2026-12-22, once every target's lanes passed; `ts`, `js`, `py`, `rb`, `php`, `lua` and `go` answer it as docgen's table did. Released in 4.81.0. See next step 4. |
+| docgen's example table | voxgig/docgen#46, merge commit `3121ba7` | Merged at 18:24 UTC on 2026-12-23, on sdkgen 4.81.0: the table is gone, and docgen reads `example.bind` from the target's module. Released in docgen 0.32.0 on 2026-12-26. See next step 4. |
 | The infrastructure pack's calls by name | voxgig/sdkgen-infrapack#41, merge commit `4bda41a` | Merged at 15:54 UTC on 2026-12-22: `postman` and `seneca-provider` each carry their language in a module of their own. Ships in the pack's next release. See next step 4. |
-| A target names the features it carries (P2) | sdkgen, `feature.carries`, branch `claude/pensive-ride-09ve7m` | Built on main at `23a9184d`. Waits on the maintainer's word for its pull request. See next step 6. |
-| The frozen tables | sdkgen, `ts/src/legacy/` | Kept for a target that supplies no module and a caller that passes a name. Deleting them is a major release, on the maintainer's ruling. |
-| A question to the maintainer | the session that built next step 1 | Its chain was approved, with next step 3's: open each pull request, run every target's lanes, answer the automated review, and merge once all of it passes. Asked since, and answered on 2026-12-17: merge voxgig/sdkgen#851 with its CodeQL alert open, and file an issue on struct for the expression, which is voxgig/struct#227. Both are done. Asked on 2026-12-22: the chain for next step 4's three pull requests, approved the same day, and next step 5's ten rulings, not yet answered. |
+| A target names the features it carries (P2) | sdkgen, `feature.carries`, voxgig/sdkgen#879, merge commit `ad6a4f3c` | Merged at 12:33 UTC on 2026-12-23, once every lane passed. Released in 4.81.0, published at 17:48 UTC that day. See next step 6. |
+| F#'s ports of the four libraries | voxgig/omni, voxgig/struct, voxgig/plugin and voxgig/sekreto, each `fsharp/`, on branch `claude/pensive-ride-09ve7m` | Started on 2027-01-01. See next step 6. |
+| The frozen tables | sdkgen, `ts/src/legacy/` | Kept for a target that supplies no module and a caller that passes a name, until 6.0.0, when they go. |
+| A question to the maintainer | the session that built next step 1 | Its chain was approved, with next step 3's: open each pull request, run every target's lanes, answer the automated review, and merge once all of it passes. Asked since, and answered on 2026-12-17: merge voxgig/sdkgen#851 with its CodeQL alert open, and file an issue on struct for the expression, which is voxgig/struct#227. Both are done. Asked on 2026-12-22: the chain for next step 4's three pull requests, approved the same day, and next step 5's ten rulings, answered by 2027-01-01. |
 
 ## Next steps, in order
 
@@ -418,8 +427,9 @@ does not. The maintainer has ruled:
    The rerun's request met 502 answers and left 25 queued records of the
    two jobs that never ran; the commit's check runs filtered to `latest`
    show one of them, so read the attempt's jobs, where the job that ran is
-   the completed one. docgen's lockfile and pull request wait for the
-   4.81.0 release.
+   the completed one. docgen's followed 4.81.0: voxgig/docgen#46, merge
+   commit `3121ba7`, at 18:24 UTC on 2026-12-23, and docgen 0.32.0 carries
+   it.
 
    Left for later, and outside P8: docgen names targets in other places.
    `surface()` in `content.ts` keys a table by `go-cli`, `go-mcp` and
@@ -429,9 +439,8 @@ does not. The maintainer has ruled:
    `goModule` and `packageName` by name; and the setup templates are keyed
    by `origname` or `name`. The language pack's `dart`, `haskell` and
    `lean` answer no `bind`, so docgen shows them no example, as before.
-5. **The plan's ten rulings.** Each question in "Rulings needed" carries a
-   recommendation. Put them to the maintainer. **Put on 2026-12-22**; none
-   is ruled yet.
+5. **The plan's ten rulings.** **Ruled by 2027-01-01**, and written into
+   the plan under "Rulings".
 6. **P2, then F#**, by the plan's waves 0 and 1: a target declares the
    features it carries, and F# is the first new language, ported from
    `csharp`.
@@ -449,9 +458,24 @@ does not. The maintainer has ruled:
    and says at info level, as `feature-not-carried`, why a target that
    does not carry the feature got none. `package check` warns about a name
    no feature has. ts generated with `secrets` active but not carried
-   matches, byte for byte, ts generated with `secrets` switched off. Its
-   pull request, voxgig/sdkgen#879, opened on 2026-12-23 at the
-   maintainer's word; F# waits on the rulings.
+   matches, byte for byte, ts generated with `secrets` switched off.
+   **Merged on 2026-12-23** as voxgig/sdkgen#879, at the maintainer's word,
+   and released in 4.81.0.
+
+   **F# started on 2027-01-01**, at rulings R10, R1 and R2: it is the first
+   new language, it is listed in the pack only when complete, and it has its
+   own ports of the four libraries. The order:
+   1. omni, since the other three test through it, with its compatibility
+      shim for struct's tests.
+   2. struct and plugin, then sekreto, which depends on plugin.
+   3. A checkpoint tag that holds all four, cut by the maintainer, and the
+      routes to them in the pack's `vendor/routes.json`.
+   4. The target in the language pack, stages A to D of the plan. It is
+      ported from `csharp`, which at 5.14.0 is 63,392 lines of its own code
+      and 17,228 vendored.
+
+   The C# ports pin .NET 8, whose support ended on 2026-11-10. The F# ports
+   follow them, so moving both is one decision for the maintainer.
 
 ## How #834 was verified, and how to verify the next change
 
