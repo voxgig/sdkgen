@@ -51,10 +51,23 @@ sub _http_client {
     return bless $handle, 'ProjectNameHTTPHandle';
   }
 
+  # A bare request carries the headers it states, and none that HTTP::Tiny adds
+  # of its own: a signature may cover each one that is sent.
+  sub _prepare_headers_and_cb {
+    my ($self, $request, $args, @more) = @_;
+    my $done = $self->SUPER::_prepare_headers_and_cb($request, $args, @more);
+    return $done unless $ProjectNameHTTPHandle::BARE;
+    delete @{ $request->{headers} }{qw(user-agent content-type)};
+    $request->{headers}{lc $_} = $args->{headers}{$_} for keys %{ $args->{headers} || {} };
+    return $done;
+  }
+
   package ProjectNameHTTPHandle;
   our @ISA = ('HTTP::Tiny::Handle');
   # The rule of the request that runs: the most bytes to read of an answer.
   our $MOST;
+  # Whether the request that runs is bare.
+  our $BARE;
   # The deadline of the request that runs, an instant of Time::HiRes::time().
   our $UNTIL;
   # A wait lasts this much longer than what is left of the deadline, so that
@@ -217,6 +230,15 @@ sub carries_file {
   return ref $ctx && ref $ctx->{sources} eq 'HASH' && %{ $ctx->{sources} } ? 1 : 0;
 }
 
+# Whether a request's body is a file, its operation's or one written by a link.
+# (ProjectNameContext $ctx, HashRef $fetchdef) -> Bool
+sub sends_file {
+  my ($ctx, $fetchdef) = @_;
+  return 1 if carries_file($ctx);
+  my $transfer = transfer_of($ctx, $fetchdef);
+  return defined $fetchdef->{body} && $transfer && 'write' eq ($transfer->{direction} // '') ? 1 : 0;
+}
+
 # A transfer, or a request whose body was built from a binary source.
 # (ProjectNameContext $ctx, HashRef $fetchdef) -> Bool
 sub governed {
@@ -301,6 +323,7 @@ sub follow_redirects {
   my ($ctx, $fetch, $fullurl, $fetchdef) = @_;
   my $url = $fullurl;
   my $def = { %$fetchdef, redirect => 'manual' };
+  my $link = link_of($ctx, $fetchdef);
   my $left = 0;
   for (my $hops = 0; ; $hops++) {
     my ($res, $err) = $fetch->($url, $def);
@@ -335,11 +358,11 @@ sub follow_redirects {
       : ('POST' eq $method && 307 != $status && 308 != $status);
     my $cross = origin_of($next) ne origin_of($url);
     # A credential crosses origins only between two of the API's own.
-    my $leaves = $cross && !(api_origin($ctx, $url) && api_origin($ctx, $next));
+    my $leaves = $cross && !(api_origin($ctx, $url, $link) && api_origin($ctx, $next, $link));
     my $body = $toget ? undef : $def->{body};
 
     return $unfollowed->('it would send the request again without its file')
-      if $toget && 303 != $status && carries_file($ctx);
+      if $toget && 303 != $status && sends_file($ctx, $def);
 
     # A file transfer, or a body that carries a file, decides each hop for itself.
     my $transfer = transfer_of($ctx, $def)
@@ -446,8 +469,8 @@ sub _send_once {
 
   $new_args{SSL_options} = _tls_options($trust) if $trust;
 
-  my $transfer = $fetchdef->{transfer};
-  my $download = ref $transfer eq 'HASH' && 'read' eq ($transfer->{direction} // '');
+  my $transfer = ref $fetchdef->{transfer} eq 'HASH' ? $fetchdef->{transfer} : {};
+  my $download = 'read' eq ($transfer->{direction} // '');
   # A transfer's limits where no alarm holds them: a download waits for its
   # headers within connect, an upload's every socket wait is within idle.
   my $limits = ref $fetchdef->{limits} eq 'HASH' ? $fetchdef->{limits} : {};
@@ -455,8 +478,11 @@ sub _send_once {
   $new_args{timeout} = $bound / 1000 if defined $bound && $bound > 0;
 
   my $tiny = _http_client(%new_args);
-  return _stream_once($tiny, $method, $fullurl, $opts, $fetchdef->{signal}, $limits->{idle})
-    if $download && $tiny->can('_open_handle') && $tiny->can('_prepare_headers_and_cb');
+  local $ProjectNameHTTPHandle::BARE = is_bare($fetchdef);
+  # A file sent to a link is answered as a stream too: little of its answer is read.
+  return _stream_once($tiny, $method, $fullurl, $opts, $fetchdef->{signal}, $limits->{idle}, !$download)
+    if ($download || 'link' eq ($transfer->{via} // ''))
+      && $tiny->can('_open_handle') && $tiny->can('_prepare_headers_and_cb');
 
   # A request that got no answer fails the operation.
   my $res = eval {
@@ -637,9 +663,9 @@ sub _body_chunks {
 # with the headers known before the first byte. HTTP::Tiny's public request
 # reads a whole body before it returns, so this drives its connection
 # methods itself, as its own `request` does, and reads one socket read at a
-# time. `cancel` closes the connection.
+# time. `cancel` closes the connection. `$plain` takes a content coding off.
 sub _stream_once {
-  my ($tiny, $method, $url, $args, $signal, $idle) = @_;
+  my ($tiny, $method, $url, $args, $signal, $idle, $plain) = @_;
   my ($handle, $res);
   my $sent = eval {
     my ($scheme, $host, $port, $path_query, $auth) = $tiny->_split_url($url);
@@ -667,6 +693,11 @@ sub _stream_once {
   my $headers = _joined_headers($res->{headers});
   my $done = 'HEAD' eq $method || $res->{status} =~ /^[23]04$/ ? 1 : 0;
   my $next = _body_chunks($handle, $headers, $signal, sub { $handle->close });
+  if ($plain && ($headers->{'content-encoding'} // '') =~ /\A\s*(gzip|x-gzip|deflate)\s*\z/i) {
+    delete $headers->{'content-encoding'};
+    my ($coded, $decode) = ($next, _decoder(lc $1));
+    $next = sub { my $chunk = $coded->(); my $text = $decode->($chunk); defined $chunk ? $text : undef };
+  }
 
   return ({
     'status' => int($res->{status} || 0),
@@ -767,19 +798,21 @@ sub bare_request {
   my $method = defined $spec->{method} && !ref $spec->{method} ? uc "$spec->{method}" : '';
   my $fetchdef = { method => ('' eq $method ? 'GET' : $method), headers => \%headers,
     credentials => 'omit' };
-  for my $key (qw(body signal transfer)) {
+  for my $key (qw(body signal transfer reopen)) {
     $fetchdef->{$key} = $spec->{$key} if defined $spec->{$key};
   }
   my $record = mark_bare($fullurl, $fetchdef)->{bare};
-  my $calls = $ctx->{out}{bare} = Voxgig::Struct::islist($ctx->{out}{bare}) ? $ctx->{out}{bare} : [];
-  push @$calls, $record;
-  my @out;
-  my $sent = eval { @out = $ctx->{utility}{fetcher}->($ctx, $fullurl, $fetchdef); 1 };
+  my $out = $ctx->{out};
+  $out->{bare} = [(Voxgig::Struct::islist($out->{bare}) ? @{ $out->{bare} } : ()), $record];
+  # What bare_of asks once this has returned: the last request to each URL.
+  $out->{bared} = [(grep { $_->{url} ne "$fullurl" }
+    Voxgig::Struct::islist($out->{bared}) ? @{ $out->{bared} } : ()), $record];
+  my @got;
+  my $sent = eval { @got = $ctx->{utility}{fetcher}->($ctx, $fullurl, $fetchdef); 1 };
   my $died = $@;
-  my ($at) = grep { $calls->[$_] == $record } 0 .. $#$calls;
-  splice @$calls, $at, 1 if defined $at;
+  $out->{bare} = [grep { $_ != $record } @{ $out->{bare} }];
   die $died unless $sent;
-  return @out;
+  return @got;
 }
 
 # The whole value, and the token after a scheme word.

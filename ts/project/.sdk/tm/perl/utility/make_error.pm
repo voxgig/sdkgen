@@ -68,7 +68,7 @@ $REGISTRY{make_error} = sub {
 
   $clean->($ctx, $sdk_err);
 
-  $ctx->{ctrl}{err} = $sdk_err;
+  ProjectNameControl::failed($ctx->{ctrl}, $sdk_err);
 
   # Fire PreUnexpected so features hooked on it close/record error paths that
   # never reach PreDone (e.g. a PrePoint short-circuit). Fires after

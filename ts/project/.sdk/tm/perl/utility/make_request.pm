@@ -58,8 +58,10 @@ $REGISTRY{make_request} = sub {
   $spec->{step} = 'prerequest';
   my $url = defined $fetchdef->{url} ? $fetchdef->{url} : '';
   my $signal = $ctx->{ctrl}{signal};
-  my ($fetched, $fetch_err) = ProjectNameHelpers::cancelled($signal)
-    ? (undef, 1) : $utility->{fetcher}->($ctx, $url, $fetchdef);
+  my $ask = sub { $utility->{fetcher}->($ctx, $url, $fetchdef) };
+  my $ready = (call_transfer($ctx) || {})->{ready};
+  my ($fetched, $fetch_err) = ProjectNameHelpers::cancelled($signal) ? (undef, 1)
+    : ref $ready eq 'CODE' ? $ready->($ctx, $fetchdef->{method}, $ask) : $ask->();
 
   # The transport runs to its end: a request whose signal cancelled
   # meanwhile is cancelled, whatever the transport returned for it.
@@ -77,6 +79,8 @@ $REGISTRY{make_request} = sub {
     });
   }
   elsif (Voxgig::Struct::ismap($fetched)) {
+    my $answered = $fetched->{url};
+    $ctx->{out}{answerUrl} = defined $answered && !ref $answered && '' ne $answered ? $answered : $url;
     ProjectNameUtilities::register_location($ctx, $url, $fetched);
     $response = ProjectNameResponse->new($fetched);
   }

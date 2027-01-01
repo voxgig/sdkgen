@@ -3,6 +3,14 @@
 use strict;
 use warnings;
 
+use File::Basename ();
+use Cwd ();
+
+my $__dir;
+BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
+require(Cwd::abs_path("$__dir/../core/helpers.pm"));
+require(Cwd::abs_path("$__dir/transfer.pm"));
+
 package ProjectNameUtilities;
 
 our %REGISTRY;
@@ -35,6 +43,14 @@ $REGISTRY{make_response} = sub {
   $utility->{graphql_errors}->($ctx);
 
   $utility->{transform_response}->($ctx);
+
+  # A transfer that goes on from what this answer holds, such as a link.
+  my $answered = (call_transfer($ctx) || {})->{answered};
+  if (!defined $result->{err} && ref $answered eq 'CODE' && !eval { $answered->($ctx); 1 }) {
+    my $err = $@;
+    $result->{err} = ProjectNameHelpers::cancelled($ctx->{ctrl}{signal})
+      ? $ctx->make_error('request_aborted', 'request aborted') : $err;
+  }
 
   $result->{ok} = 1 if !defined $result->{err};
   $ctx->{ctrl}{explain}{result} = $result if $ctx->{ctrl}{explain};

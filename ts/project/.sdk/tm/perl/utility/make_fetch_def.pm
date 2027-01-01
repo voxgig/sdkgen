@@ -17,6 +17,7 @@ require(Cwd::abs_path("$__dir/binary.pm"));
 require(Cwd::abs_path("$__dir/param.pm"));
 require(Cwd::abs_path("$__dir/plain.pm"));
 require(Cwd::abs_path("$__dir/prepare_headers.pm"));
+require(Cwd::abs_path("$__dir/transfer.pm"));
 
 package ProjectNameUtilities;
 
@@ -104,10 +105,10 @@ $REGISTRY{make_fetch_def} = sub {
     'method' => $spec->{method},
     'headers' => $spec->{headers},
   };
-  $fetchdef->{transfer} = $ctx->{transfer} if ref $ctx->{transfer} eq 'HASH';
+  my $transfer = transfer_of($ctx);
+  $fetchdef->{transfer} = $transfer if ref $transfer eq 'HASH';
 
   # The core read, without the binary feature, asks for the bytes as stored.
-  my $transfer = $ctx->{transfer};
   if (ref $transfer eq 'HASH' && 'read' eq ($transfer->{direction} // '')
     && ref $transfer->{receive} ne 'CODE') {
     my $headers = Voxgig::Struct::ismap($fetchdef->{headers}) ? $fetchdef->{headers} : {};

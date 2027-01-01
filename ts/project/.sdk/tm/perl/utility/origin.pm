@@ -129,6 +129,15 @@ sub api_origin {
   return 0;
 }
 
+# The link whose URL a transfer is at: its definition's, else its call's.
+# (ProjectNameContext|undef $ctx, Any $fetchdef) -> HashRef|undef
+sub link_of {
+  my ($ctx, $fetchdef) = @_;
+  my $own = ref $fetchdef eq 'HASH' ? $fetchdef->{transfer} : undef;
+  my $transfer = ref $own eq 'HASH' ? $own : call_transfer($ctx);
+  return $transfer ? $transfer->{link} : undef;
+}
+
 # A bare request's "bare" key holds its URL, method and headers as built,
 # and bare_request records the same on its call, so a wrapper that rebuilds
 # the definition does not lose it. No wrapper signs it or adds to it, and it
@@ -154,26 +163,28 @@ sub is_bare {
 }
 
 # The client's own tls trust judges the API's origins, and where a request that
-# is not bare began, as its credentials went there.
+# is not bare began.
 # (ProjectNameContext|undef $ctx, Str $url, Str $first, Any $fetchdef) -> Bool
 sub trust_holds {
   my ($ctx, $url, $first, $fetchdef) = @_;
-  return (!is_bare($fetchdef) && origin_of($first) eq origin_of($url)) || api_origin($ctx, $url) ? 1 : 0;
+  return (!is_bare($fetchdef) && origin_of($first) eq origin_of($url))
+    || api_origin($ctx, $url, link_of($ctx, $fetchdef)) ? 1 : 0;
 }
 
-# The record of a bare request: its definition's, else its call's for the URL.
-# While a call has one on its way, a request to neither its URL nor one of the
-# API's origins is that request with its URL changed.
+# The record of a bare request: its definition's, else its call's latest for the
+# URL, an ended one too: an attempt given up on can still come. One to neither
+# such a URL nor one of the API's origins is bare with its URL changed.
 # (ProjectNameContext|undef $ctx, Str $url, Any $fetchdef) -> HashRef|undef
 sub bare_of {
   my ($ctx, $url, $fetchdef) = @_;
   return $fetchdef->{bare} if is_bare($fetchdef);
-  my $out = Voxgig::Struct::ismap($ctx) ? $ctx->{out} : undef;
-  my $calls = Voxgig::Struct::ismap($out) ? $out->{bare} : undef;
-  return undef unless Voxgig::Struct::islist($calls) && @$calls;
-  my ($record) = grep { defined $url && $url eq $_->{url} } @$calls;
-  return $record if defined $record;
-  return api_origin($ctx, $url) ? undef : $calls->[-1];
+  my $out = Voxgig::Struct::ismap($ctx) && Voxgig::Struct::ismap($ctx->{out}) ? $ctx->{out} : {};
+  my ($live, $ended) = map { Voxgig::Struct::islist($_) ? $_ : [] } @$out{qw(bare bared)};
+  my @calls = reverse @$ended, @$live;
+  my ($same) = grep { defined $url && $url eq $_->{url} } @calls;
+  return $same if defined $same || !@calls;
+  my $ours = api_origin($ctx, $url, link_of($ctx, $fetchdef)) || (!@$live && !defined url_origin($url));
+  return $ours ? undef : $calls[0];
 }
 
 sub _bare_method {

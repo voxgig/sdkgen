@@ -13,13 +13,13 @@ use warnings;
 use File::Basename ();
 use Cwd ();
 use Scalar::Util ();
-use Time::Local ();
 
 my $__dir;
 BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/base_feature.pm"));
+require(Cwd::abs_path("$__dir/../utility/media.pm"));
 require(Cwd::abs_path("$__dir/../utility/transfer.pm"));
 
 package ProjectNameRetryFeature;
@@ -77,7 +77,12 @@ sub with_retry {
     }
 
     # A stream body is sent again only from its reopen, and only where the
-    # method may be repeated; nothing buffers it to make it so.
+    # method may be repeated; nothing buffers it to make it so. A file sent to a
+    # link by a POST or a PATCH could be there twice, and an append to an upload
+    # session is sent again from the offset that the session reads.
+    my $moved = ProjectNameUtilities::transfer_of($ctx, $fetchdef);
+    return ($res, $err) if defined $moved && 'link' eq ($moved->{via} // '')
+      && ($moved->{append} || grep { $_ eq uc($fetchdef->{method} // '') } 'PATCH', 'POST');
     if (ProjectNameUtilities::is_stream_body($fetchdef->{body})) {
       return ($res, $err) unless ProjectNameUtilities::idempotent($ctx, $fetchdef);
       if (ref $fetchdef->{reopen} ne 'CODE') {
@@ -109,7 +114,7 @@ sub _spent {
 
 # The SDK's own refusals: another attempt would be refused the same way.
 my %REFUSED = map { $_ => 1 } qw(
-  binary_redirect_refused binary_source_refused binary_source_spent
+  binary_link_refused binary_redirect_refused binary_source_refused binary_source_spent
   fetch_getonly_block fetch_invalid fetch_mode_block fetch_test_block fetch_tls
   hmac_body hmac_credential hmac_secret request_aborted request_body_encode
 );
@@ -150,25 +155,7 @@ sub _retry_after {
     $v = $headers->{$k} if lc("$k") eq 'retry-after';
   }
   return undef unless defined $v;
-  return retry_after_ms("$v", ProjectNameHelpers::now_ms());
-}
-
-my @MONTHS = qw(Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec);
-
-# RFC 9110 Retry-After: delay-seconds or an IMF-fixdate, else undef.
-sub retry_after_ms {
-  my ($value, $now) = @_;
-  (my $s = $value) =~ s/\A[ \t]+|[ \t]+\z//g;
-  return $s * 1000 if $s =~ /\A[0-9]+\z/;
-  my @m = $s =~ /\A(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), ([0-9]{2}) ([A-Z][a-z]{2}) ([0-9]{4}) ([0-9]{2}):([0-9]{2}):([0-9]{2}) GMT\z/;
-  return undef unless @m;
-  my ($month) = grep { $MONTHS[$_] eq $m[1] } 0 .. 11;
-  my ($day, $year, $hour, $min, $sec) = map { 0 + $_ } @m[0, 2, 3, 4, 5];
-  return undef if !defined $month || $day < 1 || $day > 31 || $hour > 23 || $min > 59 || $sec > 60;
-  my $at = eval { Time::Local::timegm($sec > 59 ? 59 : $sec, $min, $hour, $day, $month, $year) };
-  return undef unless defined $at;
-  $at = ($at + ($sec > 59 ? 1 : 0)) * 1000;
-  return $at > $now ? $at - $now : 0;
+  return ProjectNameUtilities::retry_after_ms("$v", ProjectNameHelpers::now_ms());
 }
 
 sub _sleep {

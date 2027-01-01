@@ -101,6 +101,8 @@ sub init {
 sub PreSpec {
   my ($self, $ctx) = @_;
   return unless $self->{active} && $self->{request};
+  # A link that the entity's record holds is used with no request of its own.
+  return if ref $ctx->{transfer} eq 'HASH' && $ctx->{transfer}{held};
 
   my $opname = _opname($ctx);
   my $opspec = $self->_op_spec($ctx, $opname);
