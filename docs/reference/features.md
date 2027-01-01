@@ -3066,9 +3066,9 @@ arrived, inside `progress` as well. The token is plain data that survives
 JSON. It holds the session's URL, so whoever has it can write there: keep it
 as you keep a password. It names the entity, the `slot`, and the `match` that
 the call used, and it states the `size` and the `offset`. Its `sha256` is the
-base64 SHA-256 of the bytes that the session holds, where the source could be
-hashed from its start, and its `expires` the end that an answer stated. In a
-later run of the program:
+base64 SHA-256 of the bytes that the session holds, where the runtime has
+SHA-256 and the source could be hashed from its start, and its `expires` the
+end that an answer stated. In a later run of the program:
 
 ```ts
 const later = client.Item()
