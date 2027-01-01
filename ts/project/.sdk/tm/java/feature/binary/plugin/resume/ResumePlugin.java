@@ -2,21 +2,24 @@ package JAVAPACKAGE.feature.binary.plugin.resume;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.math.BigDecimal;
+import java.net.URI;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeMap;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
+import JAVAPACKAGE.core.BinaryDelegate;
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Response;
 import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.feature.BinaryFeature;
+import JAVAPACKAGE.utility.Fetcher;
 import JAVAPACKAGE.utility.Transfer;
 
 /**
@@ -40,7 +43,8 @@ public final class ResumePlugin implements BinaryFeature.Resumes {
   private static final List<String> FINAL = List.of("binary_truncated", "binary_too_large",
       "binary_digest_mismatch", "binary_type_unexpected", "binary_changed",
       "binary_range_ignored", "binary_resume_invalid", "binary_path_refused", "binary_exists",
-      "request_aborted");
+      "request_aborted", "request_status", "binary_link_refused", "binary_link_missing",
+      "binary_link_expired", "binary_link_failed");
 
   private static final Pattern STRONG = Pattern.compile("^\"[^\"]*\"$");
 
@@ -75,24 +79,6 @@ public final class ResumePlugin implements BinaryFeature.Resumes {
     return (total == null || range[2] == total) && range[1] == end - 1 ? (Long) end : null;
   }
 
-  // A match compared whatever its keys' order and its numbers' types.
-  private static Object canonical(Object val) {
-    if (val instanceof Map) {
-      Map<String, Object> out = new TreeMap<>();
-      for (Map.Entry<?, ?> e : ((Map<?, ?>) val).entrySet()) {
-        out.put(String.valueOf(e.getKey()), canonical(e.getValue()));
-      }
-      return out;
-    }
-    if (val instanceof List) {
-      return ((List<Object>) val).stream().map(ResumePlugin::canonical).toList();
-    }
-    if (val instanceof Number) {
-      return new BigDecimal(val.toString()).stripTrailingZeros().toPlainString();
-    }
-    return val;
-  }
-
   private static Object copy(Object val) {
     if (val instanceof Map) {
       Map<String, Object> out = new LinkedHashMap<>();
@@ -123,24 +109,42 @@ public final class ResumePlugin implements BinaryFeature.Resumes {
         + why + ".");
   }
 
+  // A link signed anew names its file by another query. The token an error
+  // carries holds the masked text of its URL.
+  private static boolean sameLink(Context ctx, Object held, String url) {
+    if (held == null || url == null) {
+      return held == null && url == null;
+    }
+    if (held.equals(url) || held.equals(ctx.utility.clean.apply(ctx, url))) {
+      return true;
+    }
+    try {
+      URI a = Fetcher.resolveLocation(null, String.valueOf(held));
+      URI b = Fetcher.resolveLocation(null, url);
+      return Transfer.origin(a).equals(Transfer.origin(b))
+          && a.getRawPath().equals(b.getRawPath());
+    }
+    catch (IllegalArgumentException err) {
+      return false;
+    }
+  }
+
   // A token the caller kept, checked against the call that would use it.
   @Override
-  public Map<String, Object> check(Context ctx, Object given, String entity, Object match,
-      String slot) {
+  public Map<String, Object> check(Context ctx, Object given, BinaryDelegate.Call call) {
     if (!(given instanceof Map) || !"resume".equals(((Map<String, Object>) given).get("binary$"))) {
       throw invalid(ctx, "it is not a resume token");
     }
     Map<String, Object> token = (Map<String, Object>) given;
-    if (!String.valueOf(entity).equals(token.get("entity"))
-        || !String.valueOf(slot).equals(token.get("slot"))) {
+    if (!call.name().equals(token.get("entity")) || !call.slot().equals(token.get("slot"))) {
       throw invalid(ctx, "it is for another entity or slot");
     }
-    // The token an error carries is a cleaned copy, its match too.
-    Object mine = match instanceof Map ? match : Map.of();
-    Object theirs = token.get("match") instanceof Map ? token.get("match") : Map.of();
-    if (!canonical(theirs).equals(canonical(mine))
-        && !canonical(theirs).equals(canonical(ctx.utility.clean.apply(ctx, mine)))) {
+    Object match = token.get("match") instanceof Map ? token.get("match") : Map.of();
+    if (!Transfer.sameMatch(ctx, match, call.match())) {
       throw invalid(ctx, "it is for another record");
+    }
+    if (!sameLink(ctx, token.get("url"), call.far() == null ? null : call.far().url())) {
+      throw invalid(ctx, "it is for a file at another link");
     }
     if (!strong(token.get("etag"))) {
       throw invalid(ctx, "it holds no strong validator");
@@ -158,7 +162,7 @@ public final class ResumePlugin implements BinaryFeature.Resumes {
     Map<String, Object> out = new LinkedHashMap<>();
     out.put("binary$", "resume");
     out.put("entity", token.get("entity"));
-    out.put("match", copy(theirs));
+    out.put("match", copy(match));
     out.put("slot", token.get("slot"));
     out.put("part", String.valueOf(token.get("part")));
     out.put("offset", ((Number) offset).longValue());
@@ -274,6 +278,12 @@ public final class ResumePlugin implements BinaryFeature.Resumes {
         token.put("size", this.total);
         token.put("etag", this.etag);
         token.put("sha256", this.out.sha256());
+        if (this.env.url() != null) {
+          token.put("url", this.env.url());
+          for (String form : Transfer.capabilityForms(this.ctx, URI.create(this.env.url()))) {
+            this.ctx.utility.cleanAdd.apply(this.ctx, form);
+          }
+        }
         this.env.keepToken().keep(token);
         if (err instanceof SdkError) {
           ((SdkError) err).resume = copy(token);
@@ -320,7 +330,8 @@ public final class ResumePlugin implements BinaryFeature.Resumes {
       if (continues(this.res, fo, fs, fe) != null) {
         this.offset = fo;
         this.total = fs;
-        this.digest = this.expect.coded() ? null
+        String[] stated = (String[]) this.transfer.get("digest");
+        this.digest = this.expect.coded() ? null : stated != null ? stated
             : this.env.offeredDigest().apply(header(this.res, "repr-digest"));
         if (this.digest != null && this.digest[1] == null) {
           throw fail(notBase64(this.digest[0]));
@@ -412,9 +423,22 @@ public final class ResumePlugin implements BinaryFeature.Resumes {
           || !FINAL.contains(code(err))) && !cancelled();
     }
 
-    // The rest of the file asked again, from what is verified so far, through
-    // the transport seam: retry, timeout, netsim and the test mock all apply.
+    // The rest of the file asked again, from what is verified so far: by its
+    // link where it has one, else through the transport seam, where retry,
+    // timeout, netsim and the test mock all apply.
     private Object again() {
+      String range = "bytes=" + this.offset + "-"
+          + (this.total == null ? "" : String.valueOf(this.total - 1));
+      Object linked = this.transfer.get("again");
+      if (linked instanceof BiFunction) {
+        try {
+          return ((BiFunction<Context, Map<String, Object>, Response>) linked).apply(this.ctx,
+              Map.of("range", range, "if-range", this.etag));
+        }
+        catch (RuntimeException err) {
+          return err;
+        }
+      }
       Map<String, Object> def;
       try {
         def = this.ctx.utility.makeFetchDef.apply(this.ctx);
@@ -431,14 +455,15 @@ public final class ResumePlugin implements BinaryFeature.Resumes {
           }
         }
       }
-      headers.put("range", "bytes=" + this.offset + "-"
-          + (this.total == null ? "" : String.valueOf(this.total - 1)));
+      headers.put("range", range);
       headers.put("if-range", this.etag);
       def.put("headers", headers);
       try {
         Object url = def.get("url");
-        Object got = this.ctx.utility.fetcher.fetch(this.ctx,
+        Supplier<Object> ask = () -> this.ctx.utility.fetcher.fetch(this.ctx,
             url instanceof String ? (String) url : "", def);
+        Object got = ((Transfer.Ready) this.transfer.get("ready")).ask(this.ctx,
+            String.valueOf(def.get("method")), ask);
         if (got instanceof Map) {
           Response next = new Response((Map<String, Object>) got);
           return next.err != null ? next.err : next;
@@ -470,7 +495,7 @@ public final class ResumePlugin implements BinaryFeature.Resumes {
       this.transfer.put("total", this.total);
       this.transfer.put("count", this.offset);
 
-      int attempt = 1;
+      int attempt = ((Number) this.transfer.get("attempt")).intValue() + 1;
       this.transfer.put("attempt", attempt);
       for (Object failure = drain(); failure != null; failure = drain()) {
         if (!resumable(failure) || 0 == this.offset || !strong(this.etag)
@@ -479,9 +504,9 @@ public final class ResumePlugin implements BinaryFeature.Resumes {
         }
 
         for (;;) {
-          attempt++;
-          this.transfer.put("attempt", attempt);
+          this.transfer.put("attempt", attempt + 1);
           Object got = again();
+          attempt = ((Number) this.transfer.get("attempt")).intValue();
           if (!(got instanceof Response)) {
             if (this.attempts <= attempt || (got != null && !resumable(got))) {
               throw fail(got != null ? got : failure);
@@ -502,7 +527,8 @@ public final class ResumePlugin implements BinaryFeature.Resumes {
             this.transfer.put("total", this.total);
             try {
               Transfer.answeredFile(this.ctx, next.headers,
-                  !Boolean.FALSE.equals(this.opts.get("identity")));
+                  !Boolean.FALSE.equals(this.opts.get("identity")),
+                  (String) this.transfer.get("media"));
             }
             catch (RuntimeException err) {
               throw fail(err);

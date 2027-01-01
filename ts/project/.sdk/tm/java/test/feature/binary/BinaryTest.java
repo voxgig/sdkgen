@@ -69,6 +69,7 @@ import JAVAPACKAGE.core.Entity;
 import JAVAPACKAGE.core.ProjectNameSDK;
 import JAVAPACKAGE.core.SdkEntity;
 import JAVAPACKAGE.core.SdkError;
+import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.feature.BinaryFeature;
 
 @SuppressWarnings({"unchecked"})
@@ -106,6 +107,10 @@ public class BinaryTest {
 
   static Map<String, Object> config() {
     return PROBE.getRootCtx().config;
+  }
+
+  static Utility utility() {
+    return PROBE.getUtility();
   }
 
   // The plugins this SDK was generated with, as the active feature holds them.
@@ -316,7 +321,10 @@ public class BinaryTest {
   static Object call(Object target, String method, Class<?>[] types, Object... args)
       throws Exception {
     try {
-      return target.getClass().getMethod(method, types).invoke(target, args);
+      Method called = target.getClass().getMethod(method, types);
+      // The class of a link of the caller's own is not public, though its methods are.
+      called.setAccessible(true);
+      return called.invoke(target, args);
     }
     catch (InvocationTargetException e) {
       throw e.getCause() instanceof Exception ? (Exception) e.getCause() : e;

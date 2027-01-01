@@ -52,16 +52,17 @@ public final class OpKey {
   // `<entity>.<op>:<action>`, `<entity>.<op>`, `<op>`, `*`.
   public static List<String> opKeys(Context ctx, Filed held) {
     Operation op = ctx == null ? null : ctx.op;
-    String name = held.op();
     // Operation holds `_` for an entity it was not given.
     String entity = op == null || op.entity == null || op.entity.isEmpty()
         || "_".equals(op.entity) ? null : op.entity;
     if (entity == null && ctx != null && ctx.entity != null) {
       entity = ctx.entity.getName();
     }
-    if (entity == null || entity.isEmpty()) {
-      entity = "_";
-    }
+    return opKeys(entity == null || entity.isEmpty() ? "_" : entity, held);
+  }
+
+  public static List<String> opKeys(String entity, Filed held) {
+    String name = held.op();
     String base = entity + "." + name;
     String action = held.action();
     return action == null

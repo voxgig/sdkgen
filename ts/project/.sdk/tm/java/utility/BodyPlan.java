@@ -78,9 +78,12 @@ public final class BodyPlan {
    * One attempt's body, at constant memory. Counts the bytes of its sources into
    * the transfer, not those of a form around them.
    */
-  public synchronized InputStream open(Context ctx) {
+  public InputStream open(Context ctx) {
+    return open(ctx, ctx == null ? null : ctx.transfer);
+  }
+
+  public synchronized InputStream open(Context ctx, Map<String, Object> transfer) {
     int attempt = ++this.attempt;
-    Map<String, Object> transfer = ctx == null ? null : ctx.transfer;
     if (transfer != null) {
       Object before = transfer.get("attempt");
       transfer.put("attempt", (before instanceof Number ? ((Number) before).intValue() : 0) + 1);

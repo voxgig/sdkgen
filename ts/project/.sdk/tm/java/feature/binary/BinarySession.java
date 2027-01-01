@@ -27,7 +27,10 @@ import JAVAPACKAGE.utility.Binary;
 import JAVAPACKAGE.utility.BodyPlan;
 import JAVAPACKAGE.utility.Fetcher;
 import JAVAPACKAGE.utility.Media;
+import JAVAPACKAGE.utility.Option;
 import JAVAPACKAGE.utility.Origin;
+import JAVAPACKAGE.utility.Plain;
+import JAVAPACKAGE.utility.PrepareHeaders;
 import JAVAPACKAGE.utility.Transfer;
 import JAVAPACKAGE.utility.struct.Struct;
 
@@ -44,6 +47,9 @@ public final class BinarySession {
   private static final Map<String, String> PLUGIN = Map.of("tus", "session-tus",
       "ietf", "session-rufh", "graph", "session-graph", "google", "session-google");
 
+  /** The dialect of an upload whose session is an entity of numbered parts. */
+  public static final String PARTS = "parts";
+
   private static final long CHUNK = 8388608;
 
   public static final long ATTEMPTS = 5;
@@ -56,6 +62,12 @@ public final class BinarySession {
   private static final long SAFE = 9007199254740991L;
 
   public static final Pattern DIGEST = Pattern.compile("^[A-Za-z0-9+/]{43}=$");
+
+  // The codes of what the SDK itself refuses, which no second try mends.
+  private static final Pattern REFUSAL = Pattern.compile("^(?:binary|cost|fetch|hmac|spec|url)_.*");
+
+  // What the path of a value holds before a name, where the value is a header's.
+  public static final String HEADER = "header:";
 
   // The refusals that say how long to wait before another request.
   private static final List<Integer> WAITED = List.of(429, 503);
@@ -177,6 +189,56 @@ public final class BinarySession {
       }
     });
     return out;
+  }
+
+  /** The value at a path of an answer: in its record, or among its headers. */
+  public static Object valueAt(Object path, Object record, Object headers) {
+    String text = path instanceof String ? (String) path : "";
+    if (text.startsWith(HEADER)) {
+      String value = Response.headerValue(headers, text.substring(HEADER.length()));
+      return value.isEmpty() ? null : value;
+    }
+    Object at = text.isEmpty() ? null : record;
+    for (String name : text.split("\\.", -1)) {
+      at = Struct.getprop(at, name, null);
+    }
+    return at;
+  }
+
+  public static String keyHeader(Context ctx) {
+    Object name = Option.featureOption(ctx, "idempotency", "header");
+    return name instanceof String && !"".equals(name) ? (String) name : "Idempotency-Key";
+  }
+
+  /**
+   * What the caller's control says to a call that the SDK makes for another one:
+   * all but what is that one's own, such as its idempotency key.
+   */
+  public static Map<String, Object> innerCtrl(Context ctx, Map<String, Object> ctrl) {
+    Map<String, Object> passed = new LinkedHashMap<>();
+    if (ctrl != null) {
+      passed.putAll(ctrl);
+    }
+    passed.keySet().removeAll(List.of("accept", "explain", "progress", "transfer"));
+    Map<String, Object> named = Plain.nameMap(passed.get("headers"));
+    if (named != null) {
+      Map<String, Object> headers = new LinkedHashMap<>(named);
+      PrepareHeaders.dropHeaders(headers, List.of(keyHeader(ctx)));
+      passed.put("headers", headers);
+    }
+    return passed;
+  }
+
+  /** An instance with an entity's record and match, which a call changes in its place. */
+  public static SdkEntity copyOf(SdkEntity entity) {
+    SdkEntity copy = (SdkEntity) entity.make();
+    copy.hold(Struct.clone(entity.heldData()), Struct.clone(entity.heldMatch()));
+    return copy;
+  }
+
+  /** Whether an error is a refusal of the SDK's own. */
+  public static boolean refusal(RuntimeException err) {
+    return err instanceof SdkError && REFUSAL.matcher(String.valueOf(((SdkError) err).code)).matches();
   }
 
   // A create of a session entity says where the session is.

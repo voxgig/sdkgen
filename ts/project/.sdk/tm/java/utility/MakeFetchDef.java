@@ -139,7 +139,12 @@ public final class MakeFetchDef {
   // A body streamed from its sources: sized where every part is, and opened
   // again for another attempt only where every source can be read again.
   public static void planBody(Context ctx, BodyPlan plan, Map<String, Object> fetchdef) {
-    fetchdef.put("body", plan.open(ctx));
+    planBody(ctx, plan, fetchdef, ctx.transfer);
+  }
+
+  public static void planBody(Context ctx, BodyPlan plan, Map<String, Object> fetchdef,
+      Map<String, Object> transfer) {
+    fetchdef.put("body", plan.open(ctx, transfer));
     Map<String, Object> headers = new LinkedHashMap<>();
     if (fetchdef.get("headers") instanceof Map) {
       for (Map.Entry<?, ?> h : ((Map<?, ?>) fetchdef.get("headers")).entrySet()) {
@@ -154,7 +159,8 @@ public final class MakeFetchDef {
     }
     fetchdef.put("headers", headers);
     if (plan.replayable()) {
-      fetchdef.put("reopen", (java.util.function.Supplier<java.io.InputStream>) () -> plan.open(ctx));
+      fetchdef.put("reopen", (java.util.function.Supplier<java.io.InputStream>) () ->
+          plan.open(ctx, transfer));
     }
   }
 }
