@@ -1081,6 +1081,28 @@ func hardeningCases(reads []slot, writes []slot, multiparts []slot, stallBase st
 			})
 		}
 
+		if has["fs"] {
+			add("an empty file that has grown when it is sent again is refused", func(t *testing.T) {
+				src := filepath.Join(tmpdir(t), "late.bin")
+				os.WriteFile(src, nil, 0o600)
+				s := scripted(func(string, map[string]any, int) (map[string]any, error) {
+					os.WriteFile(src, []byte("late"), 0o600)
+					return answer(307, map[string]string{"location": "/moved"}, nil), nil
+				})
+				client := via(t, s, nil, nil)
+				source, err := client.Binary.Path(src, nil)
+				if nil != err {
+					t.Fatal(err)
+				}
+				_, h := handleOf(t, client, write)
+				_, err = h.Put(bg(), source, nil, nil)
+				refused(t, err, "binary_source_refused")
+				if 1 != len(s.calls) {
+					t.Fatalf("%d request(s)", len(s.calls))
+				}
+			})
+		}
+
 		if has["stream"] {
 			add("a stream source declaring more bytes than it yields, or fewer, is refused", func(t *testing.T) {
 				for declared, said := range map[int]string{10: "gave 5 of the 10 bytes", 3: "more than the 3 bytes"} {

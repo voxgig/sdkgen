@@ -41,6 +41,8 @@
                   (lazy-seq
                    (if-let [cs (seq cs)]
                      (let [^bytes chunk (first cs) n (+ n (alength chunk))
+                           ;; The source may fill the same array again when it is asked for more.
+                           ^bytes chunk (if (and (some? size) (= n size)) (aclone chunk) chunk)
                            skip (max 0 (- offset (- n (alength chunk))))]
                        ;; A request is whole with the bytes declared, so the last go once
                        ;; the source has ended.

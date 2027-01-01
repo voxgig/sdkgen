@@ -932,10 +932,6 @@ function LinkCall:_leg(ctx, headers)
   local ok, response = pcall(function()
     if self:_writes() then
       plan = self:_load(ctx, link, sent)
-      local failed = plan ~= nil and plan:check_empty(sent.body) or nil
-      if failed ~= nil then
-        raise(failed)
-      end
     else
       transfer.attempt = self.legs
     end

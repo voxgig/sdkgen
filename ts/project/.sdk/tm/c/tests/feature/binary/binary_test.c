@@ -3714,6 +3714,32 @@ static bool stream_zero(void) {
   return true;
 }
 
+static const char* LATE;
+
+static voxgig_value* late_taker(int call, const char* url, voxgig_value* def) {
+  (void)call; (void)url; (void)def;
+  write_file(LATE, "late", 4);
+  return answer(307, cmap(1, "location", v_str("/moved")), "", 0);
+}
+
+static bool empty_grown(void) {
+  ProjectNameSDK* sdk = scripted(late_taker, NULL, NULL);
+  char* dir = tmpdir();
+  char file[512];
+  snprintf(file, sizeof(file), "%s/late.bin", dir);
+  LATE = file;
+  write_file(file, "", 0);
+  PNError* err = NULL;
+  BinarySource src = binary_path(sdk, file, NULL, NULL, &err);
+  BinaryHandle h = handle(sdk, WRITE0, NULL);
+  if (NULL == err) binary_handle_put(&h, src, NULL, NULL, &err);
+  binary_source_free(&src);
+  rmtree(dir);
+  EXPECT_CODE(err, "binary_source_refused");
+  EXPECT(1 == CALLS, "the grown file was sent again");
+  return true;
+}
+
 // ---- the resume block: a broken save() asked again -------------------------------
 //
 // The listener is the forked child the other blocks use: it serves one
@@ -8030,6 +8056,7 @@ int main(void) {
       hard("H8: a path source removed after it was made fails naming no path", h8_removed_source);
       hard("H37: a path source replaced by a FIFO or another file is refused, without blocking",
         h37_replaced);
+      hard("an empty file that has grown when it is sent again is refused", empty_grown);
       hard("H15: an upload answered early lets its file go", h15_released);
     }
     if (has("stream")) {

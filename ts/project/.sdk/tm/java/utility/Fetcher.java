@@ -427,7 +427,7 @@ public final class Fetcher {
     }
   }
 
-  private static int statusOf(Object status) {
+  static int statusOf(Object status) {
     return status instanceof Number ? ((Number) status).intValue() : -1;
   }
 
@@ -481,6 +481,8 @@ public final class Fetcher {
       throw refused;
     }
 
+    // Every attempt and every hop: a file can have grown since the last one.
+    Transfer.checkEmpty(ctx, fetchdef);
     Object body = fetchdef.get("body");
     if (body != null && !(body instanceof String || body instanceof byte[] || body instanceof InputStream)) {
       throw new SdkError("request_body_encode", Plain.formless(body, ""), null);
@@ -493,8 +495,10 @@ public final class Fetcher {
       bodyPublisher = HttpRequest.BodyPublishers.ofByteArray((byte[]) body);
     }
     else if (body instanceof InputStream) {
-      InputStream stream = (InputStream) body;
-      bodyPublisher = HttpRequest.BodyPublishers.ofInputStream(() -> stream);
+      // Given once: a client that sends a request again by itself would go on
+      // from where the first try stopped.
+      AtomicReference<InputStream> stream = new AtomicReference<>((InputStream) body);
+      bodyPublisher = HttpRequest.BodyPublishers.ofInputStream(() -> stream.getAndSet(null));
       // The client sets the length itself: a declared one makes the body
       // fixed-length rather than chunked, and a length of 0 is noBody's alone.
       Object declared = Struct.getprop(fetchdef.get("headers"), "content-length", null);
@@ -811,8 +815,10 @@ public final class Fetcher {
     if (system == null) {
       return followRedirects(ctx, fullurl, fetchdef);
     }
-    BiFunction<String, Map<String, Object>, Object> supplied =
-        (BiFunction<String, Map<String, Object>, Object>) system;
+    BiFunction<String, Map<String, Object>, Object> supplied = (url, def) -> {
+      Transfer.checkEmpty(ctx, def);
+      return ((BiFunction<String, Map<String, Object>, Object>) system).apply(url, def);
+    };
     // A supplied fetch decides redirects for itself, unless the request is
     // a file transfer or carries a file: then the hop rule holds around it.
     if (!Transfer.governed(ctx, fetchdef)) {

@@ -310,15 +310,6 @@ size_t body_plan_read(BodyPlan* plan, uint8_t* buf, size_t n, PNError** err) {
   return 0;
 }
 
-// A request that declares no bytes is whole with its headers, so what its
-// sources give is seen before they go.
-PNError* body_plan_check_empty(BodyPlan* plan) {
-  PNError* err = NULL;
-  uint8_t one;
-  if (0 == body_plan_size(plan)) body_plan_read(plan, &one, 1, &err);
-  return err;
-}
-
 voxgig_value* body_plan_describe(const BodyPlan* plan) {
   voxgig_value* desc = cmap(1, "binary$", v_str("stream"));
   int64_t size = body_plan_size(plan);

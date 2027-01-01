@@ -531,6 +531,43 @@ public static partial class SdkUtility
         return (null, true);
     }
 
+    // A request that failed and cannot go again, with its failure as the cause.
+    internal static ProjectNameError BodySpent(Context ctx, object? res, Exception? err, string again)
+    {
+        var failed = err != null ? err.Message :
+            "status " + ((res as Dictionary<string, object?>)?.GetValueOrDefault("status") ?? 0);
+        var spent = ctx.MakeError("binary_source_spent", "The request failed (" + failed +
+            ") and is not " + again + ": its body is a stream, which cannot be sent again.");
+        spent.Cause = (object?)err ?? res;
+        return spent;
+    }
+
+    // A request that states no bytes is whole with its headers, so what its
+    // body gives is read before they go.
+    private static void CheckEmpty(Context ctx, Dictionary<string, object?> fetchdef)
+    {
+        if (fetchdef.GetValueOrDefault("body") is Stream body &&
+            "0".Equals((fetchdef.GetValueOrDefault("headers") as Dictionary<string, object?>)
+                ?.GetValueOrDefault("content-length")))
+        {
+            ReadOut(ctx, body, fetchdef.GetValueOrDefault("signal") is CancellationToken signal
+                ? signal : CancellationToken.None);
+        }
+    }
+
+    // Reads a body that should hold nothing, until the caller's signal is cancelled.
+    internal static void ReadOut(Context ctx, Stream body, CancellationToken signal)
+    {
+        try
+        {
+            Task.Run(body.ReadByte).WaitAsync(signal).GetAwaiter().GetResult();
+        }
+        catch (OperationCanceledException) when (signal.IsCancellationRequested)
+        {
+            throw ctx.MakeError("request_aborted", "request aborted");
+        }
+    }
+
     internal static ProjectNameError TransferTimeout(Context? ctx, string kind, int ms)
     {
         var message = "File transfer " + ("connect" == kind

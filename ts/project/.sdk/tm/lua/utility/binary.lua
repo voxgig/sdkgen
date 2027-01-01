@@ -263,8 +263,8 @@ function BodyPlan:spent()
 end
 
 -- One attempt's body, as an ltn12 source. The bytes of its sources are counted
--- into the transfer, not those of a form around them. A source's failure is kept,
--- and the transport told only that the body failed.
+-- into the transfer, not those of a form around them. A source's failure is
+-- kept, and is the error that the transport is given.
 function BodyPlan:open(ctx)
   local plan = self
   local at = 1
@@ -313,20 +313,10 @@ function BodyPlan:open(ctx)
     local ok, chunk = pcall(next_chunk)
     if not ok then
       plan.failure = chunk
-      return nil, "the request body failed"
+      return nil, chunk
     end
     return chunk
   end
-end
-
--- A request that declares no bytes is whole with its headers, so what its
--- sources give is seen before they go.
-function BodyPlan:check_empty(body)
-  if self:size() ~= 0 then
-    return nil
-  end
-  body()
-  return self.failure
 end
 
 -- Every source of the plan let go: a caller's stream not read to its end is

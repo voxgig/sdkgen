@@ -542,7 +542,9 @@ defmodule ProjectName.BinarySession do
     src = Agent.get(s.cursor, & &1.src)
 
     if BinarySource.size(src) == 0 do
-      Stream.run(ProjectName.BodyPlan.open(ProjectName.BodyPlan.new([src], nil), s.ctx))
+      body = ProjectName.BodyPlan.open(ProjectName.BodyPlan.new([src], nil), s.ctx)
+      failure = Transfer.read_out(s.ctx, body, s.signal, 0)
+      if failure != nil, do: raise(failure)
       if not src.replayable, do: Agent.update(s.cursor, &%{&1 | reader: :done})
     end
   end

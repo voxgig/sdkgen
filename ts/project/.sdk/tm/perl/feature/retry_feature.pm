@@ -87,7 +87,7 @@ sub with_retry {
       return ($res, $err) unless ProjectNameUtilities::idempotent($ctx, $fetchdef);
       if (ref $fetchdef->{reopen} ne 'CODE') {
         ProjectNameUtilities::cancel_body($res);
-        return (undef, $self->_spent($ctx, $res, $err));
+        return (undef, ProjectNameUtilities::body_spent($ctx, $res, $err, 'retried'));
       }
       my ($body) = ProjectNameUtilities::resend_body($fetchdef);
       $fetchdef = { %$fetchdef, body => $body };
@@ -100,16 +100,6 @@ sub with_retry {
       if $self->_sleep($wait, $fetchdef);
     $attempt++;
   }
-}
-
-sub _spent {
-  my ($self, $ctx, $res, $err) = @_;
-  my $failed = defined $err ? (Scalar::Util::blessed($err) ? $err->msg : "$err")
-    : 'status ' . (Voxgig::Struct::ismap($res) ? $res->{status} : 'none');
-  my $spent = $ctx->make_error('binary_source_spent', "The request failed ($failed) and is "
-    . 'not retried: its body is a stream, which cannot be sent again.');
-  $spent->cause(defined $err ? $err : $res);
-  return $spent;
 }
 
 # The SDK's own refusals: another attempt would be refused the same way.

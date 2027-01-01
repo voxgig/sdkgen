@@ -327,7 +327,8 @@ async function readStreamWithin(stream, max, signal) {
         await stop()
         return undefined
       }
-      chunks.push(chunk)
+      // A copy: a source may fill one buffer again for each piece.
+      chunks.push(new Uint8Array(chunk))
     }
   }
   finally {

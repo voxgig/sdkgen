@@ -117,7 +117,7 @@ function RetryFeature:_with_retry(ctx, fullurl, fetchdef, inner)
       end
       if type(fetchdef["reopen"]) ~= "function" then
         transfer.cancel_body(res)
-        return nil, self:_spent(ctx, res, err)
+        return nil, transfer.body_spent(ctx, res, err, "retried")
       end
       local copy = {}
       for k, v in pairs(fetchdef) do
@@ -135,16 +135,6 @@ function RetryFeature:_with_retry(ctx, fullurl, fetchdef, inner)
     end
     attempt = attempt + 1
   end
-end
-
-
-function RetryFeature:_spent(ctx, res, err)
-  local why = err ~= nil and tostring(type(err) == "table" and (err.msg or err.message) or err)
-    or ("status " .. tostring(res and res["status"]))
-  local spent = ctx:make_error("binary_source_spent", "The request failed (" .. why ..
-    ") and is not retried: its body is a stream, which cannot be sent again.")
-  spent.cause = err or res
-  return spent
 end
 
 

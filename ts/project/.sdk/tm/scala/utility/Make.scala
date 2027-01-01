@@ -487,10 +487,6 @@ object MakeRequest {
     var fetchErr: RuntimeException = null
     try {
       if (ctx.ctrl.cancelled) throw ctx.makeError("request_aborted", "request aborted")
-      (spec.body, fetchdef.get("body")) match {
-        case (plan: BodyPlan, body: java.io.InputStream) => plan.checkEmpty(ctx, body, ctx.ctrl.signal)
-        case _ =>
-      }
       fetched = utility.fetcher(ctx, url match { case s: String => s; case _ => "" }, fetchdef)
     }
     catch { case err: RuntimeException => fetchErr = err }

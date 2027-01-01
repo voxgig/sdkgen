@@ -61,10 +61,8 @@ $REGISTRY{make_request} = sub {
   $spec->{step} = 'prerequest';
   my $url = defined $fetchdef->{url} ? $fetchdef->{url} : '';
   my $signal = $ctx->{ctrl}{signal};
-  my $fetched;
-  my $fetch_err = ProjectNameHelpers::cancelled($signal) ? 1
-    : $plan ? $plan->check_empty($fetchdef->{body}) : undef;
-  unless ($fetch_err) {
+  my ($fetched, $fetch_err) = (undef, 1);
+  unless (ProjectNameHelpers::cancelled($signal)) {
     my $ask = sub { $utility->{fetcher}->($ctx, $url, $fetchdef) };
     my $ready = (call_transfer($ctx) || {})->{ready};
     ($fetched, $fetch_err) = ref $ready eq 'CODE' ? $ready->($ctx, $fetchdef->{method}, $ask) : $ask->();

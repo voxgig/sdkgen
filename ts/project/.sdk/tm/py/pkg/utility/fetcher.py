@@ -30,8 +30,8 @@ from projectname_sdk.core.control import signal_set
 from projectname_sdk.core.error import ProjectNameError
 from projectname_sdk.utility.result_body import event_answer, max_buffer
 from projectname_sdk.utility.transfer import (
-    cancel_body, transfer_of, hop_refusal, redirect_refused, register_capability, timed_transfer,
-    watch_signal)
+    cancel_body, check_empty, hop_refusal, redirect_refused, register_capability, resend_body,
+    timed_transfer, transfer_of, watch_signal)
 
 if TYPE_CHECKING:
     from projectname_sdk.core.context import ProjectNameContext
@@ -858,18 +858,6 @@ def _carries_file(ctx: ProjectNameContext) -> bool:
     return 0 < len(getattr(ctx, "sources", None) or {})
 
 
-# The body for another attempt: a stream only from its reopen, never a
-# stream read twice and never one buffered to make it re-sendable.
-def _resend_body(fdef: dict[str, Any]) -> tuple[Any, bool]:
-    body = fdef.get("body")
-    if not read_once(body):
-        return body, False
-    reopen = fdef.get("reopen")
-    if callable(reopen):
-        return reopen(), False
-    return None, True
-
-
 # Followed here, whatever fetch sends the request, for a transfer or a
 # request carrying a file: each hop passes the transfer's rule and the
 # GET-only guard; a redirect the fetch followed itself is refused, and one
@@ -930,7 +918,7 @@ def _follow_redirects(ctx: ProjectNameContext, fetch: Callable[[str, dict[str, A
                 register_capability(ctx, nxt)
             spent = False
             if body is not None:
-                body, spent = _resend_body(fdef)
+                body, spent = resend_body(fdef)
             why = hop_refusal(ctx, transfer, fdef, url, nxt)
             if why is None and spent:
                 why = "its body, a stream, cannot be sent again"
@@ -1002,7 +990,11 @@ def fetcher_util(ctx: ProjectNameContext, fullurl: str,
     follows = _governed(ctx, fetchdef) and fetchdef.get("redirect") in (None, "follow")
 
     def send(ctx: ProjectNameContext, fdef: dict[str, Any]) -> Any:
+        # Every attempt and every hop: a file can have grown since the last one.
         def fetch(target: str, fdef: dict[str, Any]) -> Any:
+            failure = check_empty(fdef)
+            if failure is not None:
+                return None, failure
             if sys_fetch is None:
                 return _default_http_fetch(target, fdef, ctx, fullurl)
             if callable(sys_fetch):

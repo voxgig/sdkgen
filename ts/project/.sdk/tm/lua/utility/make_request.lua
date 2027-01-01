@@ -58,21 +58,19 @@ local function make_request_util(ctx)
 
   local url = fetchdef["url"] or ""
   local signal = ctx.ctrl and ctx.ctrl.signal
-  local plan = binary.is_plan(spec.body) and spec.body or nil
   local fetched, fetch_err
   if Control.cancelled(signal) then
     fetch_err = true
-  elseif plan ~= nil then
-    fetch_err = plan:check_empty(fetchdef["body"])
-  end
-  local function ask()
-    return utility.fetcher(ctx, url, fetchdef)
-  end
-  local ready = (transfermod.call_transfer(ctx) or {}).ready
-  if fetch_err == nil and type(ready) == "function" then
-    fetched, fetch_err = ready(ctx, fetchdef["method"], ask)
-  elseif fetch_err == nil then
-    fetched, fetch_err = ask()
+  else
+    local function ask()
+      return utility.fetcher(ctx, url, fetchdef)
+    end
+    local ready = (transfermod.call_transfer(ctx) or {}).ready
+    if type(ready) == "function" then
+      fetched, fetch_err = ready(ctx, fetchdef["method"], ask)
+    else
+      fetched, fetch_err = ask()
+    end
   end
 
   -- The transport runs to its end: a request whose signal cancelled
@@ -98,11 +96,11 @@ local function make_request_util(ctx)
 
   -- A source that failed while the transport read it says why; the
   -- transport's own report names only itself.
-  if plan ~= nil then
-    if plan.failure ~= nil and response.err ~= nil then
-      response.err = plan.failure
+  if binary.is_plan(spec.body) then
+    if spec.body.failure ~= nil and response.err ~= nil then
+      response.err = spec.body.failure
     end
-    plan:release()
+    spec.body:release()
   end
 
   spec.step = "postrequest"

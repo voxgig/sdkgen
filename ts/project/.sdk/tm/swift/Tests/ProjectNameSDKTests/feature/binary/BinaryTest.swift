@@ -3209,6 +3209,24 @@ final class BinaryTest: XCTestCase {
             print("binary: hardening: no FIFO on this platform, the FIFO half skipped")
           }
         }
+
+        add("an empty file that has grown when it is sent again is refused") { _ in
+          let src = tmpdir() + "/late.bin"
+          FileManager.default.createFile(atPath: src, contents: Data())
+          var asked = 0
+          let sdk = supplied { _, _ in
+            asked += 1
+            if let late = FileHandle(forWritingAtPath: src) {
+              late.write(Data("late".utf8))
+              late.closeFile()
+            }
+            return reply(307, [("location", "/moved")])
+          }
+          let source = try BinarySource.path(sdk, src)
+          let err = refused { _ = try handleOf(sdk, write).h.put(source, nil, nil) }
+          try check(code(err) == "binary_source_refused", seenIn(err))
+          try check(asked == 1, "requests \(asked)")
+        }
       }
 
       if has("stream") {

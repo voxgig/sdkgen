@@ -1,4 +1,4 @@
-import { headerValue, isStream } from './MediaUtility'
+import { headerValue, isStream, readStreamWithin } from './MediaUtility'
 import { featureOption, featureOptions } from './OptionUtility'
 
 
@@ -372,6 +372,26 @@ function resendBody(fetchdef: any): { body?: any, spent: boolean } {
 }
 
 
+// A request that failed and cannot go again, with its failure as the cause.
+function bodySpent(ctx: any, res: any, again: string): Error {
+  const failed = res instanceof Error ? res.message : 'status ' + res?.status
+  const err = ctx.error('binary_source_spent', 'The request failed (' + failed + ') and is not ' +
+    again + ': its body is a stream, which cannot be sent again.')
+  Object.defineProperty(err, 'cause', { value: res, writable: true, configurable: true })
+  return err
+}
+
+
+// A request that states no bytes is whole with its headers, so what its body
+// gives is read before they go. The stream left in its place is as empty.
+async function checkEmpty(fetchdef: any): Promise<void> {
+  if (isStream(fetchdef?.body) && '0' === headerValue(fetchdef.headers, 'content-length')) {
+    await readStreamWithin(fetchdef.body, 0, fetchdef.signal)
+    fetchdef.body = new ReadableStream({ start: (controller) => controller.close() })
+  }
+}
+
+
 function timeoutError(ctx: any, kind: 'connect' | 'idle', ms: number): Error {
   const err: any = ctx.error('timeout', 'File transfer ' + ('connect' === kind ?
     'did not start within its connect timeout' : 'moved no byte within its idle timeout') +
@@ -731,7 +751,9 @@ export {
   TRANSFER_CONNECT,
   answeredFile,
   bodyFailure,
+  bodySpent,
   cancelBody,
+  checkEmpty,
   contentCoding,
   declaredType,
   essence,

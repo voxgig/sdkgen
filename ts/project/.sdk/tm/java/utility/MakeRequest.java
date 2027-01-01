@@ -63,10 +63,6 @@ final class MakeRequest {
       if (ctx.ctrl.cancelled()) {
         throw ctx.makeError("request_aborted", "request aborted");
       }
-      if (spec.body instanceof BodyPlan) {
-        ((BodyPlan) spec.body).checkEmpty(ctx, (java.io.InputStream) fetchdef.get("body"),
-            ctx.ctrl.signal);
-      }
       fetched = utility.fetcher.fetch(ctx,
           url instanceof String ? (String) url : "", fetchdef);
     }

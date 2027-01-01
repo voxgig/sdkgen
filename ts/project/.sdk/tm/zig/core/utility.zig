@@ -2085,13 +2085,7 @@ pub fn make_request_util(ctx: *Context) E!*Response {
     spec.step = "prerequest";
 
     const url = h.get_str(fetchdef, "url") orelse "";
-    const refused = if (ctx.plan == null or c.cancelled()) null else ctx.plan.?.checkEmpty();
-    const fetched = if (c.cancelled())
-        ctx.fail("request_aborted", "request aborted")
-    else if (refused) |e|
-        ctx.fail_err(e)
-    else
-        ctx.util().fetch(ctx, url, fetchdef);
+    const fetched = if (c.cancelled()) ctx.fail("request_aborted", "request aborted") else ctx.util().fetch(ctx, url, fetchdef);
 
     var out_resp: *Response = response;
     if (fetched) |fv| {
@@ -4021,7 +4015,21 @@ pub fn fetcher_util(ctx: *Context, fullurl: []const u8, given: Value) E!Value {
     return ctx.fail("fetch_invalid", fmt("{s} is not a valid function", .{option.path("system.fetch")}));
 }
 
+// A request that states no bytes is whole with its headers, so what its body
+// gives is read before they go.
+fn checkEmpty(ctx: *Context, def: Value) E!void {
+    const body = h.getp(def, "body");
+    const length = h.get_str(h.getp(def, "headers"), "content-length") orelse return;
+    if (body != .function or !std.mem.eql(u8, "0", length)) return;
+    _ = h.call_vfn(body, h.vnull());
+    if (ctx.plan) |plan| {
+        if (plan.failure) |failed| return ctx.fail_err(failed);
+    }
+}
+
 fn sendOnce(ctx: *Context, fetch: Value, url: []const u8, def: Value) E!Value {
+    // Every attempt and every hop: a file can have grown since the last one.
+    try checkEmpty(ctx, def);
     const out = if (ctx.transfer()) |t| transfer_mod.timedFetch(ctx, t, fetch, url, def) else h.call_vfn(fetch, h.ja(&.{ h.vstr(url), def }));
     if (h.get_str(out, "__lapse__") != null) {
         return ctx.fail_err(ctx.transfer().?.lapse.?);

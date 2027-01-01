@@ -889,6 +889,17 @@ function SecretsFeature:_with_refresh(ctx, fullurl, fetchdef, inner)
     end
 
     transfer.cancel_body(res)
+    -- The token is renewed for the calls after this one even where its stream is spent.
+    local body, spent = transfer.resend_body(fetchdef)
+    if spent then
+      return nil, transfer.body_spent(ctx, res, nil, "repeated with the new token")
+    end
+    local def = {}
+    for k, v in pairs(fetchdef) do
+      def[k] = v
+    end
+    def["body"] = body
+    fetchdef = def
     fullurl = self:_reauth(fullurl, fetchdef, token)
 
     attempt = attempt + 1

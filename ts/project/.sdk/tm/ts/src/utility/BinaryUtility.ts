@@ -1,6 +1,6 @@
 import { Context, Point } from '../types'
 
-import { RAW_BODY, isRawValue, isStream, readStreamWithin } from './MediaUtility'
+import { RAW_BODY, isRawValue, isStream } from './MediaUtility'
 
 
 const MAXDEPTH = 32
@@ -322,14 +322,6 @@ class BodyPlan {
         await reader?.return?.()
       },
     })
-  }
-
-  // A request that declares no bytes is whole with its headers, so what its
-  // sources give is seen before they go.
-  async checkEmpty(fetchdef: any): Promise<void> {
-    if (0 === this.size) {
-      fetchdef.body = await readStreamWithin(fetchdef.body, 0, fetchdef.signal)
-    }
   }
 
   // A request that ended before its body was read whole lets its sources go:

@@ -203,6 +203,10 @@ let fetcher_util (ctx : ctx) (fullurl : string) (given : value) : (value * sdk_e
       match sys_fetch with
       | Func _ ->
         let send_to url fd =
+          (* Every attempt and every hop: a file can have grown since the last one. *)
+          match check_empty fd with
+          | Some refused -> (Noval, Some refused)
+          | None ->
           let out = call_vfn sys_fetch (ja [Str url; fd]) in
           (match get_str out "__err__" with
            | Some msg -> (Noval, Some (ctx_make_error ctx "fetch_system" msg))

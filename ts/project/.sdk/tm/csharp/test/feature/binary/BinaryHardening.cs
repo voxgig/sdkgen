@@ -1696,6 +1696,22 @@ public partial class BinaryTest
                         File.Delete(path);
                     }
                 });
+
+                Add("an empty file that has grown when it is sent again is refused", () =>
+                {
+                    var path = Path.Combine(Tmpdir(), "late.bin");
+                    File.WriteAllBytes(path, Array.Empty<byte>());
+                    var s = new Script((_, _, _) =>
+                    {
+                        File.WriteAllBytes(path, new byte[4]);
+                        return Answer(307, new Dictionary<string, string> { ["location"] = "/moved" }, null);
+                    });
+                    var sdk = Via(s);
+                    var src = BinarySource.Path(sdk, path);
+                    var (_, h) = HandleOf(sdk, write);
+                    RefusedAs("binary_source_refused", () => h.Put(src));
+                    Check(1 == s.Calls.Count, s.Calls.Count + " request(s)");
+                });
             }
 
             if (Has("stream"))
@@ -1747,6 +1763,34 @@ public partial class BinaryTest
                     RefusedAs("binary_source_refused", () =>
                         h.Put(BinarySource.Stream(sdk, new List<byte[]> { content[..3], content[..2] }, 3L)));
                     Check(got < 3, got + " of the 3 bytes went");
+                });
+
+                Add("a source that fills one buffer again for each piece has every piece sent as it was given", () =>
+                {
+                    static IEnumerable<byte[]> Refill()
+                    {
+                        var piece = new byte[1000];
+                        for (byte n = 1; n <= 3; n++)
+                        {
+                            Array.Fill(piece, n);
+                            yield return piece;
+                        }
+                        Array.Clear(piece);
+                    }
+                    var want = Enumerable.Range(0, 3000).Select(at => (byte)(1 + at / 1000)).ToArray();
+                    foreach (var size in new long?[] { 3000L, null })
+                    {
+                        var got = new MemoryStream();
+                        var s = new Script((_, def, _) =>
+                        {
+                            ((Stream)def["body"]!).CopyTo(got);
+                            return JsonAnswer(200, "{}");
+                        });
+                        var sdk = Via(s);
+                        var (_, h) = HandleOf(sdk, write);
+                        h.Put(BinarySource.Stream(sdk, Refill(), size));
+                        Check(want.SequenceEqual(got.ToArray()), "size " + size);
+                    }
                 });
 
                 Add("H15: an upload answered early releases its stream source", () =>

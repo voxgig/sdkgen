@@ -397,6 +397,10 @@ fn default_http_fetch(
         for (name, value) in &headers {
             req = req.set(name, value);
         }
+        // Every attempt and every hop: a file can have grown since the last one.
+        if let Some(plan) = &plan {
+            plan.check_empty(ctx)?;
+        }
         let sent = match (&body, plan.take()) {
             (_, Some(plan)) => req.send(plan.open(ctx)),
             (Some(bytes), None) => req.send_bytes(bytes),

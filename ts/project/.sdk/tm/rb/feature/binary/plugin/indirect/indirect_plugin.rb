@@ -579,8 +579,6 @@ class ProjectNameBinaryLinkCall
     begin
       if writes?
         plan = load(ctx, link, sent)
-        failed = plan&.check_empty(sent["body"])
-        raise failed unless failed.nil?
       else
         @transfer["attempt"] = @legs
       end

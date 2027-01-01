@@ -4,14 +4,18 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.URI
 import java.net.URLDecoder
+import java.util.concurrent.CancellationException
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.SdkError
+import KOTLINPACKAGE.utility.struct.Struct
 
 /**
  * What a file transfer adds to the transport: its record on the fetch
@@ -353,6 +357,48 @@ object Transfer {
       return arrayOf(reopen())
     }
     return null
+  }
+
+  /** A request that failed and cannot go again, with its failure as the cause. */
+  fun bodySpent(ctx: Context, res: Any?, err: RuntimeException?, again: String): SdkError {
+    val status = statusOf(Struct.getprop(res, "status", null))
+    val failed = if (err != null) err.message.toString() else "status $status"
+    val out = ctx.makeError("binary_source_spent", "The request failed (" + failed + ") and is not " +
+      again + ": its body is a stream, which cannot be sent again.")
+    out.initCause(err ?: SdkError("request_status", "status $status", null).also { it.status = status })
+    return out
+  }
+
+  /**
+   * A request that states no bytes is whole with its headers, so what its
+   * body gives is read before they go.
+   */
+  fun checkEmpty(ctx: Context?, fetchdef: Map<String, Any?>) {
+    val body = fetchdef["body"] as? InputStream ?: return
+    if ("0" == (fetchdef["headers"] as? Map<*, *>)?.get("content-length")) {
+      readOut(ctx, body, fetchdef["signal"] as? Future<*>)
+    }
+  }
+
+  /** Reads a body that should hold nothing, until the caller's signal is done. */
+  fun readOut(ctx: Context?, body: InputStream, signal: Future<*>?) {
+    val seen = CompletableFuture<Int>()
+    thread(isDaemon = true) {
+      try {
+        seen.complete(body.read())
+      } catch (err: Throwable) {
+        seen.completeExceptionally(err)
+      }
+    }
+    try {
+      awaitUntil(seen, signal)
+    } catch (err: CancellationException) {
+      throw ctx?.makeError("request_aborted", "request aborted") ?: err
+    } catch (err: IOException) {
+      throw err.cause as? RuntimeException ?: java.io.UncheckedIOException(err.message, err)
+    } catch (err: InterruptedException) {
+      throw RuntimeException(err.message, err)
+    }
   }
 
   /** An answer passed through a simulated network's body faults. */

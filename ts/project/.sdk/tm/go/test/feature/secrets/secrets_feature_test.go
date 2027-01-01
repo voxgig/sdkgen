@@ -857,6 +857,83 @@ func TestSecretsExchange(t *testing.T) {
 		credentialIs(t, api[1].auth, "ACCESS02")
 	})
 
+	// A body that is read once goes out again only from a fresh copy; the calls
+	// after it carry the renewed token either way.
+	t.Run("a refused stream goes out again from a fresh copy, or not at all", func(t *testing.T) {
+		os.Setenv(envprefix+"REFRESH_TOKEN", "REFRESH01")
+		defer os.Unsetenv(envprefix + "REFRESH_TOKEN")
+
+		stream := func() io.Reader { return strings.NewReader("FILE") }
+		sent := func(given map[string]any) (*sdk.ProjectNameSDK, *wire, []string, any, error) {
+			w := makewire()
+			w.apistatus = []int{401, 200}
+			bodies := []string{}
+			client := secretsClient(w, map[string]any{
+				"feature": secretsOpts(map[string]any{
+					"name":     "refresh_token",
+					"exchange": map[string]any{"active": true},
+				}),
+				"system": map[string]any{"fetch": func(url string, fetchdef map[string]any) (map[string]any, error) {
+					if !strings.HasSuffix(url, "/"+w.tokenpath) {
+						text := "none"
+						if body, has := fetchdef["body"]; has {
+							all, err := io.ReadAll(body.(io.Reader))
+							if nil != err {
+								return nil, err
+							}
+							text = string(all)
+						}
+						bodies = append(bodies, text)
+					}
+					return w.fetch(url, fetchdef)
+				}},
+			})
+			fetchdef, err := client.Prepare(map[string]any{"path": "/thing"})
+			if nil != err {
+				t.Fatal(err)
+			}
+			fetchdef["method"] = "PUT"
+			delete(fetchdef, "body")
+			for k, v := range given {
+				fetchdef[k] = v
+			}
+			utility := client.GetUtility()
+			ctx := utility.MakeContext(map[string]any{"opname": "direct"}, client.GetRootCtx())
+			url, _ := fetchdef["url"].(string)
+			res, err := utility.Fetcher(ctx, url, fetchdef)
+			return client, w, bodies, res, err
+		}
+
+		_, w, bodies, res, err := sent(map[string]any{"body": stream(), "reopen": stream})
+		if answer, _ := res.(map[string]any); nil != err || 200 != answer["status"] {
+			t.Fatalf("a stream with a fresh copy: %v, %v", res, err)
+		}
+		if want := []string{"FILE", "FILE"}; !reflect.DeepEqual(want, bodies) || 2 != len(w.token()) {
+			t.Fatalf("a stream with a fresh copy: %q, %d token(s)", bodies, len(w.token()))
+		}
+		credentialIs(t, w.api()[1].auth, "ACCESS02")
+
+		client, w, bodies, _, err := sent(map[string]any{"body": stream()})
+		var failed *core.ProjectNameError
+		if !errors.As(err, &failed) || "binary_source_spent" != failed.Code || !strings.Contains(failed.Msg, "(status 401)") {
+			t.Fatalf("a stream without one: %v", err)
+		}
+		if want := []string{"FILE"}; !reflect.DeepEqual(want, bodies) || 2 != len(w.token()) {
+			t.Fatalf("a stream without one: %q, %d token(s)", bodies, len(w.token()))
+		}
+		directOk(t, client)
+		if 2 != len(w.token()) {
+			t.Fatalf("the next call bought a token: %d", len(w.token()))
+		}
+		credentialIs(t, w.api()[1].auth, "ACCESS02")
+
+		_, _, bodies, res, err = sent(nil)
+		if answer, _ := res.(map[string]any); nil != err || 200 != answer["status"] ||
+			!reflect.DeepEqual([]string{"none", "none"}, bodies) {
+			t.Fatalf("no body: %v, %v, %q", res, err, bodies)
+		}
+	})
+
 	t.Run("a token refreshed on a refusal is placed as prepare_auth places it, the secret kept", func(t *testing.T) {
 		os.Setenv(envprefix+"REFRESH_TOKEN", "REFRESH01")
 		defer os.Unsetenv(envprefix + "REFRESH_TOKEN")

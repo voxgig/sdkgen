@@ -460,6 +460,33 @@ module ProjectNameUtilities
     { "spent" => true }
   end
 
+  # A request that failed and cannot go again, with its failure as the cause.
+  # @param ctx [ProjectNameContext]
+  # @param res [Hash, nil]
+  # @param err [Object, nil]
+  # @param again [String]
+  # @return [ProjectNameError]
+  def self.body_spent(ctx, res, err, again)
+    failed = err.nil? ? "status #{res.is_a?(Hash) ? res['status'] : 'none'}" :
+      (err.respond_to?(:message) ? err.message : err.to_s)
+    spent = ctx.make_error("binary_source_spent", "The request failed (#{failed}) and is not " \
+      "#{again}: its body is a stream, which cannot be sent again.")
+    spent.failure = err.nil? ? res : err
+    spent
+  end
+
+  # A request that states no bytes is whole with its headers, so what its body
+  # gives is read before they go.
+  # @param fetchdef [Hash]
+  # @return [StandardError, nil]
+  def self.check_empty(fetchdef)
+    body = fetchdef["body"]
+    body.read(1) if body.respond_to?(:read) && header_value(fetchdef["headers"], "content-length") == "0"
+    nil
+  rescue StandardError => e
+    e
+  end
+
   # @param kind [String]
   # @param ms [Integer]
   # @return [ProjectNameError]

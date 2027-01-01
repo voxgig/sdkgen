@@ -886,7 +886,7 @@ internal sealed class SourceCursor
         var plan = new BodyPlan(new List<object> { Source }, null);
         try
         {
-            plan.CheckEmpty(ctx, plan.Open(ctx), signal);
+            SdkUtility.ReadOut(ctx, plan.Open(ctx), signal);
         }
         finally
         {

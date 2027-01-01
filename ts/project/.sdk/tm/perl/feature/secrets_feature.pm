@@ -712,6 +712,10 @@ sub _with_refresh {
     }
 
     ProjectNameUtilities::cancel_body($res);
+    # The token is renewed for the calls after this one even where its stream is spent.
+    my ($body, $spent) = ProjectNameUtilities::resend_body($fetchdef);
+    return (undef, ProjectNameUtilities::body_spent($ctx, $res, undef, 'repeated with the new token')) if $spent;
+    $fetchdef = { %$fetchdef, body => $body } if defined $body;
     $url = $self->_reauth($url, $fetchdef, $token);
 
     $attempt++;

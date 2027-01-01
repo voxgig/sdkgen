@@ -153,11 +153,6 @@
              n)
            -1))))))
 
-;; A request that declares no bytes is whole with its headers, so what its
-;; sources give is seen before they go.
-(defn check-empty [plan ^java.io.InputStream body]
-  (when (and (plan? plan) (= 0 (plan-size plan))) (.read body)))
-
 ;; A plain value as the text of a form pair or a multipart part.
 (defn item-text [v]
   (cond

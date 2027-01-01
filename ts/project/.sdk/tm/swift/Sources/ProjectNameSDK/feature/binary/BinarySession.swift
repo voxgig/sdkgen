@@ -729,7 +729,7 @@ extension BinaryFeature {
         }
         let plan = BodyPlan([source], nil)
         defer { plan.release() }
-        try plan.checkEmpty(ctx, plan.reader(ctx), cancelled)
+        try readOut(ctx, plan.reader(ctx), cancelled, 0)
       }
 
       // The caller's source is let go: a stream closed, a file's descriptors.

@@ -2678,6 +2678,31 @@ fn hardening_cases(found: &Found, net: &Net) -> Vec<(String, Box<dyn Fn() -> R>)
                 }
                 Ok(())
             }));
+
+            let wr = write.clone();
+            add("an empty file that has grown when it is sent again is refused", Box::new(move || {
+                let src = tmpdir().join("late.bin");
+                std::fs::write(&src, b"").unwrap();
+                let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+                let base = format!("http://{}", listener.local_addr().unwrap());
+                let (late, asked) = (src.clone(), Arc::new(Mutex::new(0)));
+                let seen = asked.clone();
+                std::thread::spawn(move || {
+                    for mut out in listener.incoming().flatten() {
+                        *seen.lock().unwrap() += 1;
+                        std::fs::write(&late, b"late").unwrap();
+                        let _ = read_request(&mut BufReader::new(out.try_clone().unwrap()));
+                        let moved = [("location", "/moved"), ("content-length", "0")].map(|(k, v)| (k.to_string(), v.to_string()));
+                        let _ = respond(&mut out, "307 Temporary Redirect", &moved, b"");
+                    }
+                });
+                let cl = client_at(&base, Value::Noval, Value::Noval);
+                let source = cl.binary().path(&src.to_string_lossy(), None, None).map_err(|e| e.msg)?;
+                eq(code(handle(&cl, &wr).put(source, Value::Noval, BinaryCtrl::default())), "binary_source_refused".into(), "the code")?;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                let asked = *asked.lock().unwrap();
+                eq(asked, 1, "requests")
+            }));
         }
 
         if has("stream") {
@@ -2692,13 +2717,15 @@ fn hardening_cases(found: &Found, net: &Net) -> Vec<(String, Box<dyn Fn() -> R>)
                 Ok(())
             }));
 
-            let wr = write.clone();
+            // The SDK's own transport looks at such a stream, so a listener counts.
+            let (wr, nt) = (write.clone(), net.clone());
             add("a stream that declares no bytes and gives some sends nothing", Box::new(move || {
-                let (cl, calls) = streamed_via(Value::Noval, move |_, _, _| (ok200(), None));
+                let cl = client(&nt, Value::Noval, Value::Noval);
+                let before = nt.arrivals().len();
                 let source = cl.binary().stream(std::io::Cursor::new(vec![0u8; 3]), Some(0), None, None).map_err(|e| e.msg)?;
                 eq(code(handle(&cl, &wr).put(source, Value::Noval, BinaryCtrl::default())), "binary_source_refused".into(), "the code")?;
-                let out = eq(calls.borrow().len(), 0, "requests");
-                out
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                eq(nt.arrivals().len() - before, 0, "requests")
             }));
 
             let wr = write.clone();

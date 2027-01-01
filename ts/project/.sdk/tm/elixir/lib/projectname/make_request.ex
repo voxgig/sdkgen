@@ -45,17 +45,11 @@ defmodule ProjectName.MakeRequest do
           S.setprop(spec, "step", "prerequest")
           url = H.or_(S.getprop(fetchdef, "url"), "")
           signal = S.getprop(ctrl, "signal")
-          plan = S.getprop(spec, "body")
 
           {fetched, fetch_err} =
-            if ProjectName.Feature.cancelled?(signal) do
-              ProjectName.Feature.aborted(ctx)
-            else
-              case ProjectName.BodyPlan.check_empty(plan, fetchdef) do
-                nil -> Utility.fetcher(ctx, url, fetchdef)
-                err -> {nil, err}
-              end
-            end
+            if ProjectName.Feature.cancelled?(signal),
+              do: ProjectName.Feature.aborted(ctx),
+              else: Utility.fetcher(ctx, url, fetchdef)
 
           # The transport runs to its end: a request whose signal cancelled
           # meanwhile is cancelled, whatever the transport returned for it.
@@ -66,6 +60,8 @@ defmodule ProjectName.MakeRequest do
 
           # A source that failed while the transport read it says why; the
           # transport's own report names only itself.
+          plan = S.getprop(spec, "body")
+
           fetch_err =
             if fetch_err != nil and is_struct(plan, ProjectName.BodyPlan) and
                  ProjectName.BodyPlan.failure(plan) != nil and not ProjectName.Feature.cancelled?(signal),

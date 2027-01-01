@@ -105,9 +105,8 @@ fn with_retry(track: *RetryTrack, options: Value, ctx: *Context, url: []const u8
             if (sup.fcancelled(fetchdef) or !retryable_ok(options, res) or attempt >= max) return res;
             if (streamed and !transfer.idempotent(ctx, fetchdef)) return res;
             if (streamed and reopen != .function) {
-                const status = sup.fres_status(res) orelse -1;
                 transfer.cancelBody(res);
-                return ctx.fail_err(spent(std.fmt.allocPrint(h.A(), "status {d}", .{status}) catch "", h.jo(&.{.{ "status", h.vnum(status) }})));
+                return ctx.fail_err(transfer.bodySpent(res, null, "retried"));
             }
             const wait = backoff(options, res, attempt, min_delay, max_delay, factor);
             track_attempt_ok(track, options, attempt + 1, res, wait);
@@ -117,27 +116,14 @@ fn with_retry(track: *RetryTrack, options: Value, ctx: *Context, url: []const u8
         } else |e| {
             if (sup.fcancelled(fetchdef) or refused(ctx.pending_err) or attempt >= max) return e;
             if (streamed and !transfer.idempotent(ctx, fetchdef)) return e;
-            if (streamed and reopen != .function) {
-                const failed = ctx.pending_err;
-                const cause = if (failed) |f| h.jo(&.{ .{ "code", h.vstr(f.code) }, .{ "message", h.vstr(f.msg) } }) else h.vnull();
-                return ctx.fail_err(spent(if (failed) |f| f.msg else "", cause));
-            }
+            if (streamed and reopen != .function) return ctx.fail_err(transfer.bodySpent(h.vnull(), ctx.pending_err, "retried"));
             const wait = backoff(options, null, attempt, min_delay, max_delay, factor);
             track_attempt_err(ctx, track, options, attempt + 1, ctx.pending_err, wait);
             if (sup.fwait(options, fetchdef, wait)) return ctx.fail("request_aborted", "request aborted");
             attempt += 1;
         }
-        if (streamed) {
-            def = h.clone(fetchdef);
-            h.setp(def, "body", h.call_vfn(reopen, h.vnull()));
-        }
+        def = transfer.resend(fetchdef) orelse fetchdef;
     }
-}
-
-fn spent(failed: []const u8, cause: Value) *err.ProjectNameError {
-    const e = err.ProjectNameError.make("binary_source_spent", std.fmt.allocPrint(h.A(), "The request failed ({s}) and is not retried: its body is a stream, which cannot be sent again.", .{failed}) catch "");
-    e.cause = cause;
-    return e;
 }
 
 // The SDK's own refusals: another attempt would be refused the same way.

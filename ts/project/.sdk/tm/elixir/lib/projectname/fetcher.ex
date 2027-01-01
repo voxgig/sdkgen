@@ -48,7 +48,7 @@ defmodule ProjectName.Fetcher do
               trust ->
                 send = fn u, d ->
                   held = if trust != nil and Origin.trust_holds?(ctx, u, fullurl, d), do: trust
-                  default_http_fetch(ctx, u, d, held)
+                  checked(ctx, d, fn -> default_http_fetch(ctx, u, d, held) end)
                 end
 
                 getonly_refusal(ctx, fullurl, fetchdef) || method_refusal(ctx, fetchdef) || body_refusal(ctx, fetchdef) ||
@@ -56,13 +56,21 @@ defmodule ProjectName.Fetcher do
             end
 
           S.isfunc(sys_fetch) ->
-            send = fn u, d -> Transfer.timed_supplied(ctx, sys_fetch, u, d) end
+            send = fn u, d -> checked(ctx, d, fn -> Transfer.timed_supplied(ctx, sys_fetch, u, d) end) end
             if governed, do: follow_redirects(ctx, fullurl, fetchdef, 0, send, true, follows, false), else: send.(fullurl, fetchdef)
 
           true ->
             {nil, Context.make_error(ctx, "fetch_invalid", O.path("system.fetch") <> " is not a valid function")}
         end
       end
+    end
+  end
+
+  # Every attempt and every hop: a file can have grown since the last one.
+  defp checked(ctx, fetchdef, send) do
+    case Transfer.check_empty(ctx, fetchdef) do
+      nil -> send.()
+      failure -> {nil, failure}
     end
   end
 
@@ -627,7 +635,8 @@ defmodule ProjectName.Fetcher do
     if not has_ua and not bare, do: S.setprop(headers_node, "user-agent", @default_user_agent)
 
     url = String.to_charlist(fullurl)
-    failure = if is_struct(body, ProjectName.BodyStream), do: body.failure, else: S.jm([])
+    # Why this exchange cannot end well: another attempt has its own.
+    failure = S.jm([])
     transferring = ProjectName.Transfer.of(ctx, fetchdef) != nil
     clock = if transferring, do: new_clock(ctx), else: nil
     sized = Enum.any?(pairs, fn {k, _} -> String.downcase(to_string(k)) == "content-length" end)
@@ -738,6 +747,10 @@ defmodule ProjectName.Fetcher do
 
   @poll_ms 50
 
+  # How long an exchange waits for its body to be let go: a read that blocks
+  # for longer holds the process that reads, and no call.
+  @release_ms 500
+
   # A streamed body as :httpc reads it, one piece per call, from a process
   # that holds its reduction. What a source raises cannot stop :httpc from
   # there, so it is recorded for the exchange to cancel on; a body the
@@ -745,35 +758,49 @@ defmodule ProjectName.Fetcher do
   # (release_feed), which releases the source. An unsized body is chunked
   # here: :httpc's own way ends one that broke off as it ends a whole one,
   # and the far end would keep the part it has.
+  #
+  # :httpc starts a request again by itself where the connection it kept has
+  # gone. A body that is part read would go on from there, so it goes once.
   defp body_feed(body, failure, sized, clock) do
     {:ok, feeder} = Agent.start(fn -> {:start, body} end)
+    given = :atomics.new(1, [])
+
+    pull = fn ->
+      case fed(feeder) do
+        {:chunk, chunk} ->
+          moved(clock)
+          :atomics.put(given, 1, 1)
+          {:ok, if(sized, do: chunk, else: chunk_of(chunk)), :go}
+
+        {:failed, e} ->
+          S.setprop(failure, "err", e)
+          :eof
+
+        :eof when not sized ->
+          {:ok, "0\r\n\r\n", :done}
+
+        _ ->
+          :eof
+      end
+    end
 
     feed = fn
       :done ->
         :eof
 
       :go ->
-        case fed(feeder) do
-          {:chunk, chunk} ->
-            moved(clock)
-            {:ok, if(sized, do: chunk, else: chunk_of(chunk)), :go}
+        pull.()
 
-          {:failed, e} ->
-            if S.getprop(failure, "err") == nil, do: S.setprop(failure, "err", e)
-            :eof
-
-          :eof when sized ->
-            :eof
-
-          :eof ->
-            {:ok, "0\r\n\r\n", :done}
-
-          :halted ->
-            :eof
+      :start ->
+        if :atomics.get(given, 1) == 0 do
+          pull.()
+        else
+          S.setprop(failure, "err", "the connection closed with the body part sent")
+          :eof
         end
     end
 
-    {{feed, :go}, feeder}
+    {{feed, :start}, feeder}
   end
 
   defp chunked(hlist) do
@@ -836,10 +863,11 @@ defmodule ProjectName.Fetcher do
     end
 
     try do
-      Agent.get_and_update(feeder, halt, :infinity)
+      Agent.get_and_update(feeder, halt, @release_ms)
       Agent.stop(feeder)
     catch
-      :exit, _ -> :ok
+      # Its read blocks: what halts it waits there for the read to end.
+      :exit, _ -> Agent.cast(feeder, fn _ -> exit(:normal) end)
     end
 
     :ok
