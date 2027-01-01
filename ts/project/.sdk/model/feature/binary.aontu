@@ -291,6 +291,16 @@ main: kit: feature: binary: {
       def: go: { 'sessiongoogle.Plugin': 'feature/binary/plugin/session-google/google.go' }
       def: php: { 'ProjectNameBinarySessionGooglePlugin::plugin': 'feature/binary/plugin/session-google/GooglePlugin.php' }
     }
+
+    'session-parts': {
+      title: 'Upload sessions in parts: numbered parts, and an operation that completes them'
+      needs: {}
+      path: [
+        'src/feature/binary/plugin/session-parts/'
+      ]
+      def: ts: { binarySessionParts: 'src/feature/binary/plugin/session-parts/PartsPlugin.ts' }
+      def: js: { binarySessionParts: 'src/feature/binary/plugin/session-parts/PartsPlugin.js' }
+    }
   }
 
   hook: {

@@ -166,6 +166,11 @@ function indirectLaneTargets(): string[] {
 const LINK_SESSION_PLUGINS = ['session-google', 'session-graph']
 
 
+// An upload that goes in numbered parts, each by an operation of the API: for the
+// targets that move a file by a link, since a part's own bytes can go to one.
+const PARTS_PLUGIN = 'session-parts'
+
+
 const MULTIPART_OP = {
   points: [{ rb: { kind: 'multipart', media: 'multipart/form-data',
     fields: [{ name: 'file', binary: true }] } }],
@@ -318,6 +323,23 @@ describe('codec tier', () => {
       const lines = files.filter((f) => f.split('/').includes('binary') && f.startsWith('test/'))
         .map((f) => readFileSync(Path.join(TM, t, f), 'utf8')).filter((text) => text.includes('linked sessions'))
       strictEqual(lines.length, 0 < named.length ? 1 : 0, t + ': the suite of sessions at a link')
+    })
+  }
+
+  test('the targets that send a file in numbered parts', () => {
+    const { def, path } = BINARY_FEATURE.plugin[PARTS_PLUGIN]
+    deepStrictEqual(Object.keys(def).sort(), Object.keys(BINARY_FEATURE.plugin[INDIRECT_PLUGIN].def).sort())
+    ok(0 < path.length, 'no path to leave out where it is off')
+  })
+
+  for (const t of SDK_TARGETS) {
+    test(t + ': sends a file in parts exactly where the model names the plugin, with one suite', () => {
+      const files = walk(Path.join(TM, t))
+      const named = null != BINARY_FEATURE.plugin[PARTS_PLUGIN].def[t]
+      deepStrictEqual(shippedPlugins(files, [PARTS_PLUGIN]), named ? [PARTS_PLUGIN] : [])
+      const suites = files.filter((f) => f.split('/').includes('binary') && f.startsWith('test/'))
+        .map((f) => readFileSync(Path.join(TM, t, f), 'utf8')).filter((text) => text.includes('uploads in parts'))
+      strictEqual(suites.length, named ? 1 : 0, t + ': the suite of uploads in parts')
     })
   }
 

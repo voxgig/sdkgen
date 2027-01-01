@@ -1,10 +1,10 @@
 import { each } from 'jostraca'
 import { canonScalarKey } from './canonType'
 import {
-  activeArgs, bodyFieldNames, entityDataIdField, entityIdField, entitySession, exampleReach, exampleRequired, opParams,
-  opRequestShape, ownPoint, selectablePoints, slotCall, withMore,
+  activeArgs, bodyFieldNames, entityDataIdField, entityIdField, entitySession, exampleView, exampleReach,
+  exampleRequired, isParts, opParams, opRequestShape, ownPoint, partsRequired, selectablePoints, slotCall, withMore,
 } from './opShape'
-import type { BinarySlot, OpShapeItem, SlotWay } from './opShape'
+import type { BinarySlot, OpShapeItem, SlotOptions, SlotWay } from './opShape'
 import { isCredentialArg } from './sentArg'
 import { pointSegments, pointTerminalParam } from './pointPath'
 import { entityListVar, exampleVarName } from './naming'
@@ -29,7 +29,7 @@ function litFor(language: Language, type: any, text: string = 'example'): string
 
 function idLiteral(ent: any, op: string, idF: string | null): string {
   if (null == idF) return '"example_id"'
-  const item = opRequestShape(ent, op).items.find((it: any) => it.name === idF)
+  const item = exampleShape(ent, op).find((it: any) => it.name === idF)
   const k = canonScalarKey(item && item.type)
   return ('INTEGER' === k || 'NUMBER' === k) ? '1' : '"example_id"'
 }
@@ -46,6 +46,11 @@ function litPair(language: Language, name: string, value: string): string {
 }
 
 
+function exampleShape(ent: any, op: string): OpShapeItem[] {
+  return opRequestShape(exampleView(ent, op), op).items
+}
+
+
 // The members an example call must give, as the endpoint it shows requires.
 function requiredItems(ent: any, op: string): any[] {
   return exampleRequired(ent, op)
@@ -58,10 +63,10 @@ function requiredItems(ent: any, op: string): any[] {
 function requestExampleItems(ent: any, op: string): OpShapeItem[] {
   const needed = requiredItems(ent, op)
   const required = new Set(needed.map((it: any) => it.name))
-  const items = withMore(opRequestShape(ent, op).items
+  const items = withMore(exampleShape(ent, op)
     .filter((it: OpShapeItem) => !it.assumed && !it.credential)
     .map((it: OpShapeItem) => ({ ...it, optional: !required.has(it.name) })), needed.filter(outside))
-  const points = selectablePoints(ent?.op?.[op])
+  const points = selectablePoints(exampleView(ent, op)?.op?.[op])
   const asked = new Set(points.flatMap((pt: any) => activeArgs(pt?.g).query || []).map((q: any) => q.n))
   const fields = ent?.fields ? each(ent.fields) : []
   const sent = new Set(points.flatMap((pt: any) => bodyFieldNames(pt, fields)))
@@ -77,7 +82,7 @@ function outside(it: OpShapeItem): boolean {
 
 
 function sendsId(ent: any, op: string, idF: string | null): idF is string {
-  return null != idF && opRequestShape(ent, op).items.some((it: OpShapeItem) => it.name === idF)
+  return null != idF && exampleShape(ent, op).some((it: OpShapeItem) => it.name === idF)
 }
 
 
@@ -86,7 +91,7 @@ function matchExampleItems(ent: any, op: string, idF: string | null): any[] {
   const needed = requiredItems(ent, op)
   const required: Record<string, any> = Object.create(null)
   needed.forEach((it: any) => { required[it.name] = it })
-  return withMore(opRequestShape(ent, op).items
+  return withMore(exampleShape(ent, op)
     .filter((it: any) => null != required[it.name] || it.name === idF)
     .map((it: any) => required[it.name] || it), needed.filter(outside))
 }
@@ -127,9 +132,14 @@ function slotCallItems(ent: any, slot: BinarySlot, way: SlotWay): OpShapeItem[] 
 
 
 // What an upload session's example gives its entity's match: each argument its send requires,
-// but for the path, which the record its create answered fills.
-function sessionMatchItems(ent: any): OpShapeItem[] {
-  const session = entitySession(ent)
+// but for the path, which the record its create answered fills, or, for one in parts, all that
+// its create took.
+function sessionMatchItems(ent: any, opts: SlotOptions = {}): OpShapeItem[] {
+  const session = entitySession(ent, opts)
+  if (null != session && isParts(session)) {
+    const given = [ent.id?.name ?? 'id', ...fileCallItems(ent, 'create').map((it) => it.name)]
+    return partsRequired(ent, session, opts.parts).filter((it) => !given.includes(it.name))
+  }
   return null == session ? [] : [session.offset, session.append].map((op) => {
     const { params = [] } = activeArgs(exampleReach(ent, op).pt?.g)
     return requiredItems(ent, op).filter((it: any) => !params.some((p: any) => p.n === it.name))
@@ -208,7 +218,7 @@ function seededList(language: Language, ent: any, idF: string | null, key: strin
 
 // An update or patch addressed only by id and route also changes a field.
 function dataItems(ent: any, op: string, idF: string | null): any[] {
-  const routed = new Set(opParams(ent?.op?.[op]).map((p: any) => p.n))
+  const routed = new Set(opParams(exampleView(ent, op)?.op?.[op]).map((p: any) => p.n))
   const addresses = (it: any) => it.name === idF || it.name === 'id' || routed.has(it.name)
   const all = requestExampleItems(ent, op)
   const items = all
@@ -328,7 +338,7 @@ function mockExample(
   const sent = [...('list' === op ? requiredItems(ent, op) :
     isMatch ? matchExampleItems(ent, op, idF) : dataItems(ent, op, idF))]
     .sort((a: any, b: any) => Number(isKey(b)) - Number(isKey(a)))
-  const routed = new Set(selectablePoints(ent?.op?.[op]).map((pt: any) => activeArgs(pt?.g))
+  const routed = new Set(selectablePoints(exampleView(ent, op)?.op?.[op]).map((pt: any) => activeArgs(pt?.g))
     .flatMap((g: any) => [...(g.params || []), ...(g.query || [])]).map((p: any) => p.n))
   const record = 'create' === op ? [] : withMore(
     recordItems(ent, sent.filter((it: any) => !outside(it) &&

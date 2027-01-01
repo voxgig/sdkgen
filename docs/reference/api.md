@@ -170,16 +170,18 @@ examples. Both write nothing for an entity with no slot, except that `ReadmeRefF
 first lists the header and cookie arguments of the entity's operations, and
 says which of them a handle takes from the entity's match.
 `fileMethods(model, target)` answers which handle methods the target's SDK
-carries, as `{ feature, plugins, methods, links, sessions }`: the two of core,
+carries, as `{ feature, plugins, methods, links, sessions, parts }`: the two of core,
 then what the `binary` feature and its active plugins add. `links` is there
 where the target ships the active `indirect` plugin: the ways, `read` and
 `write`, in which a handle moves a file
 [by a link](./features.md#files-behind-a-link).
 `sessions` stands beside it: the dialects in which a link can open an
 [upload session](./features.md#an-upload-session-at-a-link), one for each
-active plugin that speaks one. `lang.far` and `lang.farOptions` then say how
-that language names a file at a URL that the program holds, and `lang.upload`
-how it resumes and ends an upload session at a link.
+active plugin that speaks one. `parts` holds the model's entities where the
+target ships the active `session-parts` plugin. `lang.far` and
+`lang.farOptions` then say how that language names a file at a URL that the
+program holds, and `lang.upload` how it resumes and ends an upload session at
+a link.
 
 #### `ReadmeRefFieldUse`
 
@@ -904,9 +906,11 @@ describes [the bodies themselves](./model.md#request-and-response-bodies).
   session counts where `{ sessions }`, given beside `{ links }`, lists its
   dialect, and `link.write.session` then lists the dialects of that link.
   Without the option they answer as before.
-  **`linkedSlotOptions(model, target) → { links, sessions }`** — that option
-  for a target whose handles move a file by a link: both ways, and each
-  dialect that a plugin of the target's SDK speaks.
+  **`linkedSlotOptions(model, target) → { links, sessions, parts? }`** — that
+  option for a target whose handles move a file by a link: both ways, and each
+  dialect that a plugin of the target's SDK speaks. `parts` is there where one
+  of them uploads in numbered parts: the model's entities, since a part or the
+  completion can be an operation of another entity.
   **`slotsInSession(slots)`** — of the slots that `entitySlots` answers, the
   ones that a handle writes in an upload session at a link.
 - **`slotMatchItems(ent, slot, way)`** — the members an example gives the
@@ -918,7 +922,8 @@ describes [the bodies themselves](./model.md#request-and-response-bodies).
   the operation which answers with the link requires in its body.
   **`sessionMatchItems(ent)`** — the same for the `send` of an upload
   session, without the path parameters, which the record that its `create`
-  answered gives.
+  answered gives. With `{ parts }` it answers for an upload in parts: what the
+  operations of the upload require beyond the values that the SDK states.
   **`fileCallItems(ent, op)`** — the members a file example passes to an
   operation itself: the id, then what else the call requires.
 - **`fileExampleText(ent, item)`** — the text a file example gives one of
@@ -1098,7 +1103,10 @@ The typed-model subsystem (full picture:
   security names, and last the place the client puts its key in.
   **`entitySession(entity)`** — the upload session an entity is, by its model
   fact (`dialect`, the `append` operation and the `offset` one), or
-  `undefined` when it is none the bundled plugins speak.
+  `undefined` when it is none the bundled plugins speak. With `{ parts }` it
+  answers for an [upload in parts](./features.md#uploads-in-parts) as well:
+  the operations `part`, `complete`, `abort`, and `held`, each found in the
+  model, with the `size` of a part and the `slot` that the file ends in.
 
 ---
 

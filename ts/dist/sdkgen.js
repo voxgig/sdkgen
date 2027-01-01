@@ -558,6 +558,7 @@ function SdkGen(opts) {
         // named error, so no document is gated on its state; see helpers/targetguard.
         (0, targetguard_1.refuseBrokenTargets)(model);
         (0, opShape_1.warnUngeneratedOps)(model, log, (0, resolve_1.targetOrigins)(model));
+        (0, opShape_1.warnSessionsOff)(model, log);
         (0, facts_1.warnUnsignedDigests)(model, log);
         (0, facts_1.warnServerSets)(model, log);
         (0, facts_1.warnDroppedSets)(model, log);

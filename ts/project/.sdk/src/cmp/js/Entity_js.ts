@@ -34,8 +34,14 @@ const Entity = cmp(function Entity(props: any) {
   const ff = Path.normalize(__dirname + '/../../../src/cmp/js/fragment/')
 
   // The entity's binary slots, by name; '' is its own bytes, reached with no name.
-  const slots = entitySlots(entity, linkedSlotOptions(model, target))
-  const session = entitySession(entity)
+  const slotOptions = linkedSlotOptions(model, target)
+  const slots = entitySlots(entity, slotOptions)
+  const session = entitySession(entity, slotOptions)
+  const parts = 'parts' === session?.dialect
+  // The class of the record that completes an upload in parts, which send() resolves to.
+  const answers = null != session && 'complete' in session ? session.complete : undefined
+  const sentCls = null == answers?.entity ? cls :
+    entityClassName({ name: answers.entity, Name: answers.accessor }, entityColl)
   const slotDefs = Object.fromEntries(slots.map(({ name, ...def }: any) => [name, def]))
   const named = slots.map((slot: any) => slot.name).filter((name: string) => '' !== name)
   const slotDoc = 0 === named.length ? '' :
@@ -86,9 +92,12 @@ binary(${'' === slotDoc ? '' : 'slot'}) {
 
           '#SessionDriver': ({ indent }: any) => null == session ? undefined :
             Content({ indent }, `/**
- * An upload session: send() moves a whole source through the entity's own
- * operations, from the offset the server holds.
- * @returns {Promise<${cls}>}
+${parts ?
+` * An upload in parts: send() moves a whole source in numbered parts, each by an
+ * operation of the API, and then completes the upload.` :
+` * An upload session: send() moves a whole source through the entity's own
+ * operations, from the offset the server holds.`}
+ * @returns {Promise<${cls === sentCls ? cls : `import('./${sentCls}').${sentCls}`}>}
  */
 send(source, opts, ctrl) {
   return this._binarySession().send(source, opts, ctrl)
@@ -111,7 +120,7 @@ _binarySession() {
     throw this._entctx.error('binary_feature_inactive', 'Entity "${entity.name}" is an upload ' +
       'session: send(), token() and resume() need the binary feature.')
   }
-  return feature.session(this, ${JSON.stringify(session)})
+  return feature.session(this, ${JSON.stringify(parts ? { dialect: session?.dialect } : session)})
 }
 `),
 

@@ -8,6 +8,7 @@ import { mapAncestorEntities } from './ancestors'
 import { entityRelationName } from './buildIdNames'
 
 import { prefixLeadingDigit } from './naming'
+import { SESSION_OPS } from './opShape'
 
 
 type Rename = { from: string, to: string, key: string }
@@ -345,7 +346,21 @@ function renameReferences(model: any, renames: Rename[]): void {
   }
 
   const entity = model?.main?.[KIT]?.entity
-  each(entity).forEach((ent: any) => mapAncestorEntities(ent, renamed))
+  each(entity).forEach((ent: any) => {
+    mapAncestorEntities(ent, renamed)
+    renameSessionEntities(ent?.session, map)
+  })
+}
+
+
+// The entities that an upload session names: its operations', and its slot's.
+function renameSessionEntities(session: any, renamed: Map<string, string>): void {
+  for (const name of [...SESSION_OPS, 'slot']) {
+    const to = renamed.get(session?.[name]?.entity)
+    if (null != to) {
+      session[name].entity = to
+    }
+  }
 }
 
 

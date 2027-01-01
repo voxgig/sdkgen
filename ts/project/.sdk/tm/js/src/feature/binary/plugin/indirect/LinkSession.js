@@ -7,7 +7,7 @@ const { DERIVED, OPTION, allows, isMap, option } = require('../../../../utility/
 const { boundedText } = require('../../../../utility/ResultBodyUtility')
 const { cancelBody, capabilityForms, sameMatch } = require('../../../../utility/TransferUtility')
 const {
-  DIGEST, TOKEN, conflict, headerMap, sessionPlugin, unfit, whole,
+  DIGEST, PARTS, REFUSAL, TOKEN, conflict, headerMap, sessionPlugin, unfit, whole,
 } = require('../../BinarySession')
 const {
   admit, answered, ask, directAllowed, endOf, failed, headerTexts, hookless, noted, parsed,
@@ -23,13 +23,20 @@ const ANSWER_MAX = 65536
 // answer of one that has just been cancelled.
 const ENDED = [404, 410, 499]
 
-// The SDK's own refusals, which another append would meet again.
-const REFUSAL = /^(binary|cost|fetch|hmac|spec|url)_/
-
 
 function invalid(ctx, why) {
   return ctx.error('binary_resume_invalid', 'The resume token does not fit this upload: ' +
     why + '.')
+}
+
+
+// How the upload session that an entity is ends, by the operation that its API has for it.
+function ending(ctx, token) {
+  const { dialect, abort } = ctx.config.entity?.[token?.entity]?.session ?? {}
+  return PARTS !== dialect ? 'call its remove() to end it' :
+    null == abort ? 'its API has no operation that gives it up' :
+      'call its ' + abort.op + '(' + (null == abort.action ? '' : '{ $action: \'' + abort.action + '\' }') +
+        ') to give it up'
 }
 
 
@@ -361,7 +368,7 @@ async function abandon(root, given, ctrl) {
     if (false === feature._options.write) {
       throw feature._denied(ctx, 'write')
     }
-    const token = slotToken(ctx, given, 'call its remove() to end it')
+    const token = slotToken(ctx, given, ending(ctx, given))
     const { fact, point } = handedBy(ctx, token)
     ctx.point = point
     const link = tokenLink({ ...token, url: tokenUrl(ctx, token).href }, fact,

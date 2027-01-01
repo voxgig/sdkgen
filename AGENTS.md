@@ -1887,15 +1887,16 @@ parity is CRITICAL") — without that seam the cases cannot script the
 transport at all.
 
 How a file goes by a link, or in an upload session at one, has shared
-cases of its own in `ts/test/linkcases.ts`.
-`test/feature/binary/LinkCorpus.test.*` runs them in each target that
-has the `indirect` plugin, with one lane per target in
-`FILE_CORPUS_LANES`. A case is a conversation at `system.fetch`: the
-calls on a slot's handle, the request that each must send, and its
-answer. Put a new rule for links there first, and in `Link.test.*` or
-`LinkSession.test.*` only what data cannot say: a stream, a real socket,
-a disk, a signal. `ts/test/linkcases.test.ts` holds the form of the
-cases, and each runner to it.
+cases of its own in `ts/test/linkcases.ts`, and how an entity's `send()`
+uploads one in numbered parts has them in `ts/test/partscases.ts`. In each
+target that has the `indirect` or the `session-parts` plugin,
+`test/feature/binary/LinkCorpus.test.*` and `PartsCorpus.test.*` run them,
+with one row per target in `FILE_CORPUS_LANES`. A case is a conversation at
+`system.fetch`: the calls, the request that each must send, and its answer.
+Put a new rule there first, and in `Link.test.*`, `LinkSession.test.*` or
+`PartsSession.test.*` only what data cannot say: a stream, a real socket,
+a disk, a signal. `ts/test/linkcases.test.ts` and `partscases.test.ts` hold
+the form of the cases, and each runner to it.
 
 Per-feature options, defaults, recorded state and ordering semantics are
 documented in [reference/features](./docs/reference/features.md) — keep it

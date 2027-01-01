@@ -42,9 +42,9 @@ const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 // Whether the SDK ships the codec suite: a codec it uses, or a raw body,
 // sent or answered.
-function codecSuite(model: any): boolean {
+function codecSuite(model: any, opts: SlotOptions = {}): boolean {
   const used = codecsUsed(model)
-  return CODECS.some((name) => used[name]) || modelRawBody(model)
+  return CODECS.some((name) => used[name]) || modelRawBody(model, opts)
 }
 
 
@@ -53,7 +53,7 @@ function codecExcludes(model: any, opts: SlotOptions = {}): RegExp[] {
   const used = codecsUsed(model, opts)
   const out = CODECS.filter((name) => !used[name]).map((name) => new RegExp(
     '(^|/)' + CODEC_DIR + '/' + esc(name) + '([_-]?codec)?(\\.[^/.]+)+$', 'i'))
-  if (!codecSuite(model)) {
+  if (!codecSuite(model, opts)) {
     out.push(/(^|\/)(test_?codec|codec[._-]?test)(\.[^/.]+)+$/i)
   }
   return out
