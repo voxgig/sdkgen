@@ -872,19 +872,28 @@ class ProjectNameFetcher
         $invalid = [null, "response body is not valid {$encoding} data"];
         $out = $held = '';
         $inflate = null;
-        for (; strlen($out) < $most && $pieces->valid(); $pieces->next()) {
+        for ($at = 0; strlen($out) < $most; $at++) {
+            // Nothing past the bound is waited for: it may never come.
+            if (0 < $at) {
+                $pieces->next();
+            }
+            if (!$pieces->valid()) {
+                break;
+            }
             if (!$coded) {
                 $out .= $pieces->current();
                 continue;
             }
             $held .= $pieces->current();
-            if (null === $inflate && strlen($held) < 2) {
-                continue;
+            if (null === $inflate) {
+                if (strlen($held) < 2) {
+                    continue;
+                }
+                // Deflate is zlib-wrapped, or raw as some servers send it.
+                $wrapped = 8 === (ord($held[0]) & 15) && 0 === ((ord($held[0]) << 8) | ord($held[1])) % 31;
+                $inflate = inflate_init('deflate' !== $encoding ? ZLIB_ENCODING_GZIP :
+                    ($wrapped ? ZLIB_ENCODING_DEFLATE : ZLIB_ENCODING_RAW));
             }
-            // Deflate is zlib-wrapped, or raw as some servers send it.
-            $wrapped = 8 === (ord($held[0]) & 15) && 0 === ((ord($held[0]) << 8) | ord($held[1])) % 31;
-            $inflate ??= inflate_init('deflate' !== $encoding ? ZLIB_ENCODING_GZIP :
-                ($wrapped ? ZLIB_ENCODING_DEFLATE : ZLIB_ENCODING_RAW));
             $piece = @inflate_add($inflate, $held, ZLIB_SYNC_FLUSH);
             $held = '';
             if (false === $piece) {
@@ -1107,21 +1116,22 @@ class ProjectNameFetcher
 
         $status = $stream->status;
         if (!$streamed || $status < 200 || 299 < $status) {
-            $whole = '';
+            $encoding = $stream->headers['content-encoding'] ?? '';
             // An error answer to a file is read only as far as its preview, and so
             // is any that a link's URL gives, but for the file.
-            $bound = $leg || ($streamed && 400 <= $status) ? ProjectNameTransfer::ERROR_BODY_MAX : null;
-            foreach ($stream as $chunk) {
-                $whole .= $chunk;
-                if (null !== $bound && $bound <= strlen($whole)) {
-                    $stream->close();
-                    $whole = substr($whole, 0, $bound);
-                    break;
+            if ($leg || ($streamed && 400 <= $status)) {
+                [$whole] = self::bodyStart($stream->getIterator(), $encoding, ProjectNameTransfer::ERROR_BODY_MAX);
+                $whole ??= '';
+                $stream->close();
+            } else {
+                $whole = '';
+                foreach ($stream as $chunk) {
+                    $whole .= $chunk;
                 }
-            }
-            [$whole, $decode_err] = self::decodeBody($whole, $stream->headers['content-encoding'] ?? '');
-            if (null !== $decode_err) {
-                return [null, $decode_err];
+                [$whole, $decode_err] = self::decodeBody($whole, $encoding);
+                if (null !== $decode_err) {
+                    return [null, $decode_err];
+                }
             }
             $headers = $stream->headers;
             unset($headers['content-encoding']);

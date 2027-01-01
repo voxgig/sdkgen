@@ -1949,7 +1949,10 @@ class BinaryTest extends TestCase
 
     // A listener in a child process, as PHP serves nothing while it waits:
     // `early` declares a megabyte and closes after a part of it; `flood`
-    // sends its whole body at once; `took` says whether each request came whole.
+    // sends its whole body at once; `took` says whether each request came
+    // whole; `coded` refuses with a compressed text longer than a preview, then
+    // with one that only says it is compressed, then with one whose preview is
+    // all that ever comes.
     private static function listener(string $kind): string
     {
         if (isset(self::$listeners[$kind])) {
@@ -1972,6 +1975,19 @@ class BinaryTest extends TestCase
                 if ('flood' === '{$kind}') {
                     fwrite(\$sock, "HTTP/1.1 200 OK\\r\\ncontent-type: " . {$media} . "\\r\\ncontent-length: {$cut}\\r\\nconnection: close\\r\\n\\r\\n");
                     fwrite(\$sock, substr(\$whole, 0, {$cut}));
+                } elseif ('coded' === '{$kind}') {
+                    \$turn = (\$turn ?? -1) + 1;
+                    \$zip = fn (\$size) => gzencode(bin2hex(random_bytes(\$size)));
+                    [\$text, \$more] = [[\$zip(100000), 0], ['down', 0], [substr(\$zip(32768), 0, -8), 1000]][\$turn % 3];
+                    fwrite(\$sock, "HTTP/1.1 503 Down\\r\\ncontent-type: application/json\\r\\ncontent-encoding: gzip\\r\\ncontent-length: " . (strlen(\$text) + \$more) . "\\r\\nconnection: close\\r\\n\\r\\n");
+                    // Among the pieces it comes in is a byte on its own, which could begin zlib data.
+                    \$at = min(100, strlen(\$text) - 2);
+                    while (8 !== (ord(\$text[\$at]) & 15) && \$at < strlen(\$text) - 1) { \$at++; }
+                    foreach ([substr(\$text, 0, \$at), \$text[\$at], substr(\$text, \$at + 1)] as \$piece) {
+                        fwrite(\$sock, \$piece);
+                        usleep(20000);
+                    }
+                    if (0 < \$more) { \$open[] = \$sock; continue; }
                 } elseif ('took' === '{$kind}') {
                     stream_set_timeout(\$sock, 2);
                     \$body = (string)stream_get_contents(\$sock);
@@ -2084,6 +2100,7 @@ class BinaryTest extends TestCase
         $found = self::found();
         $names = [];
         if (null !== self::readSlot()) {
+            $names[] = 'coded refusal';
             if (self::has('stream')) {
                 $names[] = 'H23 slow reader';
             }
@@ -3335,6 +3352,23 @@ class BinaryTest extends TestCase
         $client = fn (string $base, array $opts = []) => new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => $base, 'auth' => ['active' => false],
             'feature' => ['binary' => array_merge(['active' => true], $opts)]]));
         switch ($name) {
+            case 'coded refusal':
+                $sdk = $client(self::listener('coded'), ['idle' => 2000]);
+                // A program can turn each warning into an exception.
+                $level = error_reporting(E_ALL);
+                set_error_handler(fn (int $no, string $says) => 0 === (error_reporting() & $no) ?
+                    false : throw new \ErrorException($says));
+                try {
+                    foreach (['longer than a preview', 'not compressed at all', 'one that never ends'] as $what) {
+                        $err = self::refused(fn () => self::h($sdk, $read)->bytes());
+                        $this->assertSame([503, 'request_status'], [$err->status, $err->sdk_code],
+                            $what . ': ' . $err->getMessage());
+                    }
+                } finally {
+                    restore_error_handler();
+                    error_reporting($level);
+                }
+                return;
             case 'H23 slow reader':
                 $took = 0;
                 $err = self::refused(function () use ($client, $read, &$took) {
