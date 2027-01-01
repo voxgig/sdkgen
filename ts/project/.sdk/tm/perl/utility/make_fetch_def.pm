@@ -27,7 +27,7 @@ our %REGISTRY;
 # reader: a coderef answering the next chunk, undef at the end, which
 # HTTP::Tiny takes as `content`. Sized where every part is, and opened again
 # for another attempt only where every source can be read again.
-sub _plan_body {
+sub plan_body {
   my ($ctx, $plan, $fetchdef) = @_;
   $fetchdef->{body} = $plan->open($ctx);
   my $headers = Voxgig::Struct::ismap($fetchdef->{headers}) ? $fetchdef->{headers} : {};
@@ -121,7 +121,7 @@ $REGISTRY{make_fetch_def} = sub {
   if (Scalar::Util::blessed($body) && $body->isa('ProjectNameBodyPlan')) {
     return (undef, $ctx->make_error('binary_source_spent', 'A stream source is read once, and '
       . 'this one has been: build a new one to send it again.')) if $body->spent;
-    _plan_body($ctx, $body, $fetchdef);
+    plan_body($ctx, $body, $fetchdef);
   }
   elsif (ProjectNameHelpers::given($body)) {
     my ($sent, $refused) = request_body($ctx->{point}, $body);

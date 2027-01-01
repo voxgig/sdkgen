@@ -33,19 +33,15 @@ const Entity = cmp(function Entity(props: any) {
 
   const ff = Path.normalize(__dirname + '/../../../src/cmp/perl/fragment/')
 
-  const slots = entitySlots(entity, linkedSlotOptions(model, target))
-  const q = (v: string) => "'" + v.replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "'"
-  const slotDefs = slots.map((slot: any) => '  ' + q(slot.name) + ' => { action => ' +
-    q(slot.action) + (null == slot.read ? '' : ', read => ' + q(slot.read)) +
-    (null == slot.write ? '' : ', write => ' + q(slot.write)) + ' },').join('\n')
+  const slotOptions = linkedSlotOptions(model, target)
+  const slots = entitySlots(entity, slotOptions)
+  const slotDefs = Object.fromEntries(slots.map(({ name, ...def }: any) => [name, def]))
   const named = slots.filter((slot: any) => '' !== slot.name).map((slot: any) => slot.name)
 
   const binaryImport = 0 === slots.length ? '' :
     `require(Cwd::abs_path("$__dir/../utility/codec/handle.pm"));
 
-my $BINARY_SLOTS = {
-${slotDefs}
-};
+my $BINARY_SLOTS = ${perlHash(slotDefs, '')};
 `
 
   const binarySlot = 0 === slots.length ? '' :
@@ -58,13 +54,15 @@ sub binary {
 }
 `
 
-  const session = entitySession(entity)
-  const sessionDef = null == session ? '' : '{ ' + Object.keys(session).sort()
-    .map((k: string) => k + ' => ' + q(String((session as any)[k]))).join(', ') + ' }'
+  const session = entitySession(entity, slotOptions)
+  const parts = 'parts' === session?.dialect
 
   const sessionDriver = null == session ? '' :
-    `# An upload session: send() moves a whole source through the entity's own
-# operations, from the offset the server holds. A method, reached only as
+    `${parts ?
+      `# An upload in parts: send() moves a whole source in numbered parts, each by an
+# operation of the API, and then completes the upload. It is a method, reached` :
+      `# An upload session: send() moves a whole source through the entity's own
+# operations, from the offset the server holds. It is a method, reached`} only as
 # $entity->send(...), which never meets perl's built-in send().
 sub send {
   my ($self, $source, $opts, $ctrl) = @_;
@@ -87,7 +85,7 @@ sub _binary_session {
   my $feature = $self->{_client}{_binary};
   die $self->{_entctx}->make_error('binary_feature_inactive', ${q('Entity "' + entity.name + '" is an upload ')}
     . 'session: send(), token() and resume() need the binary feature.') unless $feature;
-  return $feature->session($self, ${sessionDef});
+  return $feature->session($self, ${perlHash(parts ? { dialect: 'parts' } : session, '  ')});
 }
 `
 
@@ -136,6 +134,26 @@ sub _binary_session {
   })
 })
 
+function q(text: string): string {
+  return "'" + text.replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "'"
+}
+
+
+function perlHash(value: any, indent: string): string {
+  if ('object' !== typeof value || null == value) {
+    return 'string' === typeof value ? q(value) : true === value ? '1' : false === value ? '0' :
+      String(value ?? 'undef')
+  }
+  if (Array.isArray(value)) {
+    return '[' + value.map((item) => perlHash(item, indent)).join(', ') + ']'
+  }
+  const keys = Object.keys(value)
+  if (0 === keys.length) {
+    return '{}'
+  }
+  return '{\n' + keys.map((key) => indent + '  ' + q(key) + ' => ' +
+    perlHash(value[key], indent + '  ') + ',').join('\n') + '\n' + indent + '}'
+}
 
 
 export {

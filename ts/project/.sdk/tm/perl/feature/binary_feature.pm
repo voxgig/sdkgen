@@ -42,10 +42,15 @@ my $DIGEST_VALUE = qr{\A:(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/
 my $MAX_BUFFER = 16777216;
 my $MAX_BYTES = 1073741824;
 
+my $ATTEMPTS = 5;
+
 # The transfers this feature made, and the last transfer's info per entity
 # and slot, keyed by the object so neither keeps it alive.
 Hash::Util::FieldHash::fieldhash(my %MINE);
 Hash::Util::FieldHash::fieldhash(my %INFO);
+# By slot, its token's holder and what of it is that slot's own. Each slot that
+# keeps the same upload session shares one holder: what ends the session empties
+# it.
 Hash::Util::FieldHash::fieldhash(my %TOKENS);
 
 # What the resume plugin's loop needs of this module.
@@ -64,6 +69,8 @@ sub new {
   $self->{active} = 0;
   $self->{options} = {};
   $self->{plugins} = {};
+  # Each holder by its session's URL, weakly: it goes when no slot has it any more.
+  $self->{open} = {};
   $self->{sessions} = ProjectNameBinarySessions->new($self);
   return $self;
 }
@@ -84,12 +91,20 @@ sub init {
 
 sub plugins { [ sort keys %{ $_[0]->{plugins} } ] }
 
-# A source constructor of an active plugin, for the client's `binary`.
+my %SOURCES = (stream => 'stream', path => 'fs', link => 'indirect', abort => 'indirect');
+
+# What an active plugin adds to the client's `binary`.
 sub source {
   my ($self, $kind) = @_;
-  my $plugin = 'stream' eq $kind ? $self->{plugins}{stream}
-    : 'path' eq $kind ? $self->{plugins}{fs} : undef;
-  return $plugin ? $plugin->{source} : undef;
+  my $plugin = $self->{plugins}{ $SOURCES{$kind} // '' };
+  return $plugin ? $plugin->{'abort' eq $kind ? 'abort' : 'source'} : undef;
+}
+
+# How an upload session at a link is spoken, where this SDK has its dialect.
+sub _spoken {
+  my ($self, $dialect) = @_;
+  my $plugin = $self->{plugins}{ $ProjectNameBinarySession::PLUGIN{ $dialect // '' } // '' };
+  return $plugin ? $plugin->{link} : undef;
 }
 
 # An upload session entity's driver: send(), token() and resume().
@@ -98,10 +113,10 @@ sub session {
   return $self->{sessions}->driver($entity, $sdef);
 }
 
-# A transfer record of this feature's, for one run of a session's operation.
+# A transfer record of this feature's, for a session or one of its requests.
 sub _session_transfer {
-  my ($self) = @_;
-  return $self->_transfer({ slot => '', direction => 'write' }, undef, undef);
+  my ($self, $ctrl) = @_;
+  return $self->_transfer({ slot => '', direction => 'write' }, undef, $ctrl);
 }
 
 sub info {
@@ -112,15 +127,44 @@ sub info {
 
 sub token {
   my ($self, $entity, $slot) = @_;
-  my $token = $TOKENS{$entity} ? $TOKENS{$entity}{$slot} : undef;
-  return defined $token ? Voxgig::Struct::clone($token) : undef;
+  my $found = $TOKENS{$entity} ? $TOKENS{$entity}{$slot} : undef;
+  return undef unless $found && defined $found->{kept}{token};
+  my $token = { %{ $found->{kept}{token} }, %{ $found->{own} } };
+  return Voxgig::Struct::clone({ map { ($_ => $token->{$_}) } grep { defined $token->{$_} } keys %$token });
 }
 
 # The slot's last kept partial, a convenience: the call that kept it also
 # has it on its error.
 sub _keep_token {
-  my ($self, $entity, $slot, $token) = @_;
-  ($TOKENS{$entity} //= {})->{$slot} = $token;
+  my ($self, $entity, $slot, $token, $kept, $own) = @_;
+  $kept //= {};
+  $kept->{token} = $token;
+  ($TOKENS{$entity} //= {})->{$slot} = { kept => $kept, own => $own // {} };
+  return;
+}
+
+# An upload session's token, which its URL alone finds again. One that is
+# `begun`, so of bytes that this call has not sent, gives way to any that is
+# there, which may hold their digest. A holder that no slot has any more is let
+# go as the next session opens.
+sub _keep_session {
+  my ($self, $entity, $slot, $token, $begun) = @_;
+  my ($open, $url) = ($self->{open}, $token->{url});
+  my $kept = $open->{$url};
+  if (!$kept) {
+    delete $open->{$_} for grep { !defined $open->{$_} } keys %$open;
+    $kept = $open->{$url} = {};
+    Scalar::Util::weaken($open->{$url});
+  }
+  $self->_keep_token($entity, $slot, $begun && defined $kept->{token} ? $kept->{token} : $token, $kept,
+    { slot => $slot, map { ($_ => $token->{$_}) } qw(entity match completes) });
+  return;
+}
+
+sub _drop_session {
+  my ($self, $url) = @_;
+  my $kept = delete $self->{open}{$url};
+  $kept->{token} = undef if $kept;
   return;
 }
 
@@ -128,9 +172,15 @@ sub _keep_token {
 sub _drop_token {
   my ($self, $entity, $slot, $part) = @_;
   my $slots = $TOKENS{$entity};
-  delete $slots->{$slot}
-    if $slots && $slots->{$slot} && defined $part && ($slots->{$slot}{part} // '') eq $part;
+  my $token = $slots && $slots->{$slot} ? $slots->{$slot}{kept}{token} : undef;
+  delete $slots->{$slot} if defined $token && defined $part && ($token->{part} // '') eq $part;
   return;
+}
+
+# Of a link the caller gave: nothing else could find its file again.
+sub _url_of {
+  my ($entity) = @_;
+  return $entity->can('_url') ? $entity->_url : undef;
 }
 
 sub _option_off {
@@ -139,7 +189,8 @@ sub _option_off {
 }
 
 # A plain operation that moves bytes is held to the switches too; a transfer
-# of this feature's also gets its headers.
+# of this feature's also gets its headers. By a link, those of the file are the
+# leg's, and this request is only the one that asks for it.
 sub PreRequest {
   my ($self, $ctx) = @_;
   my $transfer = $ctx->{transfer};
@@ -162,10 +213,12 @@ sub PreRequest {
   my $own = ref $session eq 'HASH' && ref $session->{headers} eq 'HASH' ? $session->{headers} : {};
   $set->(lc $_, $own->{$_}) for sort keys %$own;
 
-  if ('read' eq $transfer->{direction}) {
-    $set->('range', _range_header($transfer->{range})) if defined $transfer->{range};
-    $set->('accept-encoding', 'identity') unless $self->_option_off('identity');
-    $set->('if-range', $transfer->{ifRange}) if defined $transfer->{ifRange};
+  if ('link' eq ($transfer->{via} // '')) {
+    $transfer->{before}->($ctx);
+  }
+  elsif ('read' eq $transfer->{direction}) {
+    my $asked = $self->_file_headers($transfer);
+    $set->($_, $asked->{$_}) for sort keys %$asked;
   }
   elsif (defined $transfer->{reprDigest}) {
     $set->('repr-digest', $transfer->{reprDigest});
@@ -175,17 +228,33 @@ sub PreRequest {
   return;
 }
 
-# What an upload's answer says of the stored version.
+# What a request for a file asks of it: a part, unchanged, uncoded.
+sub _file_headers {
+  my ($self, $transfer) = @_;
+  return {
+    (defined $transfer->{range} ? (range => _range_header($transfer->{range})) : ()),
+    ($self->_option_off('identity') ? () : ('accept-encoding' => 'identity')),
+    (defined $transfer->{ifRange} ? ('if-range' => $transfer->{ifRange}) : ()),
+  };
+}
+
 sub PreDone {
   my ($self, $ctx) = @_;
   my $transfer = $ctx->{transfer};
   ProjectNameBinarySession::answer($transfer, $ctx->{result} ? $ctx->{result}{headers} : undef);
   $self->{sessions}->done($ctx);
-  return unless ref $transfer eq 'HASH' && $MINE{$transfer} && 'write' eq $transfer->{direction};
+  return unless ref $transfer eq 'HASH' && $MINE{$transfer} && 'write' eq $transfer->{direction}
+    && 'link' ne ($transfer->{via} // '');
   _sent($transfer);
-  my $result = $ctx->{result};
-  my $info = { status => ($result ? $result->{status} : undef), size => $transfer->{count} };
-  my $etag = ProjectNameUtilities::header_value($result ? $result->{headers} : undef, 'etag');
+  $self->_stored($transfer, $ctx->{result});
+  return;
+}
+
+# What an upload's answer says of the stored version.
+sub _stored {
+  my ($self, $transfer, $answer) = @_;
+  my $info = { status => ($answer ? $answer->{status} : undef), size => $transfer->{count} };
+  my $etag = ProjectNameUtilities::header_value($answer ? $answer->{headers} : undef, 'etag');
   $info->{etag} = $etag if length $etag;
   $transfer->{status} = $info->{status};
   $transfer->{info} = $info;
@@ -206,9 +275,18 @@ sub bytes {
   return defined $transfer->{bytes} ? $transfer->{bytes} : '';
 }
 
+# Where a slot's bytes move, as its link states it; none of them moves.
+sub link {
+  my ($self, $call, $opts, $ctrl) = @_;
+  $self->_allowed($call);
+  my $transfer = $self->_transfer($call, $opts, $ctrl);
+  $self->{plugins}{indirect}{show}->($self, $call, $opts, $ctrl, $transfer);
+  return $transfer->{stated};
+}
+
 sub stream {
   my ($self, $call, $opts, $ctrl) = @_;
-  my $plugin = $self->_plugin($call, 'stream', 'stream()');
+  my $plugin = $self->_plugin($call->{entity}{_entctx}, 'stream', 'stream()');
   my $transfer = $self->_read($call, $opts, $ctrl, undef, 'defer');
   $self->_record($call, $transfer);
   return $plugin->{readable}->($transfer->{chunks}, $transfer);
@@ -216,7 +294,7 @@ sub stream {
 
 sub pipe {
   my ($self, $call, $sink, $opts, $ctrl) = @_;
-  my $plugin = $self->_plugin($call, 'stream', 'pipe()');
+  my $plugin = $self->_plugin($call->{entity}{_entctx}, 'stream', 'pipe()');
   my $target = $plugin->{sink}->($call->{entity}{_entctx}, $sink);
   $self->_read($call, $opts, $ctrl, sub { $target }, 'sink');
   return $call->{entity};
@@ -224,7 +302,7 @@ sub pipe {
 
 sub save {
   my ($self, $call, $path, $opts, $ctrl) = @_;
-  my $plugin = $self->_plugin($call, 'fs', 'save()');
+  my $plugin = $self->_plugin($call->{entity}{_entctx}, 'fs', 'save()');
   $self->_allowed($call);
   my $resume = $self->_resume_from($call, $opts);
   my $file = $plugin->{target}->($call->{entity}{_entctx}, $path, $opts);
@@ -247,10 +325,11 @@ sub save {
 sub _resume_from {
   my ($self, $call, $opts) = @_;
   return undef unless ref $opts eq 'HASH' && defined $opts->{resume};
-  my $plugin = $self->_plugin($call, 'resume', 'save() with a resume token');
   my $entity = $call->{entity};
+  my $plugin = $self->_plugin($entity->{_entctx}, 'resume', 'save() with a resume token');
   my $token = $plugin->{check}->($entity->{_entctx}, $opts->{resume}, {
-    entity => $entity->get_name, match => $entity->match_get, slot => $call->{slot} });
+    entity => $entity->get_name, match => $entity->match_get, slot => $call->{slot},
+    url => _url_of($entity) });
   return {
     token => $token,
     opts => { %$opts, range => { start => $token->{offset}, length => $token->{size} - $token->{offset} },
@@ -260,7 +339,7 @@ sub _resume_from {
 
 sub saveInto {
   my ($self, $call, $dir, $opts, $ctrl) = @_;
-  my $plugin = $self->_plugin($call, 'fs', 'saveInto()');
+  my $plugin = $self->_plugin($call->{entity}{_entctx}, 'fs', 'saveInto()');
   $self->_allowed($call);
   die $call->{entity}{_entctx}->make_error('binary_resume_invalid', 'saveInto() takes no resume '
     . 'token: resume with save() and the path the partial belongs to.')
@@ -290,6 +369,11 @@ sub put {
   my ($self, $call, $source, $opts, $ctrl) = @_;
   $self->_allowed($call);
   my $transfer = $self->_transfer($call, $opts, $ctrl);
+  if ($call->{filed}) {
+    $self->{plugins}{indirect}{write}->($self, $call, $source, $opts, $ctrl, $transfer);
+    $self->_finish($call, $transfer);
+    return $call->{entity};
+  }
   $transfer->{total} = ProjectNameUtilities::is_source($source) ? $source->size
     : defined $source && !ref $source ? length(ProjectNameBinary::to_bytes($source)) : undef;
 
@@ -304,6 +388,36 @@ sub put {
   _sent($transfer);
   $self->_finish($call, $transfer);
   return $call->{entity};
+}
+
+# The API answers for a file that is still to be made with status 202 and a time
+# to wait. A GET is then sent again, after `idle` at the latest, and in one call
+# fewer times than `attempts`.
+sub _ready {
+  my ($self, $ctx, $transfer, $method, $ask) = @_;
+  my $attempts = ProjectNameUtilities::numeric_option($self->{options}{attempts}, $ATTEMPTS, 1);
+  while (1) {
+    my ($response, $err) = $ask->();
+    my $wait = !defined $err && ref $response eq 'HASH' && 202 == ($response->{status} // 0)
+      && 'GET' eq uc($method // '')
+      ? ProjectNameUtilities::retry_after_ms(
+        ProjectNameUtilities::header_value($response->{headers}, 'retry-after'), ProjectNameHelpers::now_ms())
+      : undef;
+    my $waits = 1 + ($transfer->{waits} || 0);
+    return ($response, $err) if !defined $wait || $attempts <= $waits;
+    $transfer->{waits} = $waits;
+    ProjectNameUtilities::cancel_body($response);
+    eval { $self->_pause($ctx, $wait, $ctx->{ctrl}{signal}); 1 } or return (undef, $@);
+  }
+}
+
+# Waits as long as an answer asks, after `idle` at the latest.
+sub _pause {
+  my ($self, $ctx, $wait, $signal) = @_;
+  my (undef, $idle) = ProjectNameUtilities::transfer_limits($ctx);
+  die $ctx->make_error('request_aborted', "request: aborted by the caller's signal")
+    if ProjectNameHelpers::wait_ms(0 < $idle && $idle < $wait ? $idle : $wait, undef, { signal => $signal });
+  return;
 }
 
 # An upload whose body went from memory counts its bytes as sent once the
@@ -345,9 +459,9 @@ sub _allowed {
 }
 
 sub _plugin {
-  my ($self, $call, $name, $what) = @_;
+  my ($self, $ctx, $name, $what) = @_;
   my $plugin = $self->{plugins}{$name};
-  die $call->{entity}{_entctx}->make_error('binary_feature_inactive', "$what needs the binary "
+  die $ctx->make_error('binary_feature_inactive', "$what needs the binary "
     . "feature's $name plugin, which this SDK does not have active.") unless $plugin;
   return $plugin;
 }
@@ -369,6 +483,7 @@ sub _transfer {
   # The record's own closures hold it weakly, so it is freed with its call.
   my $held = $transfer;
   Scalar::Util::weaken($held);
+  $transfer->{ready} = sub { $self->_ready($_[0], $held, @_[1, 2]) } if 'read' eq $call->{direction};
   $transfer->{tick} = sub {
     my ($final) = @_;
     my $now = Time::HiRes::time();
@@ -377,8 +492,8 @@ sub _transfer {
     # A callback that dies is the caller's own; cancelling is the signal's job.
     eval { $progress->({
       slot => $held->{slot}, direction => $held->{direction},
-      count => $held->{count}, total => $held->{total},
-      attempt => $held->{attempt}, restarted => (defined $held->{restarted}
+      count => $held->{count}, total => $held->{total}, attempt => $held->{attempt},
+      (defined $held->{part} ? (part => $held->{part}) : ()), restarted => (defined $held->{restarted}
         ? ($held->{restarted} ? 1 : 0) : 1 < $held->{attempt} ? 1 : 0),
     }) };
     return;
@@ -410,8 +525,13 @@ sub _read {
     return $self->_receive($ctx, $response, $held, $sink, $mode, $signal);
   };
 
-  my $op = $call->{op};
-  $call->{entity}->$op($call->{select}, { %{ $ctrl || {} }, transfer => $transfer });
+  if ($call->{filed}) {
+    $self->{plugins}{indirect}{read}->($self, $call, $opts, $ctrl, $transfer);
+  }
+  else {
+    my $op = $call->{op};
+    $call->{entity}->$op($call->{select}, { %{ $ctrl || {} }, transfer => $transfer });
+  }
 
   $self->_finish($call, $transfer) unless 'defer' eq $mode;
   return $transfer;
@@ -440,9 +560,8 @@ sub _receive {
     die $err;
   }
 
-  my $chunks = $self->_verified($ctx, $response, $transfer, $expect, $signal);
   if ('defer' eq $mode || !$sink) {
-    $transfer->{chunks} = _reported($ctx, $chunks);
+    $transfer->{chunks} = _reported($ctx, $self->_verified($ctx, $response, $transfer, $expect, $signal));
     $transfer->{release} = sub { _cancel_body($response) };
     return;
   }
@@ -458,6 +577,7 @@ sub _receive {
   return $resume->{receive}->($self, $RESUME_ENV, $ctx, $response, $transfer, $expect, $out)
     if $resume && ref $out->{keep} eq 'CODE';
 
+  my $chunks = $self->_verified($ctx, $response, $transfer, $expect, $signal);
   my $ok = eval {
     while (defined(my $chunk = $chunks->())) {
       $out->{write}->($chunk);
@@ -491,7 +611,7 @@ sub _expect {
     if 200 != $status && 206 != $status;
 
   my $type = ProjectNameUtilities::answered_file($ctx, $headers,
-    !$self->_option_off('identity'));
+    !$self->_option_off('identity'), $transfer->{media});
   my $encoded = '' ne ProjectNameUtilities::content_coding($headers);
   $info->{type} = $type;
 
@@ -541,9 +661,10 @@ sub _expect {
   die $ctx->make_error('binary_too_large', "response: body of $length bytes exceeds $bufferpath "
     . "($max bytes)") if $memory && defined $length && $length > $max;
 
-  my $offered = 206 == $status ? undef : $hv->('repr-digest');
-  my $named = offered_digest($hv->('content-digest'))
-    // (defined $offered ? offered_digest($offered) : undef);
+  # Of the whole file: what its link states, and a Repr-Digest.
+  my $whole = 200 == $status;
+  my $named = ($whole ? $transfer->{digest} : undef) // offered_digest($hv->('content-digest'))
+    // ($whole ? offered_digest($hv->('repr-digest')) : undef);
   # Both digest fields cover the coded bytes (RFC 9530), and a coded answer
   # reaches the SDK decoded: neither can be compared.
   my $digest = $encoded ? undef : $named;
@@ -632,12 +753,11 @@ sub _verified {
 
 sub _upload_digest {
   my ($self, $call, $source, $algorithm) = @_;
-  my $plugin = $self->_plugin($call, 'digest', 'put() with a digest');
   my $ctx = $call->{entity}{_entctx};
+  my $plugin = $self->_plugin($ctx, 'digest', 'put() with a digest');
   die $ctx->make_error('binary_source_refused', 'A digest is sha-256 or sha-512.')
     unless grep { defined $algorithm && $_ eq $algorithm } @DIGESTS;
-  my $src = ProjectNameUtilities::is_source($source) ? $source
-    : defined $source && !ref $source ? ProjectNameBinarySource->new($source) : undef;
+  my $src = ProjectNameUtilities::as_source($source);
   die $ctx->make_error('binary_source_refused', 'A digest is sent only for a source that can '
     . 'be read twice: bytes or a file.') unless $src && $src->replayable;
   my $hasher = $plugin->{hasher}->($algorithm);
