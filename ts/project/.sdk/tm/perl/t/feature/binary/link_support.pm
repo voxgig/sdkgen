@@ -13,6 +13,7 @@ use File::Basename ();
 use File::Temp ();
 use IO::Select ();
 use IO::Socket::INET ();
+use List::Util ();
 use POSIX ();
 use Scalar::Util ();
 use Socket ();
@@ -136,45 +137,36 @@ sub gone {
 }
 
 
-# A slot whose links one far end, the API, hands out, and the storage that they lead to
-# on another host. One process answers for both, a request at a time. It begins with all
-# that this object holds, and gives back what it has of that when it is asked.
-package ProjectNameBinaryFarWorld;
+# Far ends that one process answers for, a request at a time. It begins with all that this
+# object holds, and gives back what it has of its `state` when that is asked for.
+package ProjectNameBinaryFarEnds;
 
-my ($TRUE, $JSON) = ($ProjectNameBinarySupport::TRUE, $ProjectNameBinarySupport::JSON);
-my $OCTET = 'application/octet-stream';
-my @ANSWERS = (\&answer_api, \&answer_far, \&_pass);
+# Begins with a way to answer at each of its doors, where `$at` names them by their ports.
+sub begin {
+  my ($class, $self, $answers, $at) = @_;
+  bless $self, $class;
+  @$self{qw(answers dir state)} = ($answers, File::Temp->newdir, { asked => [], took => [], wrong => [],
+    %{ $self->{state} || {} } });
+  $self->{doors} = [map {
+    IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 16, Proto => 'tcp') or die "listen: $!";
+  } @$answers];
+  # Room for a whole answer, as a client can ask again before it has read it.
+  $_->sockopt(Socket::SO_SNDBUF(), 1 << 18) for @{ $self->{doors} };
+  $at->($self, map { $_->sockport } @{ $self->{doors} });
+  $self->_begin;
+  return $self;
+}
 
-# Runs with the slot's links stated as `$more` says, or as the model does.
-sub with {
-  my ($class, $ref, $more, $run) = @_;
-  my $fact = { url => 'link.href', expires => 'link.until', method => 'link.method', headers => 'link.headers',
-    slot => $ref->{slot}, dir => $ref->{way}, %{ $more || {} } };
-  my $facts = [$more ? { map { ($_ => $fact->{$_}) } grep { defined $fact->{$_} } keys %$fact }
-    : grep { $ref->{slot} eq $_->{slot} && $ref->{way} eq $_->{dir} } @{ $ref->{point}{links} }];
-  my $self = $class->new($ref, $facts);
-  my $done = eval { ProjectNameBinarySupport::stating($ref, $facts, sub { $run->($self) }); 1 };
+# Runs what a case does with them, in which they must find nothing wrong themselves.
+sub serve {
+  my ($self, $run) = @_;
+  my $done = eval { $run->($self); 1 };
   my $err = $@;
   my $wrong = eval { $self->state->{wrong} } || ["$@"];
   $self->finish;
   Test::More::is_deeply($wrong, [], 'nothing fails at a far end');
   die $err unless $done;
   return;
-}
-
-sub new {
-  my ($class, $ref, $facts) = @_;
-  my $self = bless { ref => $ref, facts => $facts, dir => File::Temp->newdir }, $class;
-  $self->{doors} = [map {
-    IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 16, Proto => 'tcp') or die "listen: $!";
-  } @ANSWERS];
-  # Room for a whole answer, as a client can ask again before it has read it.
-  $_->sockopt(Socket::SO_SNDBUF(), 1 << 18) for @{ $self->{doors} };
-  my ($api, $far, $hop) = map { $_->sockport } @{ $self->{doors} };
-  @$self{qw(api far hop)} = ("http://127.0.0.1:$api", "http://localhost:$far", "127.0.0.1:$hop");
-  $self->{state} = { asked => [], took => [], wrong => [], links => 0 };
-  $self->_begin;
-  return $self;
 }
 
 sub _begin {
@@ -202,7 +194,8 @@ sub _serve {
   my ($self, $door) = @_;
   my $sock = $door->accept or return;
   my $got;
-  my ($answer) = @ANSWERS[grep { $door == $self->{doors}[$_] } 0 .. $#ANSWERS];
+  my $doors = $self->{doors};
+  my ($answer) = @{ $self->{answers} }[grep { $door == $doors->[$_] } 0 .. $#$doors];
   my $served = eval { $self->$answer($got = ProjectNameBinaryFarExchange->new($sock)); 1 };
   push @{ $self->{state}{wrong} }, "$@" unless $served || $ProjectNameBinaryFarExchange::GONE eq $@;
   delete $got->{sock} if $got;
@@ -230,7 +223,8 @@ sub _reap {
 
 sub finish {
   my ($self) = @_;
-  delete @$self{qw(line states hands holds)};
+  # What a case gave can hold the far ends.
+  delete @$self{ 'line', grep { 'CODE' eq ref $self->{$_} } keys %$self };
   return unless $self->{pid};
   kill 'KILL', $self->{pid};
   return $self->_reap;
@@ -245,14 +239,59 @@ sub _change {
   return $self->{state};
 }
 
+# All that came so far, with what a far end put there itself.
+sub state { return $_[0]->_change }
+
+# A signal, and what gives it, in either process.
+sub signal {
+  my ($self) = @_;
+  my $file = "$self->{dir}/stop";
+  unlink $file;
+  return sub { -e $file };
+}
+
+sub stop {
+  my ($self) = @_;
+  open my $fh, '>', "$self->{dir}/stop" or die "stop: $!";
+  return 1;
+}
+
+
+# A slot whose links one far end, the API, hands out, and the storage that they lead to
+# on another host.
+package ProjectNameBinaryFarWorld;
+
+our @ISA = ('ProjectNameBinaryFarEnds');
+
+my ($TRUE, $JSON) = ($ProjectNameBinarySupport::TRUE, $ProjectNameBinarySupport::JSON);
+my $OCTET = 'application/octet-stream';
+
+# Runs with the slot's links stated as `$more` says, or as the model does.
+sub with {
+  my ($class, $ref, $more, $run) = @_;
+  my $fact = { url => 'link.href', expires => 'link.until', method => 'link.method', headers => 'link.headers',
+    slot => $ref->{slot}, dir => $ref->{way}, %{ $more || {} } };
+  my $facts = [$more ? { map { ($_ => $fact->{$_}) } grep { defined $fact->{$_} } keys %$fact }
+    : grep { $ref->{slot} eq $_->{slot} && $ref->{way} eq $_->{dir} } @{ $ref->{point}{links} }];
+  ProjectNameBinarySupport::stating($ref, $facts, sub { $class->new($ref, $facts)->serve($run) });
+  return;
+}
+
+sub new {
+  my ($class, $ref, $facts) = @_;
+  return $class->begin({ ref => $ref, facts => $facts, state => { links => 0 } },
+    [\&answer_api, \&answer_far, \&_pass], sub {
+      my ($self, $api, $far, $hop) = @_;
+      @$self{qw(api far hop)} = ("http://127.0.0.1:$api", "http://localhost:$far", "127.0.0.1:$hop");
+    });
+}
+
 # What the nth link states beside its URL, and what answers a far end's nth request in
 # place of its usual answer, where it says that it does.
 sub states { my ($self, $what) = @_; return $self->_change(sub { $self->{states} = $what }) }
 sub hands { my ($self, $what) = @_; return $self->_change(sub { $self->{hands} = $what }) }
 sub holds { my ($self, $what) = @_; return $self->_change(sub { $self->{holds} = $what }) }
 
-# All that came so far, with what a far end put there itself.
-sub state { return $_[0]->_change }
 sub asked { return $_[0]->state->{asked} }
 sub took { return $_[0]->state->{took} }
 
@@ -279,20 +318,6 @@ sub sigs {
 
 # How many requests to the API bring a link: none for a record that stated it.
 sub asks { return 'record' eq $_[0]->{ref}{kind} ? 0 : 1 }
-
-# A signal, and what gives it, in either process.
-sub signal {
-  my ($self) = @_;
-  my $file = "$self->{dir}/stop";
-  unlink $file;
-  return sub { -e $file };
-}
-
-sub stop {
-  my ($self) = @_;
-  open my $fh, '>', "$self->{dir}/stop" or die "stop: $!";
-  return 1;
-}
 
 sub client {
   my ($self, $binary, $features, $opts) = @_;
@@ -400,12 +425,14 @@ sub _pass {
 
 
 # A stream of a program's own, as the handle that `handle` answers: the bytes of `bytes`,
-# `size` of them in all, over and over. `before` is called with the place of each read.
+# `size` of them in all, over and over, `piece` at a time at most. `before` is called with
+# the place of each read.
 package ProjectNameBinaryFarStream;
 
 sub new {
   my ($class, $bytes, %is) = @_;
-  return bless { bytes => $bytes, size => length $bytes, at => 0, closed => 0, before => sub { }, %is }, $class;
+  return bless { bytes => $bytes, size => length $bytes, piece => 65536, at => 0, closed => 0,
+    before => sub { }, %is }, $class;
 }
 
 sub handle {
@@ -422,8 +449,8 @@ sub CLOSE { return $_[0]->{closed} = 1 }
 sub READ {
   my ($self, undef, $length) = @_;
   $self->{before}->($self->{at});
-  my $left = $self->{size} - $self->{at};
-  $_[1] = 0 < $left ? substr $self->{bytes}, $self->{at} % length $self->{bytes}, $length < $left ? $length : $left : '';
+  my $size = List::Util::min($length, $self->{piece}, $self->{size} - $self->{at});
+  $_[1] = 0 < $size ? substr $self->{bytes}, $self->{at} % length $self->{bytes}, $size : '';
   $self->{at} += length $_[1];
   return length $_[1];
 }

@@ -1567,9 +1567,12 @@ sub counted {
 }
 
 sub via {
-  my ($fetch, $opts, $sdkopts) = @_;
-  return client('http://api.test', $opts, { %{ $sdkopts || {} }, system => { fetch => $fetch } });
+  my ($fetch, $opts, $sdkopts, $features) = @_;
+  return client('http://api.test', $opts, { %{ $sdkopts || {} }, system => { fetch => $fetch } }, $features);
 }
+
+# A project may start retry for every client, which asks again after an error.
+my $ONCE = { retry => { active => 0 } };
 
 sub json_reply { reply(200, { 'content-type' => 'application/json' }, $_[0] // '{}') }
 
@@ -1736,9 +1739,7 @@ sub hardening_cases {
         eval { Time::HiRes::sleep(5); 1 };
         return reply(200, $typed->(), $FILE, $lapsed);
       });
-      # A project may start retry for every client: one body serves one attempt.
-      my $once = client('http://api.test', { connect => 20 }, { system => { fetch => $late } },
-        { retry => { active => 0 } });
+      my $once = via($late, { connect => 20 }, {}, $ONCE);
       is(code_of(refused(sub { (handle($once, $read))[1]->bytes })),
         'timeout', 'at the lapse: the read timed out');
       is(scalar @$calls, 1, 'at the lapse: one request');
@@ -1772,8 +1773,7 @@ sub hardening_cases {
           return reply(200, $typed->(), $FILE);
         });
         Time::HiRes::alarm(20);
-        my $once = client('http://api.test', { connect => 20 }, { system => { fetch => $still } },
-          { retry => { active => 0 } });
+        my $once = via($still, { connect => 20 }, {}, $ONCE);
         is(code_of(refused(sub { (handle($once, $read))[1]->bytes })), 'timeout', 'the transfer has its own limit');
         $left = Time::HiRes::alarm(0);
         ok(15 < $left && $left < 20, "$left of 20 seconds left after that limit");
@@ -1826,6 +1826,39 @@ sub hardening_cases {
         url => 'http://elsewhere.test/f' } });
       is(code_of(refused(sub { (handle(via($moved), $read))[1]->bytes })), 'binary_redirect_refused',
         'a final URL on another origin');
+    });
+
+    $add->('a file that is not ready is asked for again by the same request, and no cache keeps that answer', sub {
+      for my $features ({}, ($CONFIG->{feature} || {})->{cache} ? { cache => { active => $JTRUE } } : ()) {
+        my ($calls, $fetch) = scripted(sub { 2 < $_[2] ? reply(200, $typed->(), $FILE)
+          : reply(202, { 'content-type' => 'application/json', 'retry-after' => '0' }, '{}') });
+        is((handle(via($fetch, {}, {}, $features), $read))[1]->bytes, $FILE, 'the file');
+        my %asked = map { ($JSONX->encode([$_->{url}, $_->{def}{method}, $_->{def}{headers}]) => 1) } @$calls;
+        is_deeply([scalar @$calls, scalar keys %asked], [3, 1], 'what is asked');
+      }
+    });
+
+    $add->('a wait is a count of seconds or an HTTP date, and nothing else', sub {
+      my $wait = sub { ProjectNameUtilities::retry_after_ms($_[0], 1767323045000) };
+      my %waits = ('7' => 7000, " 7\t" => 7000, '0' => 0, 'Fri, 02 Jan 2026 03:04:12 GMT' => 7000,
+        'Fri, 02 Jan 2026 03:04:60 GMT' => 55000, 'Fri, 02 Jan 2026 03:04:04 GMT' => 0,
+        'Fri, 01 Jan 2027 03:04:05 GMT' => 364 * 86400000);
+      is($wait->($_), $waits{$_}, "'$_'") for sort keys %waits;
+      is($wait->($_), undef, "'$_'") for '', '-5', '1e3', 'soon', map { "Fri, $_ GMT" } '00 Jan 2026 03:04:12',
+        '32 Jan 2026 03:04:12', '02 Foo 2026 03:04:12', '02 Jan 2026 24:04:12', '02 Jan 2026 03:60:12',
+        '02 Jan 2026 03:04:61';
+    });
+
+    $add->('a file asked for by another method than GET is not asked for again', sub {
+      my ($point, $method) = ($read->{point}, $read->{point}{method});
+      my ($calls, $fetch) = scripted(sub { reply(202, { 'retry-after' => '0' }) });
+      $point->{method} = 'POST';
+      my $err = eval { refused(sub { (handle(via($fetch), $read))[1]->bytes }) };
+      my $unrefused = $@;
+      $point->{method} = $method;
+      die $unrefused unless defined $err;
+      is_deeply([code_of($err), $err->{status}, map { $_->{def}{method} } @$calls], ['request_status', 202, 'POST'],
+        'the answer is the error of the one request');
     });
 
     $add->('H22: a progress callback that dies never changes a read', sub {
@@ -2579,7 +2612,7 @@ sub hardening_cases {
             return ($answer, 'read: connection reset by peer');
           };
           my $err = refused(sub {
-            (handle(via($fetch, { attempts => 2 }), $read))[1]->save(tmpdir() . '/e.bin') });
+            (handle(via($fetch, { attempts => 2 }, {}, $ONCE), $read))[1]->save(tmpdir() . '/e.bin') });
           return ($asked, $err);
         };
         my $failure = sub { join(': ', ref($_[0]) || 'text', code_of($_[0]), "$_[0]") };
@@ -2736,6 +2769,14 @@ sub hardening_cases {
         ok(0 <= $seen && $seen <= 2 + 3, "produced $seen chunks for 2 read");
       });
     }
+
+    $add->('an upload that is answered 202 is done, whatever the answer says to ask', sub {
+      my ($calls, $fetch) = scripted(sub {
+        reply(202, { 'content-type' => 'application/json', 'retry-after' => '0' }, '{}') }, 1);
+      my ($ent, $h) = handle(via($fetch), $write);
+      is(Scalar::Util::refaddr($h->put($FILE)), Scalar::Util::refaddr($ent), 'its entity');
+      is_deeply([scalar @$calls, $h->info->{status}], [1, 202], 'one request');
+    });
 
     $add->('H22 B10: a progress callback that dies never changes a put; info() has the bytes sent', sub {
       my (undef, $fetch) = $drained->();
