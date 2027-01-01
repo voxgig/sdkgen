@@ -761,7 +761,7 @@ class FeatureTest {
   // What runs beneath a deadline ends with it: its request, and a retry, which
   // would ask again for a call that has its answer.
   @Test
-  fun timeout_aDeadlineEndsTheRequestAndTheRetryItHolds() {
+  fun timeout_aDeadlineEndsTheRetryBeneathIt() {
     assumeFeatures("timeout", "retry")
     val asked = AtomicInteger()
     val ended = CompletableFuture<Any?>()

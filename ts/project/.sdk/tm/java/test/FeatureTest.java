@@ -845,7 +845,7 @@ public class FeatureTest {
   // What runs beneath a deadline ends with it: its request, and a retry, which
   // would ask again for a call that has its answer.
   @Test
-  public void timeout_aDeadlineEndsTheRequestAndTheRetryItHolds() throws Exception {
+  public void timeout_aDeadlineEndsTheRetryBeneathIt() throws Exception {
     assumeFeatures("timeout", "retry");
     AtomicInteger asked = new AtomicInteger();
     CompletableFuture<Object> ended = new CompletableFuture<>();
