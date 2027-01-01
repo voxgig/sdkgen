@@ -50,7 +50,7 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
     @sessions = ProjectNameBinarySessions.new(self)
   end
 
-  attr_reader :plugins, :options
+  attr_reader :plugins, :options, :sessions
 
   def init(ctx, options)
     @options = options.is_a?(Hash) ? options : {}
@@ -80,9 +80,9 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
     @sessions.driver(entity, sdef)
   end
 
-  # A transfer record of this feature's, for one run of a session's operation.
-  def _session_transfer
-    make_transfer({ "slot" => "", "direction" => "write" }, nil, nil)
+  # A transfer record of this feature's, for a session or one of its requests.
+  def _session_transfer(ctrl = nil)
+    make_transfer({ "slot" => "", "direction" => "write" }, nil, ctrl)
   end
 
   def _denied(ctx, way)
@@ -485,11 +485,13 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
 
   # Waits as long as an answer asks, after `idle` at the latest. Nothing
   # interrupts a sleep, so the caller's signal is asked between short ones.
-  def _pause(ctx, wait)
+  def _pause(ctx, wait, signal = ctx.ctrl&.signal)
     idle = ProjectNameUtilities.transfer_limits(ctx)["idle"]
     stop = monotonic + (0 < idle ? [wait, idle].min : wait) / 1000.0
     loop do
-      ProjectNameUtilities.binary_cancelled!(ctx)
+      if ProjectNameControl.cancelled?(signal)
+        raise ctx.make_error("request_aborted", "request: aborted by the caller's signal")
+      end
       left = stop - monotonic
       break if left <= 0
       sleep([left, 0.05].min)
