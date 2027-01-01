@@ -1,14 +1,14 @@
 package SCALAPACKAGE.feature.binary
 
 import java.util.{Collections, LinkedHashMap, Map => JMap}
-import SCALAPACKAGE.core.Response
-import SCALAPACKAGE.feature.BinarySessionPlugin
+import SCALAPACKAGE.core.{BinaryMock, Response}
+import SCALAPACKAGE.feature.{BinaryAnswer, BinaryAsked, BinaryLinkDialect, BinarySessionPlugin, BinaryTold}
 import SCALAPACKAGE.utility.Transfer
 
 // "Resumable Uploads for HTTP", pinned to draft-ietf-httpbis-resumable-upload-16
 // (interop version 11): appends carry Upload-Offset and Upload-Complete, the
 // last one true, and a server's Upload-Limit max-append-size bounds each.
-object RufhPlugin extends BinarySessionPlugin {
+object RufhPlugin extends BinarySessionPlugin with BinaryLinkDialect {
 
   val name: String = "session-rufh"
 
@@ -63,4 +63,30 @@ object RufhPlugin extends BinarySessionPlugin {
       case MaxAppend(digits) => Transfer.digitsLong(digits)
       case _ => -1L
     }.find(0 < _).getOrElse(-1L)
+
+  def offset(size: Long): BinaryAsked = new BinaryAsked("HEAD", offsetHeaders())
+
+  def append(offset: Long, length: Long, size: Long, last: Boolean): BinaryAsked =
+    new BinaryAsked("PATCH", appendHeaders(offset, length, last))
+
+  def abandon(): BinaryAsked = new BinaryAsked("DELETE", offsetHeaders())
+
+  def told(answer: BinaryAnswer): BinaryTold = {
+    val headers = answer.headers
+    new BinaryTold(offsetOf(headers), sizeOf(headers), limitOf(headers), completeOf(headers))
+  }
+
+  def farAsked(method: String, headers: JMap[String, String]): BinaryMock.Asked =
+    if ("PATCH" == method) new BinaryMock.Asked("append", offsetOf(headers))
+    else new BinaryMock.Asked(if ("HEAD" == method) "offset" else "abandon")
+
+  def farAnswer(held: BinaryMock.Held): BinaryMock.Answer = {
+    val headers = new LinkedHashMap[String, Object](offsetHeaders())
+    if ("abandon" != held.phase) {
+      headers.put("upload-offset", String.valueOf(held.offset))
+      headers.put("upload-complete", if (held.complete) "?1" else "?0")
+    }
+    if ("offset" == held.phase && 0 <= held.size) headers.put("upload-length", String.valueOf(held.size))
+    new BinaryMock.Answer(if ("append" == held.phase && held.complete) 200 else 204, headers)
+  }
 }

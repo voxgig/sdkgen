@@ -1,10 +1,11 @@
 package SCALAPACKAGE.feature.binary
 
 import java.io.InputStream
-import java.util.{ArrayList, Collections, IdentityHashMap, LinkedHashMap, List => JList, Map => JMap, TreeMap}
+import java.net.URI
+import java.util.{ArrayList, Collections, IdentityHashMap, LinkedHashMap, List => JList, Map => JMap}
 import SCALAPACKAGE.core._
 import SCALAPACKAGE.feature.{BinaryExpect, BinaryHasher, BinaryPartSink, BinaryResumeEnv, BinaryResumePlugin}
-import SCALAPACKAGE.utility.{Clean, OptionUtility, Transfer}
+import SCALAPACKAGE.utility.{Fetcher, OptionUtility, Transfer}
 
 // The binary feature's resume plugin: a save() that survives a broken body,
 // asked again from the verified offset with If-Range, appended where the
@@ -23,7 +24,8 @@ object ResumePlugin extends BinaryResumePlugin {
   // Failures another attempt cannot mend.
   private val Final = Set("binary_truncated", "binary_too_large", "binary_digest_mismatch",
     "binary_type_unexpected", "binary_changed", "binary_range_ignored", "binary_resume_invalid",
-    "binary_path_refused", "binary_exists", "request_aborted")
+    "binary_path_refused", "binary_exists", "request_aborted", "request_status",
+    "binary_link_refused", "binary_link_missing", "binary_link_expired", "binary_link_failed")
 
   private val Strong = "^\"[^\"]*\"$".r
 
@@ -49,20 +51,6 @@ object ResumePlugin extends BinaryResumePlugin {
     if ((total < 0 || range._3 == total) && range._2 == end - 1) end else -1L
   }
 
-  // A match compared whatever its keys' order and its numbers' types.
-  private def canonical(v: Object): Object = v match {
-    case m: JMap[_, _] =>
-      val out = new TreeMap[String, Object]()
-      m.forEach((k, x) => out.put(String.valueOf(k), canonical(x.asInstanceOf[Object])))
-      out
-    case l: JList[_] =>
-      val out = new ArrayList[Object]()
-      l.forEach(x => out.add(canonical(x.asInstanceOf[Object])))
-      out
-    case n: java.lang.Number => new java.math.BigDecimal(n.toString).stripTrailingZeros().toPlainString
-    case other => other
-  }
-
   private def copy(v: Object): Object = v match {
     case m: JMap[_, _] =>
       val out = new LinkedHashMap[String, Object]()
@@ -86,24 +74,36 @@ object ResumePlugin extends BinaryResumePlugin {
   private def invalid(ctx: Context, why: String): SdkError =
     ctx.makeError("binary_resume_invalid", "The resume token does not fit this download: " + why + ".")
 
+  // A link signed anew names its file by another query. The token an error
+  // carries holds the masked text of its URL.
+  private def sameLink(ctx: Context, held: Object, url: String): Boolean =
+    if (held == null || url == null) held == null && url == null
+    else held == url || held == ctx.utility.clean(ctx, url) || (try {
+      val a = Fetcher.resolveLocation(null, String.valueOf(held))
+      val b = Fetcher.resolveLocation(null, url)
+      Transfer.origin(a) == Transfer.origin(b) && a.getRawPath == b.getRawPath
+    }
+    catch { case _: IllegalArgumentException => false })
+
   private def code(err: Object): String = err match {
     case e: SdkError => e.code
     case _ => null
   }
 
   // A token the caller kept, checked against the call that would use it.
-  def check(ctx: Context, token0: Object, entity: String, matchData: Object, slot: String): JMap[String, Object] = {
+  def check(ctx: Context, token0: Object, call: BinaryCall): JMap[String, Object] = {
     val token = Helpers.toMapAny(token0)
     if (token == null || "resume" != token.get("binary$")) throw invalid(ctx, "it is not a resume token")
-    if (String.valueOf(entity) != token.get("entity") || String.valueOf(slot) != token.get("slot")) {
+    if (call.name != token.get("entity") || call.slot != token.get("slot")) {
       throw invalid(ctx, "it is for another entity or slot")
     }
-    val mine: Object = if (matchData.isInstanceOf[JMap[_, _]]) matchData else new LinkedHashMap[String, Object]()
-    val theirs: Object = if (token.get("match").isInstanceOf[JMap[_, _]]) token.get("match")
-      else new LinkedHashMap[String, Object]()
-    // The token an error carries is a cleaned copy, its match too.
-    if (canonical(theirs) != canonical(mine) && canonical(theirs) != canonical(Clean.clean(ctx, mine))) {
-      throw invalid(ctx, "it is for another record")
+    val matched: Object = token.get("match") match {
+      case m: JMap[_, _] => m
+      case _ => new LinkedHashMap[String, Object]()
+    }
+    if (!Transfer.sameMatch(ctx, matched, call.matchData)) throw invalid(ctx, "it is for another record")
+    if (!sameLink(ctx, token.get("url"), if (call.far == null) null else call.far.url)) {
+      throw invalid(ctx, "it is for a file at another link")
     }
     if (!strong(token.get("etag"))) throw invalid(ctx, "it holds no strong validator")
     val offset = token.get("offset")
@@ -119,7 +119,7 @@ object ResumePlugin extends BinaryResumePlugin {
     val out = new LinkedHashMap[String, Object]()
     out.put("binary$", "resume")
     out.put("entity", token.get("entity"))
-    out.put("match", copy(theirs))
+    out.put("match", copy(matched))
     out.put("slot", token.get("slot"))
     out.put("part", String.valueOf(token.get("part")))
     out.put("offset", java.lang.Long.valueOf(offset.asInstanceOf[java.lang.Number].longValue))
@@ -199,6 +199,10 @@ object ResumePlugin extends BinaryResumePlugin {
         token.put("size", java.lang.Long.valueOf(total))
         token.put("etag", etag)
         token.put("sha256", out.sha256())
+        if (env.url != null) {
+          token.put("url", env.url)
+          Transfer.capabilityForms(ctx, URI.create(env.url)).foreach(ctx.utility.cleanAdd(ctx, _))
+        }
         env.keepToken(token)
         err match {
           case e: SdkError => e.resume = copy(token)
@@ -242,7 +246,10 @@ object ResumePlugin extends BinaryResumePlugin {
       if (0 <= continues(res, fo, fs, fe)) {
         offset = fo
         total = fs
-        digest = if (expect.coded) null else env.offeredDigest(header(res, "repr-digest"))
+        digest = if (expect.coded) null else transfer.get("digest") match {
+          case stated: (_, _) => stated.asInstanceOf[(String, String)]
+          case _ => env.offeredDigest(header(res, "repr-digest"))
+        }
         if (digest != null && digest._2 == null) fail(notBase64(digest._1))
         if (!env.digests) digest = null
         // Only a digest of the whole file can stand for it.
@@ -317,9 +324,20 @@ object ResumePlugin extends BinaryResumePlugin {
     private def resumable(err: Object): Boolean =
       err != null && (shorts.contains(err) || code(err) == null || !Final.contains(code(err))) && !cancelled
 
-    // The rest of the file asked again, from what is verified so far, through
-    // the transport seam: retry, timeout, netsim and the test mock all apply.
+    // The rest of the file asked again, from what is verified so far: by its
+    // link where it has one, else through the transport seam, where retry,
+    // timeout, netsim and the test mock all apply.
     private def again(): Object = {
+      val range = "bytes=" + offset + "-" + (if (total < 0) "" else String.valueOf(total - 1))
+      transfer.get("again") match {
+        case linked: Function2[_, _, _] =>
+          val asked = new LinkedHashMap[String, Object]()
+          asked.put("range", range)
+          asked.put("if-range", etag)
+          return (try linked.asInstanceOf[(Context, JMap[String, Object]) => Response](ctx, asked)
+            catch { case err: RuntimeException => err })
+        case _ =>
+      }
       val fetchdef =
         try ctx.utility.makeFetchDef(ctx)
         catch { case err: RuntimeException => return err }
@@ -331,10 +349,12 @@ object ResumePlugin extends BinaryResumePlugin {
           if ("range" != name && "if-range" != name) headers.put(String.valueOf(k), v)
         })
       }
-      headers.put("range", "bytes=" + offset + "-" + (if (total < 0) "" else String.valueOf(total - 1)))
+      headers.put("range", range)
       headers.put("if-range", etag)
       fetchdef.put("headers", headers)
-      try ctx.utility.fetcher(ctx, String.valueOf(fetchdef.get("url")), fetchdef) match {
+      val ready = transfer.get("ready").asInstanceOf[Transfer.Ready]
+      try ready.ask(ctx, String.valueOf(fetchdef.get("method")), () =>
+          ctx.utility.fetcher(ctx, String.valueOf(fetchdef.get("url")), fetchdef)) match {
         case m: JMap[_, _] =>
           val next = new Response(m.asInstanceOf[JMap[String, Object]])
           if (next.err != null) next.err else next
@@ -364,7 +384,8 @@ object ResumePlugin extends BinaryResumePlugin {
       if (0 <= total) put("total", total)
       put("count", offset)
 
-      var attempt = 1
+      def counted: Int = transfer.get("attempt").asInstanceOf[java.lang.Number].intValue
+      var attempt = counted + 1
       transfer.put("attempt", java.lang.Integer.valueOf(attempt))
       var failure = drain()
       while (failure != null) {
@@ -372,9 +393,10 @@ object ResumePlugin extends BinaryResumePlugin {
 
         var asking = true
         while (asking) {
-          attempt += 1
-          transfer.put("attempt", java.lang.Integer.valueOf(attempt))
-          again() match {
+          transfer.put("attempt", java.lang.Integer.valueOf(attempt + 1))
+          val got = again()
+          attempt = counted
+          got match {
             case next: Response if 206 == next.status =>
               res = next
               val end = continues(next, offset, total, etag)
@@ -384,7 +406,8 @@ object ResumePlugin extends BinaryResumePlugin {
               }
               total = end
               put("total", total)
-              try Transfer.answeredFile(ctx, next.headers, java.lang.Boolean.FALSE != opts.get("identity"))
+              try Transfer.answeredFile(ctx, next.headers, java.lang.Boolean.FALSE != opts.get("identity"),
+                transfer.get("media") match { case s: String => s; case _ => null })
               catch { case err: RuntimeException => fail(err) }
               partOf(next)
               transfer.put("restarted", java.lang.Boolean.FALSE)
@@ -428,7 +451,7 @@ object ResumePlugin extends BinaryResumePlugin {
                 (if (total < 0) "" else " of " + total) + " bytes, and a resume was answered with status " +
                 next.status + "."))
 
-            case got =>
+            case _ =>
               if (attempts <= attempt || (got != null && !resumable(got))) fail(if (got != null) got else failure)
           }
         }

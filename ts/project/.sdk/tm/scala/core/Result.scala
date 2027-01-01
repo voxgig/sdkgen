@@ -43,6 +43,22 @@ class Result(resmap: JMap[String, Object]) extends Cloneable {
     Struct.getprop(resmap, "resmatch") match { case rm: JMap[_, _] => resmatch = rm.asInstanceOf[JMap[String, Object]]; case _ => }
   }
 
+  // Takes the place of another: whoever holds this one sees what that one holds.
+  def take(other: Result): Unit = {
+    ok = other.ok
+    status = other.status
+    statusText = other.statusText
+    headers = other.headers
+    body = other.body
+    text = other.text
+    err = other.err
+    resdata = other.resdata
+    resmatch = other.resmatch
+    paging = other.paging
+    streaming = other.streaming
+    stream = other.stream
+  }
+
   // This result, with data of its own.
   def detached(): Result = {
     val out = super.clone().asInstanceOf[Result]

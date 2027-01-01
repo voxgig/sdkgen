@@ -26,7 +26,7 @@ import java.util.zip.GZIPOutputStream
 
 import com.sun.net.httpserver.{HttpExchange, HttpServer}
 
-import SCALAPACKAGE.core.{Config, Helpers, ProjectNameSDK, SdkEntity, SdkError}
+import SCALAPACKAGE.core.{BinarySourceBase, Config, Context, Helpers, ProjectNameSDK, SdkEntity, SdkError}
 import SCALAPACKAGE.feature.{BinaryPlugin, TestFeature}
 
 object SdkBinaryTestMain {
@@ -46,7 +46,7 @@ object SdkBinaryTestMain {
   private lazy val PLUGINS: Seq[String] =
     Config.featurePlugins("binary").collect { case p: BinaryPlugin => p.name }.sorted
 
-  private def has(plugin: String): Boolean = PLUGINS.contains(plugin)
+  def has(plugin: String): Boolean = PLUGINS.contains(plugin)
 
   // A feature this SDK was generated with: on when asked for. Only the
   // refusal of an unknown feature means "not generated"; any other failure
@@ -239,7 +239,7 @@ object SdkBinaryTestMain {
 
   private def B(b: Boolean): Object = java.lang.Boolean.valueOf(b)
 
-  private def sha(alg: String, body: Array[Byte]): String =
+  def sha(alg: String, body: Array[Byte]): String =
     alg + "=:" + Base64.getEncoder.encodeToString(
       MessageDigest.getInstance(alg.toUpperCase(java.util.Locale.ROOT)).digest(body)) + ":"
 
@@ -272,7 +272,7 @@ object SdkBinaryTestMain {
     while (i < 200 && !until) { Thread.sleep(5); i += 1 }
   }
 
-  private def refused(what: => Any): SdkError =
+  def refused(what: => Any): SdkError =
     try { what; throw new AssertionError("expected a refusal") }
     catch {
       case e: AssertionError => throw e
@@ -284,9 +284,9 @@ object SdkBinaryTestMain {
 
   private def code(what: => Any): String = refused(what).code
 
-  private def tmpdir(): Path = { val d = Files.createTempDirectory("binary-test-"); made.add(d); d }
+  def tmpdir(): Path = { val d = Files.createTempDirectory("binary-test-"); made.add(d); d }
 
-  private def listing(dir: Path): Seq[String] = {
+  def listing(dir: Path): Seq[String] = {
     val s = Files.list(dir)
     try s.toArray.toSeq.map(p => p.asInstanceOf[Path].getFileName.toString).sorted
     finally s.close()
@@ -305,7 +305,7 @@ object SdkBinaryTestMain {
 
   // The match and data a call on the point needs: its path parameters and the
   // fields its selector requires.
-  private def params(point: JMap[String, Object]): JMap[String, Object] = {
+  def params(point: JMap[String, Object]): JMap[String, Object] = {
     val out = new LinkedHashMap[String, Object]()
     listOf(point.get("parts")).foreach {
       case s: String if s.startsWith("{") && s.endsWith("}") => out.put(s.substring(1, s.length - 1), "p1")
@@ -324,17 +324,17 @@ object SdkBinaryTestMain {
   }
 
   // The entity accessor of the client, by entity name.
-  private def entity(client: ProjectNameSDK, ename: String): SdkEntity =
+  def entity(client: ProjectNameSDK, ename: String): SdkEntity =
     classOf[ProjectNameSDK].getMethods.toSeq
       .filter(m => classOf[SdkEntity].isAssignableFrom(m.getReturnType) && 1 == m.getParameterCount)
       .map(m => m.invoke(client, Seq[Object](null)*).asInstanceOf[SdkEntity])
       .find(e => e != null && e.getName() == ename)
       .getOrElse(throw new IllegalStateException("no accessor for " + ename))
 
-  private def rawBinary(part: Object): Boolean =
+  def rawBinary(part: Object): Boolean =
     "raw" == prop(part, "kind") && java.lang.Boolean.TRUE == prop(part, "binary")
 
-  private def slotName(point: JMap[String, Object]): String = prop(point.get("select"), "$action") match {
+  def slotName(point: JMap[String, Object]): String = prop(point.get("select"), "$action") match {
     case s: String => s
     case _ => ""
   }
@@ -380,7 +380,7 @@ object SdkBinaryTestMain {
   }
 
   // The listener finds a file by its route, to which a project may add a prefix.
-  private def client(base: String, opts: JMap[String, Object] = om(), sdkopts: JMap[String, Object] = om(),
+  def client(base: String, opts: JMap[String, Object] = om(), sdkopts: JMap[String, Object] = om(),
       features: JMap[String, Object] = om()): ProjectNameSDK = {
     val feature = merge(features, om("binary" -> merge(om("active" -> B(true)), opts)))
     val named = Helpers.toMapAny(sdkopts.get("feature"))
@@ -408,13 +408,19 @@ object SdkBinaryTestMain {
     val ent = entity(sdk, slot.entity)
     if (matched == null) ent.data(held(slot))
     ent.matchArgs(if (matched == null) held(slot) else matched)
-    val binary = ent.getClass.getMethods.find(_.getName == "binary")
-      .getOrElse(throw new IllegalStateException(slot.entity + " has no binary()"))
-    val h = binary.invoke(ent, (if (0 == binary.getParameterCount) Seq[Object]() else Seq[Object](slot.slot))*)
-    (ent, h)
+    (ent, binaryOf(ent, slot.slot))
   }
 
-  private def call(target: Object, method: String, args: Object*): Object = {
+  def binaryOf(ent: SdkEntity, slot: String): Object = {
+    val binary = ent.getClass.getMethods.find(_.getName == "binary")
+      .getOrElse(throw new IllegalStateException(ent.getName() + " has no binary()"))
+    binary.invoke(ent, (if (0 == binary.getParameterCount) Seq[Object]() else Seq[Object](slot))*)
+  }
+
+  // Whether this SDK was generated with a body codec.
+  def codec(name: String): Boolean = client("http://api.test").getUtility().codec.containsKey(name)
+
+  def call(target: Object, method: String, args: Object*): Object = {
     val m = target.getClass.getMethods.find(m => m.getName == method && m.getParameterCount == args.length)
       .getOrElse(throw new IllegalStateException("no method " + method + "/" + args.length))
     try m.invoke(target, args*)
@@ -1141,7 +1147,7 @@ object SdkBinaryTestMain {
 
   private def scratch(): Path = tmpdir()
 
-  private def removeAll(): Unit = {
+  def removeAll(): Unit = {
     var d = made.poll()
     while (d != null) {
       try {
@@ -2381,6 +2387,29 @@ object SdkBinaryTestMain {
         }
       }
 
+      add("an upload from memory ends with its caller's signal") { _ =>
+        val large = new Array[Byte](1 << 24)
+        val signal = new java.util.concurrent.CompletableFuture[Object]()
+        val took = new java.util.concurrent.CompletableFuture[Object]()
+        // Reads bit by bit, and has the call given up on by the first of them.
+        def slowly(socket: Socket): Unit = {
+          val buf = new Array[Byte](1 << 16)
+          var all = 0
+          try Iterator.continually(socket.getInputStream.read(buf)).takeWhile(0 < _).foreach { n =>
+            all += n
+            signal.complete(null)
+            Thread.sleep(10)
+          }
+          finally took.complete(I(all))
+        }
+        rawBase(slowly) { base =>
+          val sdk = client(base, om("connect" -> I(20000), "idle" -> I(20000)))
+          same("the call", "request_aborted", code(put(sdk, large, om("signal" -> signal))))
+          val all = num(took.get(20, TimeUnit.SECONDS))
+          check(all < large.length, all + " bytes arrived")
+        }
+      }
+
       add("a connection that is never made ends at the connect limit") { _ =>
         val file = B8("FILE-CONTENT")
         rawBase(mute) { base =>
@@ -3290,7 +3319,7 @@ object SdkBinaryTestMain {
     def is(other: Arg): Boolean = kind == other.kind && name == other.name && wire == other.wire
   }
 
-  private def entityPoints(ename: String, opname: String): Seq[JMap[String, Object]] =
+  def entityPoints(ename: String, opname: String): Seq[JMap[String, Object]] =
     listOf(prop(prop(prop(prop(Config.sharedConfig().get("entity"), ename), "op"), opname), "points"))
       .map(Helpers.toMapAny).filter(_ != null)
 
@@ -3322,7 +3351,7 @@ object SdkBinaryTestMain {
 
   // What a slot's entity holds: what the endpoint requires, less each transfer header, and
   // less any other header sent by itself where the endpoint is its operation's only one.
-  private def held(slot: Slot): JMap[String, Object] = {
+  def held(slot: Slot): JMap[String, Object] = {
     val out = params(slot.point)
     val sent = if (1 == entityPoints(slot.entity, slot.op).size) SETHEADERS else TRANSFERHEADERS
     declaredOf(slot.point, "header").filter(arg => sent.contains(cased("header", argWire(arg))))
@@ -3576,6 +3605,7 @@ object SdkBinaryTestMain {
 
   private def isSession(ent: Object): Boolean = ent.isInstanceOf[SCALAPACKAGE.core.BinarySessionEntity]
 
+  // An upload in parts has a suite of its own.
   private lazy val SESSIONS: Seq[SessionRef] = {
     val entities = Helpers.toMapAny(Config.sharedConfig().get("entity"))
     if (entities == null) Nil
@@ -3586,7 +3616,7 @@ object SdkBinaryTestMain {
         else {
           val dialect = String.valueOf(Helpers.toMapAny(call(ent, "token")).get("dialect"))
           val create = Helpers.toMapAny(Helpers.toMapAny(Helpers.toMapAny(entities.get(ename)).get("op")).get("create"))
-          listOf(if (create == null) null else create.get("points")).headOption.map { p =>
+          listOf(if (create == null) null else create.get("points")).headOption.filter(_ => "parts" != dialect).map { p =>
             SessionRef(ename, listOf(Helpers.toMapAny(p).get("parts")).map("/" + _).mkString, dialect)
           }
         }
@@ -3953,6 +3983,41 @@ object SdkBinaryTestMain {
     override def close(): Unit = closed = true
   }
 
+  // A file whose first reader waits for the second, as the reader of a transport
+  // that goes on with a request after its answer may.
+  private final class Overlapped(val content: Array[Byte]) extends BinarySourceBase("bytes", null) {
+    val inside = new CountDownLatch(1)
+    private val second = new CountDownLatch(1)
+    @volatile var late: Thread = null
+    private var opened = 0
+
+    def kind: String = "bytes"
+
+    def size: Long = content.length.toLong
+
+    def replayable: Boolean = true
+
+    def open(ctx: Context): InputStream = openAt(ctx, 0L)
+
+    override def openAt(ctx: Context, offset: Long): InputStream = synchronized {
+      opened += 1
+      val nth = opened
+      new ByteArrayInputStream(content, offset.toInt, content.length - offset.toInt) {
+        override def read(buf: Array[Byte], off: Int, len: Int): Int = {
+          if (1 == nth) {
+            inside.countDown()
+            second.await(10, TimeUnit.SECONDS)
+          }
+          else if (2 == nth) {
+            second.countDown()
+            late.join(200)
+          }
+          super.read(buf, off, len)
+        }
+      }
+    }
+  }
+
   // A session the server dropped after its first append, and its token.
   private def droppedToken(ref: SessionRef, s: Scripted, content: Array[Byte]): JMap[String, Object] = {
     val (_, ent) = scriptedOpen(ref, s, sessionOpts("chunk" -> I(1000), "attempts" -> I(1)))
@@ -4208,6 +4273,30 @@ object SdkBinaryTestMain {
       val (_, ent) = scriptedOpen(ref, s, sessionOpts("chunk" -> I(1000)))
       send(ent, sessionContent(16))
       same("held", sessionContent(16), s.bytes)
+    }
+
+    add("bytes that a transport reads after its answer leave the digest of the session as it is") { ref =>
+      val s = new Scripted(ref)
+      val source = new Overlapped(sessionContent(18))
+      val fetch: BiFunction[String, JMap[String, Object], Object] = (url, d) =>
+        if ("PATCH" != String.valueOf(d.get("method")).toUpperCase(java.util.Locale.ROOT) || source.late != null) {
+          s.fetch(url, d)
+        }
+        else {
+          val body = d.get("body").asInstanceOf[InputStream]
+          val late = new Thread(() => { try body.readAllBytes() finally body.close(); () })
+          late.setUncaughtExceptionHandler((_, _) => ())
+          source.late = late
+          late.start()
+          check(source.inside.await(10, TimeUnit.SECONDS), "the body was not read")
+          s.bytes = source.content.take(300)
+          s.say(Said(500, null, null))
+        }
+      val sdk = client("http://api.test", sessionOpts("chunk" -> I(1000)), om("system" -> om("fetch" -> fetch)))
+      val ent = opened(sdk, ref, SSIZE)
+      send(ent, source)
+      same("held", source.content, s.bytes)
+      same("sha256", sha256Of(source.content), stoken(ent).get("sha256"))
     }
 
     add("H32: an append the server takes no bytes of is a failure") { ref =>
