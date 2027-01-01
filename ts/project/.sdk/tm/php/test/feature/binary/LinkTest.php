@@ -45,6 +45,8 @@ class LinkTest extends TestCase
         'a link asked for again goes under another key of the feature' => ['readKeyed', 'idempotency', 'again'],
         'an operation that goes without a key is asked again without one' => ['readUnkeyed', 'again'],
         'an answer that is a list hands out the link of its first record' => ['readListed', 'again'],
+        'an action is asked for its link, whatever its entity holds' => ['readAsked', 'again'],
+        'each header that a link needs can have a place of its own in the answer' => ['readNamed'],
         'a link is found in the answer to each request, in a header too' => ['readFromHeader', 'again'],
         'a link relative to a redirected answer is at the place it came from' => ['readRelative', 'again'],
         'at the API a link replaces what the client states, and no hosts hold it' => ['readAtApi'],
@@ -492,6 +494,26 @@ class LinkTest extends TestCase
         $this->assertRead($h);
         $many = 0;
         self::refused(fn () => $h->bytes(), 'binary_link_missing');
+    }
+
+    private function readAsked(LinkSite $s): void
+    {
+        $by = new LinkSite($s->ref, []);
+        [$ent, $h] = $by->on($by->client());
+        $url = $by->far . '/files/take?sig=' . self::signature(9);
+        $ent->data_set(['link' => ['href' => $url, 'until' => '2999-01-01T00:00:00Z']] + (array)$ent->data_get());
+        $this->assertRead($h);
+        $this->assertTrue('load' === $s->ref['kind'] || 1 === count($by->asked()));
+    }
+
+    private function readNamed(LinkSite $s): void
+    {
+        $by = new LinkSite($s->ref, ['headers' => ['X-Way' => 'link.method']]);
+        $by->states = ['method' => 'GET'];
+        $by->plan();
+        [, $h] = $by->on($by->client());
+        $this->assertRead($h);
+        $this->assertSame('GET', $by->took()[0]->headers['x-way'] ?? null);
     }
 
     private function readFromHeader(LinkSite $s): void

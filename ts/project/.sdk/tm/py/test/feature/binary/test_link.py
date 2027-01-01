@@ -386,6 +386,24 @@ def _(s):
     refused(h.bytes, "binary_link_missing")
 
 
+@READS.add("an action is asked for its link, whatever its entity holds", "again")
+def _(s):
+    with linked(s.ref, {}) as by:
+        ent, h = by.on(by.client())
+        url = by.far + "/files/take?sig=" + signature(9)
+        ent.data_set({**(ent.data_get() or {}), "link": {"href": url, "until": "2999-01-01T00:00:00Z"}})
+        assert FILE == h.bytes()
+        assert "load" == s.ref["kind"] or 1 == len(by.asked)
+
+
+@READS.add("each header that a link needs can have a place of its own in the answer")
+def _(s):
+    with linked(s.ref, {"headers": {"X-Way": "link.method"}}) as by:
+        by.states = lambda _n: {"method": "GET"}
+        _ent, h = by.on(by.client())
+        assert FILE == h.bytes() and "GET" == by.took[0].headers.get("x-way")
+
+
 @READS.add("a link is found in the answer to each request, in a header too", "again")
 def _(s):
     with linked(s.ref, {"url": "header:x-link"}) as by:

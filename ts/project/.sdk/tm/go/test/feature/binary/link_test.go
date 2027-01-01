@@ -679,6 +679,23 @@ var linkReads = []linkTest{
 		}
 	}},
 
+	{name: "the key in place of the program's own is another one each time", again: true, run: func(t *testing.T, s *linkWorld) {
+		refusing(s, 403, 200, 403)
+		client, keys := s.client(t, nil, nil), map[string]bool{}
+		for i := 0; i < 2; i++ {
+			_, h := s.on(t, client)
+			if _, err := h.Bytes(bg(), nil, map[string]any{"headers": map[string]any{"Idempotency-Key": "mine"}}); nil != err {
+				t.Fatal(err)
+			}
+		}
+		for _, req := range s.seen(&s.asked) {
+			keys[req.headers.Get("Idempotency-Key")] = true
+		}
+		if 3 != len(keys) || !keys["mine"] || keys[""] {
+			t.Errorf("four requests have the keys %v", keys)
+		}
+	}},
+
 	{name: "an operation that goes without a key is asked again without one", again: true, run: func(t *testing.T, s *linkWorld) {
 		refusing(s, 403)
 		_, h := s.on(t, s.client(t, nil, nil))
@@ -706,6 +723,32 @@ var linkReads = []linkTest{
 		many = 0
 		_, err := h.Bytes(bg(), nil, nil)
 		refused(t, err, "binary_link_missing")
+	}},
+
+	{name: "an action is asked for its link, whatever its entity holds", again: true, run: func(t *testing.T, s *linkWorld) {
+		onLinks(t, s.ref, map[string]any{}, func(s *linkWorld) {
+			ent, h := s.on(t, s.client(t, nil, nil))
+			ent.Data(merged(core.ToMapAny(ent.Data()), map[string]any{"link": map[string]any{
+				"href": s.far + "/files/take?sig=" + signature(9), "until": "2999-01-01T00:00:00Z"}}))
+			if got, err := h.Bytes(bg(), nil, nil); nil != err || !bytes.Equal(got, linkFile) {
+				t.Errorf("%d byte(s), %v", len(got), err)
+			}
+			if "load" != s.ref.kind && 1 != len(s.seen(&s.asked)) {
+				t.Errorf("requests %v", s.counts())
+			}
+		})
+	}},
+
+	{name: "each header that a link needs can have a place of its own in the answer", run: func(t *testing.T, s *linkWorld) {
+		onLinks(t, s.ref, map[string]any{"headers": map[string]any{"X-Way": "link.method"}}, func(s *linkWorld) {
+			s.states = func(int) map[string]any { return map[string]any{"method": "GET"} }
+			_, h := s.on(t, s.client(t, nil, nil))
+			if got, err := h.Bytes(bg(), nil, nil); nil != err || !bytes.Equal(got, linkFile) {
+				t.Errorf("%d byte(s), %v", len(got), err)
+			} else if way := s.seen(&s.took)[0].headers.Get("X-Way"); "GET" != way {
+				t.Errorf("sent with X-Way %q", way)
+			}
+		})
 	}},
 
 	{name: "a link is found in the answer to each request, in a header too", again: true, run: func(t *testing.T, s *linkWorld) {
@@ -1769,6 +1812,15 @@ var ownLinks = []kase{
 		}
 		if [2]int{} != s.counts() {
 			t.Errorf("requests %v", s.counts())
+		}
+	})},
+
+	{"an error of the program's own fetcher is the cause of its failure", ownLink(func(t *testing.T, s *linkWorld, url string) {
+		broken := errors.New("the wire broke")
+		client := ownClient(t, s.api, nil, nil, map[string]any{"utility": map[string]any{
+			"fetcher": func(*core.Context, string, map[string]any) (any, error) { return nil, broken }}})
+		if _, err := linkTo(t, client, url, nil).Bytes(bg(), nil, nil); !errors.Is(err, broken) {
+			t.Errorf("%v", err)
 		}
 	})},
 
