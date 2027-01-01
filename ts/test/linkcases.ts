@@ -20,6 +20,10 @@ const OCTETS = 'application/octet-stream'
 // The URL of the nth link that a case hands out.
 const at = (n: number): string => '#FAR/files/take?sig=#SIG' + n
 
+// A link as an API can write it, and as a browser reads it: what goes on the wire.
+const UNTIDY = 'HTTPS://Files.Example.Test:443/a b/\u00e9\\take?by=\'"\u00e9&sig=#SIG1'
+const TIDY = '#FAR/a%20b/%C3%A9/take?by=%27%22%C3%A9&sig=#SIG1'
+
 const binary = (options: any = {}): any => ({ name: 'binary', active: true, ...options })
 
 // The bytes of a case's file, as a runner makes them.
@@ -580,6 +584,15 @@ const shared = (way: Way): Case[] => {
           lacks: ['of the call'] })], { ctrl: { headers: { 'X-CALL': 'of the call' } } }),
     ], { fact: { headers: 'link.headers' } }),
 
+    one('a header that a link needs can have a place of its own in the answer', [
+      go([ask({ method: 'read' === way ? 'GET' : 'PUT' }),
+        at_(undefined, { headers: { 'x-way': 'read' === way ? 'GET' : 'PUT' } })]),
+    ], { fact: { method: 'link.method', headers: { 'X-Way': 'link.method' } } }),
+
+    one('a link goes out as a browser reads its text', [
+      go([ask({ url: UNTIDY }), at_(undefined, { url: TIDY })]),
+    ]),
+
     one('a link that names its host alone takes no port of the API\'s', [
       go([ask({ url: '//#FARHOST/files/take?sig=#SIG1' }), at_(undefined, { url: at(1) })]),
     ], { origin: { api: 'https://api.example.test:8443' } }),
@@ -1086,6 +1099,8 @@ const OWN_LINKS: Case[] = [
 
     own(way, 'relative, it is one of the API\'s', { url: '/files/mine' },
       [leg(way, undefined, { to: 'api', url: '#API/files/mine' })]),
+
+    own(way, 'it goes out as a browser reads its text', { url: UNTIDY }, [leg(way, undefined, { url: TIDY })]),
 
     own(way, 'allow.op holds it as it holds direct()', {}, [], { has: [': direct: operation not allowed by'] },
       { options: { 'allow.op': ['#SLOTOP', '#LINKOP', 'load', 'update'] } }),
