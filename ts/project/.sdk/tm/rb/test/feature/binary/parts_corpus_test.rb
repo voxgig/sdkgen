@@ -29,10 +29,12 @@ module ProjectNameBinaryPartsCorpus
       @entity = entity
       @opening = U.opening_of(entity, kase)
       @open = U::HASHES && U.kind_of(entity)["bytes"] == "form"
-      # How many uploads the API has opened, its record of the last, and what a completion
-      # is to list of each part that it was sent.
+      # How many uploads the API has opened, its record of each by its key, and of the one
+      # that the entity stands for.
       @uploads = 0
+      @records = {}
       @record = nil
+      # What a completion is to list of each part that the API was sent.
       @entries = []
       # How many parts were asked for, and the link of the last.
       @asked = 0
@@ -132,19 +134,24 @@ module ProjectNameBinaryPartsCorpus
         @uploads += 1
         @entries = []
         @made = nil
-        @record = U.record_of(@entity, @kase, @uploads, res["record"])
+        @record = U.record_of(@entity, @kase, "up-#{@uploads}", res["record"])
       end
-      @record = @opening.merge(U.record_of(@entity, @kase, @uploads, res["record"])) if role == "load"
+      if role == "load"
+        @record = @opening.merge(U.record_of(@entity, @kase, @record[U.key_of(@entity)["field"]], res["record"]))
+      end
       headers = res["headers"] || {}
       if role == "complete"
-        @made = complete["entity"].nil? ? @record.merge("title" => "finished") :
-          { U.key_of(complete["entity"])["field"] => "made-1", "title" => "finished" }
+        made = complete["entity"].nil? ? @record : { U.key_of(complete["entity"])["field"] => "made-1" }
+        @made = C.changed(made.merge("title" => "finished"), res["record"] || {})
         return res.merge(C.recorded(point, @made, headers))
       end
       if role == "held"
-        # The API lists its parts in records of its own, with their tags bare of quotes.
+        return C.recorded(point, res["record"], headers) unless res["record"].nil?
+        # The API lists its parts in records of its own, with their tags bare of quotes. It
+        # gives the number of each only where the completion lists nothing.
         records = res["parts"].map do |n|
-          { "no" => values_of(n)["number"] }.merge(@entries[n].is_a?(Hash) ? @entries[n] : { "tag" => @entries[n] }.compact)
+          next { "no" => values_of(n)["number"] } if (complete || {})["list"].nil?
+          @entries[n].is_a?(Hash) ? @entries[n] : { "tag" => @entries[n] }
         end
         return C.recorded(point, JSON.parse(JSON.generate(records).gsub('\"', "")), headers)
       end
@@ -195,14 +202,19 @@ module ProjectNameBinaryPartsCorpus
       name, field = U.key_of(@entity).values_at("name", "field")
       named = ->(names) { names.to_h { |one| [one, @opening[one]] }.compact }
       @before = nil
+      # A step can name another upload, by what it loads or by its match.
+      key = (step["give"] || {}).merge(step["match"] || {})[name]
+      @record = @records.fetch(key.to_s, {}).merge(field => key) unless key.nil? || step["do"] == "open"
       case step["do"]
       when "open"
         @record = nil
-        @ent.create(@opening.merge(step["give"] || {}), ctrl)
+        @ent.create(C.changed(@opening, step["give"] || {}), ctrl)
         @record ||= @ent.data_get
+        @records[@record[field].to_s] = @record
         nil
       when "load"
-        @ent.load(named.call(U.arguments_for(@entity, "load")).merge(name => @record[field]), ctrl)
+        given = { name => @record[field] }.merge(step["give"] || {})
+        @ent.load(named.call(U.arguments_for(@entity, "load")).merge(given), ctrl)
         nil
       when "give up"
         @ent.public_send(abort["op"], named.call(abort["args"] || []).merge({ "$action" => abort["action"] }.compact), ctrl)
@@ -210,6 +222,8 @@ module ProjectNameBinaryPartsCorpus
         @client.binary.abort(@token, ctrl)
       else
         @ent = @client.public_send(U::ACCESSOR[@entity]).resume(C.changed(@token, step["token"])) unless step["token"].nil?
+        @ent.match_set(@opening.merge(@ent.match_get, step["match"])) unless step["match"].nil?
+        @ent.data_set(C.changed(@ent.data_get, step["data"])) unless step["data"].nil?
         send_file(step, ctrl, part["bytes"]["kind"] == "link", complete.nil?)
       end
     end
@@ -226,7 +240,9 @@ module ProjectNameBinaryPartsCorpus
         [{ "req" => req.merge("op" => linked || req["op"] != "ask" ? req["op"] : "part"), "res" => res }]
       end
       held = @ent.data_get
-      source = bytes_of({ "size" => @kase["file"]["size"] }.merge(step["source"] || {}))
+      given = step["source"] || {}
+      source = bytes_of({ "size" => @kase["file"]["size"] }.merge(given.reject { |one, _| %w[name type].include?(one) }))
+      source = @client.binary.bytes(source, given.slice("name", "type")) unless given["name"].nil?
       answer = @ent.send(source, step["opts"], ctrl)
       @before = held
       answer
@@ -238,7 +254,7 @@ module ProjectNameBinaryPartsCorpus
 
     # What send() leaves: the token, the entity that it answers, and in test mode the file.
     def outcome(out, got, token)
-      complete, slot = U.facts_of(@entity).values_at("complete", "slot")
+      part, complete, slot = U.facts_of(@entity).values_at("part", "complete", "slot")
       wrong = out.key?("token") ? C.differs(token, out["token"], "the token") : []
       is = ->(what, value, want) { wrong << "#{what} is #{value.inspect}, not #{want.inspect}" if value != want }
       unless (out["token"] || {})["offset"].nil? || @entries.empty?
@@ -255,7 +271,9 @@ module ProjectNameBinaryPartsCorpus
           is.call("the record of the upload", @ent.data_get, @before)
         end
         if out["made"].nil?
-          is.call("the record of the file", got&.data_get, @made || (other.nil? ? @before : got&.data_get))
+          # The entity keeps its record where nothing that it sends answers one.
+          own = complete.nil? && !part["entity"].nil? ? @before : @records[got&.data_get&.[](U.key_of(@entity)["field"]).to_s]
+          is.call("the record of the file", got&.data_get, @made || (other.nil? ? own : got&.data_get))
         else
           is.call("the record of the file", got.data_get[U.key_of(other || @entity)["field"]], out["made"])
         end

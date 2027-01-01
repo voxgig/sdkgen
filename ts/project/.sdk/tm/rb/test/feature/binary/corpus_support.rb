@@ -69,9 +69,16 @@ module ProjectNameBinaryCorpus
     ["#{at} is #{got.inspect}, not #{want.inspect}"]
   end
 
-  # A token with what a step states in place of its own, where null takes a member out.
-  def self.changed(token, given)
-    given.is_a?(Hash) ? (token || {}).merge(given).compact : given
+  # A map with what a case states in place of its members, deep within it, where null
+  # takes one out.
+  def self.changed(held, given)
+    return given unless given.is_a?(Hash)
+    own = held.is_a?(Hash) ? held.dup : {}
+    given.each do |name, value|
+      own[name] = changed(own[name], value)
+      own.delete(name) if own[name].nil?
+    end
+    own
   end
 
   # The words that a text does not have in their order, and those it is to lack.
@@ -202,13 +209,21 @@ module ProjectNameBinaryCorpus
       said = sure { reply(want, res, got) }
       text = bytes_of(said["body"])
       status = said["status"] || 200
+      # A body that is no JSON is marked, as the SDK's own transport marks it.
       made = {
         "status" => status, "headers" => (said["headers"] || {}).transform_keys(&:downcase),
-        "json" => -> { text.empty? ? nil : JSON.parse(text) },
+        "json" => -> { text.empty? ? nil : JSON.parse(text) }, "unreadable" => !text.empty? && !json?(text),
       }
       # A download is a stream, as the SDK's own transport answers one.
       streamed = (fetchdef["transfer"] || {})["direction"] == "read" && status.between?(200, 299)
       [made.merge(streamed ? { "stream" => [text].each } : { "body" => text }), nil]
+    end
+
+    def json?(text)
+      JSON.parse(text)
+      true
+    rescue JSON::ParserError, EncodingError
+      false
     end
 
     def open_client(how)

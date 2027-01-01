@@ -177,8 +177,8 @@ module ProjectNameBinaryFarParts
 
     def open(got, point)
       upload = @lock.synchronize do
-        number = @uploads.length + 1
-        @uploads << Upload.new("up-#{number}", U.record_of(@entity, @kase, number, nil), [], Digest::SHA256.new, false)
+        id = "up-#{@uploads.length + 1}"
+        @uploads << Upload.new(id, U.record_of(@entity, @kase, id, nil), [], Digest::SHA256.new, false)
         @uploads.last
       end
       say(got, point, upload.record)

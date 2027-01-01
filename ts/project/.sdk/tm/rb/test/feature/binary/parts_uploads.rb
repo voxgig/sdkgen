@@ -80,7 +80,8 @@ module ProjectNameBinaryUploads
       "MADE" => (complete || {})["entity"] || entity, "PARTOP" => key.call(part),
       "WRITEOP" => key.call(part["op"] == "load" ? part.merge("op" => "update") : part),
       "ENDOP" => key.call(complete || { "op" => "create" }), "OPENOP" => key.call({ "op" => "create" }),
-      "LOADOP" => key.call({ "op" => "load" }), "GIVEUP" => (abort || {})["op"],
+      "LOADOP" => key.call({ "op" => "load" }), "GIVEUP" => (abort || {})["op"], "GIVEACT" => (abort || {})["action"] || "",
+      "KEY" => key_of(entity)["name"], "FIELD" => key_of(entity)["field"],
     }.merge(numbers)
   end
 
@@ -96,10 +97,9 @@ module ProjectNameBinaryUploads
     opening
   end
 
-  # The API's record of the nth upload that it opened.
-  def self.record_of(entity, kase, number, given)
+  # The API's record of an upload.
+  def self.record_of(entity, kase, id, given)
     size = facts_of(entity)["size"]
-    id = "up-#{number}"
     record = {}
     operations(entity).flat_map { |op| texts_of(op["fields"]) }.reject { |path| path.include?("{") }
       .each { |path| H.place(record, path, "#{id}-#{path.gsub(/\W/, "-")}") }
@@ -126,35 +126,33 @@ module ProjectNameBinaryUploads
     (value || "#ANY").to_s.include?("#ANY") ? "#ANY" : value
   end
 
-  # The model's facts with a case's laid over them, where null takes one out.
-  def self.laid(facts, over)
-    return over unless over.is_a?(Hash)
-    facts = {} unless facts.is_a?(Hash)
-    facts.merge(over.to_h { |name, value| [name, laid(facts[name], value)] }).compact
-  end
-
   # Runs with the facts of a case. An operation takes each value whose name begins with `x-`,
-  # which only a case gives it, in a header.
+  # which only a case gives it, in a header, and there each of the case's own arguments too.
   def self.stating(entity, kase)
     model = H::CONFIG["entity"][entity]
     session, id = model.values_at("session", "id")
     name, field = key_of(entity).values_at("name", "field")
     given = kase["session"] || {}
     fixed = (session["size"] || {})["part"].is_a?(String) ? session["size"] : { "part" => part_size(kase) }
-    facts = { "slot" => { "action" => "whole" } }.merge(laid(session, given))
+    facts = { "slot" => { "action" => "whole" } }.merge(C.changed(session, given))
     facts["size"] = kase.fetch("size", fixed)
     facts.delete("slot") if given.key?("slot") && given["slot"].nil?
     facts.compact!
     undo = []
-    ROLES.reject { |role| (facts[role] || {})["fields"].nil? }.each do |role|
-      fields = facts[role]["fields"]
+    ["open", "load", *ROLES].each do |role|
+      op = facts[role]
+      fields = (op || {})["fields"] || {}
+      added = (kase["args"] || {}).transform_values { |reqd| reqd[role] }.compact
       # The model names the key of the record, which a case can spell otherwise.
-      facts[role] = facts[role].merge("fields" => fields.transform_values { |text| text == field ? kase["key"] || field : text })
-      points_of(entity, facts[role]).each do |point|
+      facts[role] = op.merge(
+        "args" => (op["args"] || []) + added.keys,
+        "fields" => fields.transform_values { |text| text == field ? kase["key"] || field : text },
+      ) unless op.nil?
+      stated = fields.keys.select { |arg| arg.start_with?("x-") }.to_h { |arg| [arg, false] }.merge(added)
+        .map { |arg, reqd| { "name" => arg, "orig" => arg, "type" => "`$STRING`", "kind" => "header", "reqd" => reqd } }
+      points_of(entity, op || { "op" => role == "open" ? "create" : role }).each do |point|
         args = point["args"]
         undo << -> { point["args"] = args }
-        stated = fields.keys.select { |arg| arg.start_with?("x-") }
-          .map { |arg| { "name" => arg, "orig" => arg, "type" => "`$STRING`", "kind" => "header" } }
         point["args"] = (args || {}).merge("header" => ((args || {})["header"] || []) + stated)
       end
     end
