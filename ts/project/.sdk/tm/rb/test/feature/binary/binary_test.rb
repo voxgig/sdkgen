@@ -154,6 +154,11 @@ class ProjectNameBinaryTest < Minitest::Test
         k, v = line.split(":", 2)
         headers[k.strip.downcase] = v.to_s.strip
       end
+      # Node's server and nginx refuse a request that states both.
+      if headers.key?("content-length") && headers.key?("transfer-encoding")
+        answer(sock, 400, {}, nil)
+        return sock.close
+      end
       body = read_body(sock, headers)
       @arrivals << { "method" => method, "url" => url, "headers" => headers, "body" => body }
 
@@ -934,14 +939,15 @@ class ProjectNameBinaryStoreTest < Minitest::Test
   end
 
   # A test client whose slot holds the seed, served as the point declares.
-  def self.offline(slot, extra = {})
+  def self.offline(slot, extra = {}, net = {}, features = {})
     media = (slot["point"]["response"] || {})["media"] || (slot["point"]["body"] || {})["media"] ||
       "application/octet-stream"
     ProjectNameSDK.test({
       "entity" => { slot["entity"] => { "p1" => T.params(slot["point"]) } },
       "binary" => { slot["entity"] => { "p1" => { (slot["slot"].empty? ? "$body" : slot["slot"]) =>
         { "data" => seeded(slot).bytes, "type" => media }.merge(extra) } } },
-    }, ProjectNameTestRunner.at_path({ "feature" => { "binary" => { "active" => true } } }))
+      "net" => net,
+    }, ProjectNameTestRunner.at_path({ "feature" => { "binary" => { "active" => true } }.merge(features) }))
   end
 
   def self.cases
@@ -1017,6 +1023,14 @@ class ProjectNameBinaryStoreTest < Minitest::Test
         t.assert_equal 412, T.refused { h.put(sdk.binary.bytes(content), { "ifNoneMatch" => "*" }) }.status
         h.put(sdk.binary.bytes(content), { "ifMatch" => before })
         t.refute_equal before, h.info["etag"], "the stored version did not change"
+        t.assert_equal content, h.bytes
+      end)
+      add.call(slot, "a fault inside a body strikes the next read, not the answer to a put()", lambda do |t|
+        sdk = offline(read, {}, { "body" => { "cut" => { "after" => 3, "times" => 1 } } },
+          { "binary" => { "active" => true, "attempts" => 1 }, "retry" => { "active" => false } })
+        h = stored.call(sdk)
+        h.put(sdk.binary.bytes(content))
+        t.assert_equal "binary_truncated", T.refused { h.bytes }.code
         t.assert_equal content, h.bytes
       end)
       if T.has?("digest")
@@ -1836,10 +1850,13 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
     answer(200, { "content-type" => "application/json" }, text)
   end
 
-  def self.via(fetch, opts = {}, sdkopts = {})
+  def self.via(fetch, opts = {}, sdkopts = {}, features = {})
     ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => "http://api.test", "auth" => { "active" => false } }.merge(sdkopts)
-      .merge("system" => { "fetch" => fetch }, "feature" => { "binary" => { "active" => true }.merge(opts) })))
+      .merge("system" => { "fetch" => fetch }, "feature" => { "binary" => { "active" => true }.merge(opts) }.merge(features))))
   end
+
+  # A project may start retry for every client, which asks again after an error.
+  ONCE = { "retry" => { "active" => false } }.freeze
 
   def self.partials(dir)
     Dir.children(dir).select { |n| n.end_with?(".part") }
@@ -2032,6 +2049,42 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
       t.assert_equal "binary_redirect_refused", refused { handle(via(followed), READ).bytes }.code
       _, moved = scripted { answer(200, typed, FILE).merge("url" => "http://elsewhere.test/f") }
       t.assert_equal "binary_redirect_refused", refused { handle(via(moved), READ).bytes }.code
+    end
+
+    add("a file that is not ready is asked for again by the same request, and no cache keeps that answer") do |t|
+      cached = defined?(ProjectNameCacheFeature) ? { "cache" => { "active" => true } } : {}
+      [{}, cached].each do |features|
+        calls, fetch = scripted do |_url, _def, n|
+          n > 2 ? answer(200, typed, FILE) : answer(202, { "content-type" => "application/json", "retry-after" => "0" }, "{}")
+        end
+        t.assert_equal FILE, handle(via(fetch, {}, {}, features), READ).bytes
+        t.assert_equal [3, 1], [calls.length, calls.map { |c| [c["url"], *c["def"].values_at("method", "headers")] }.uniq.length]
+      end
+    end
+
+    add("a wait is a count of seconds or an HTTP date, and nothing else") do |t|
+      now = Time.utc(2026, 1, 2, 3, 4, 5).to_i * 1000
+      date = ->(rest) { "Fri, #{rest} GMT" }
+      { "7" => 7000, " 7\t" => 7000, "0" => 0, date.call("02 Jan 2026 03:04:12") => 7000,
+        date.call("02 Jan 2026 03:04:60") => 55_000, date.call("02 Jan 2026 03:04:04") => 0,
+        date.call("01 Jan 2027 03:04:05") => 364 * 86_400_000 }.each do |text, wait|
+        t.assert_equal wait, ProjectNameUtilities.retry_after_ms(text, now), text
+      end
+      ["", "-5", "1e3", "soon", *["00 Jan 2026 03:04:12", "32 Jan 2026 03:04:12", "02 Foo 2026 03:04:12",
+        "02 Jan 2026 24:04:12", "02 Jan 2026 03:60:12", "02 Jan 2026 03:04:61"].map(&date)].each do |text|
+        t.assert_nil ProjectNameUtilities.retry_after_ms(text, now), text
+      end
+    end
+
+    add("a file asked for by another method than GET is not asked for again") do |t|
+      point = READ["point"]
+      method = point["method"]
+      point["method"] = "POST"
+      calls, fetch = scripted { answer(202, { "retry-after" => "0" }) }
+      err = refused { handle(via(fetch), READ).bytes }
+      t.assert_equal ["request_status", 202, ["POST"]], [err.code, err.status, calls.map { |c| c["def"]["method"] }]
+    ensure
+      point["method"] = method
     end
 
     add("H22: a progress callback that raises never changes a read") do |t|
@@ -2448,6 +2501,13 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
       end
     end
 
+    add("an upload that is answered 202 is done, whatever the answer says to ask") do |t|
+      calls, fetch = scripted { answer(202, { "content-type" => "application/json", "retry-after" => "0" }, "{}") }
+      ent, h = T.handle(via(fetch), WRITE)
+      t.assert_same ent, h.put(FILE)
+      t.assert_equal [1, 202], [calls.length, h.info["status"]]
+    end
+
     add("H22 B10: a progress callback that raises never changes a put; info() has the bytes sent") do |t|
       progress = ->(_p) { raise "CALLER-CALLBACK" }
       _, fetch = scripted { ok200.call }
@@ -2503,6 +2563,7 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
       t.refute records.last.key?("bytes")
       t.assert_equal FILE, h.bytes
       t.assert_equal({ "read" => FILE.bytesize, "written" => 0 }, metrics["total"]["bytes"])
+      t.refute metrics["total"].key?("via"), "no link moved it"
       t.assert_equal FILE.bytesize, records.last["bytes"]
       t.refute records.last.key?("streamed")
     end
@@ -3018,7 +3079,7 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
             [answer, IOError.new("read: connection reset by peer")]
           end
           begin
-            handle(via(fetch, { "attempts" => 2 }), READ).save(File.join(T.tmpdir, "e.bin"))
+            handle(via(fetch, { "attempts" => 2 }, {}, ONCE), READ).save(File.join(T.tmpdir, "e.bin"))
           rescue StandardError => e
             next [asked, e]
           end
@@ -3363,6 +3424,39 @@ class ProjectNameBinaryTransportTest < Minitest::Test
         end
       end
     end
+
+    add("an upload answered before it was read whole ends with that answer") do |t|
+      # More than the sockets take at once.
+      large = "x" * (1 << 24)
+      sources = [->(_sdk) { large }]
+      [{ "size" => large.bytesize }, {}].each do |opts|
+        sources << ->(sdk) { sdk.binary.stream([large], opts) } if T.has?("stream")
+      end
+      [[413, "Content Too Large"], [200, "OK"]].product([true, false]).each do |(status, text), ends|
+        early = Listener.new do |s, _head, _asked|
+          s.write("HTTP/1.1 #{status} #{text}\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}")
+          # Else it just closes, and its system resets a connection that holds bytes unread.
+          next unless ends
+          s.close_write
+          sleep 0.3
+        end
+        begin
+          sources.each do |source|
+            sdk = client(early.base)
+            got = begin
+              H.handle(sdk, WRITE).put(source.call(sdk))
+              200
+            rescue ProjectNameError => e
+              e.status
+            end
+            # Elsewhere than on Linux a reset can take the answer with it before it is read.
+            t.assert(status == got || !RUBY_PLATFORM.include?("linux") && -1 == got, "#{status}, #{ends}: #{got}")
+          end
+        ensure
+          early.close
+        end
+      end
+    end
   end
 
   def test_this_sdk_has_a_slot_to_send_over_the_wire
@@ -3420,7 +3514,8 @@ class ProjectNameBinarySessionTest < Minitest::Test
         nil
       end
       create = ((T::CONFIG["entity"][ename]["op"] || {}).dig("create", "points") || [])[0]
-      next if create.nil? || dialect.nil?
+      # An upload in parts has a suite of its own.
+      next if create.nil? || [nil, "parts"].include?(dialect)
       out << { "entity" => ename, "accessor" => accessor, "dialect" => dialect,
         "path" => "/" + (create["parts"] || []).join("/") }
     end
@@ -3764,16 +3859,30 @@ class ProjectNameBinarySessionTest < Minitest::Test
     sent = []
     s.define_singleton_method(:fetch) do
       lambda do |url, fetchdef|
-        sent << A.carried(url, fetchdef["headers"], args) unless fetchdef["method"].to_s.upcase == "POST"
+        unless fetchdef["method"].to_s.upcase == "POST"
+          sent << A.carried(url, fetchdef["headers"], args)
+          t.assert_equal "t1", ProjectNameUtilities.header_value(fetchdef["headers"], "x-trace")
+        end
         inner.call(url, fetchdef)
       end
     end
     _, ent = scripted_open(ref, s, { "session" => { "chunk" => 2000 } })
     ent.match_set(ent.match_get.merge(A.named(args)))
-    ent.send(content(16))
+    ent.send(content(16), nil, { "headers" => { "x-trace" => "t1" } })
     t.assert_equal SIZE, s.bytes.bytesize
     t.assert s.reads.positive? && s.patches.positive?, "#{s.reads} #{s.patches}"
     t.assert_equal [A.expected(args)] * (s.reads + s.patches), sent
+  end
+
+  add("the session's size is its record's, and its offset what the answer's header states first") do |t, ref|
+    next unless T.has?("stream")
+    s = scripted(ref, read: lambda do |one|
+      [200, { "upload-offset" => one.bytes.bytesize.to_s }.merge(one.done(one.complete)),
+       { "id" => "s1", "size" => SIZE, "offset" => 7 }]
+    end)
+    sdk, ent = scripted_open(ref, s, { "session" => { "chunk" => 2000 } })
+    ent.send(sdk.binary.stream(chunks(content(17), 500)))
+    t.assert_equal content(17), s.bytes
   end
 
   add("a dropped append resumes from the offset the server holds") do |t, ref|

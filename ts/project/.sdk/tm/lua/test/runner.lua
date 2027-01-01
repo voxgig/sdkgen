@@ -731,7 +731,7 @@ end
 -- The options of a client that sets none, read once.
 local started
 
-local function turned_on(opts, name)
+function runner.turned_on(opts, name)
   local path = runner.path_of("feature." .. name .. ".active")
   local on = runner.walk(opts, path)
   if on == nil then
@@ -758,7 +758,7 @@ function runner.filled(opts, ...)
     end
     for _, entry in ipairs(asked) do
       if not left[entry.path] and vacant(out, entry.path)
-        and (entry.feature == nil or turned_on(out, entry.feature)) then
+        and (entry.feature == nil or runner.turned_on(out, entry.feature)) then
         local set = entry.id == "auth.scheme" and runner.set_of(out) or nil
         local name = set ~= nil and set.name ~= "" and set.name or nil
         put(out, keys_of(entry.path), copy(name or entry.example))

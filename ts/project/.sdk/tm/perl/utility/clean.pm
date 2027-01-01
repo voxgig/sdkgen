@@ -636,7 +636,7 @@ sub binary_bodies {
   my $response = $ctx->{response};
   if (Voxgig::Struct::ismap($response)) {
     my $type = ProjectNameUtilities::header_value($response->{headers}, 'content-type');
-    if (ProjectNameUtilities::is_binary_response($ctx->{point}, $type)) {
+    if (untaken_link($ctx) || ProjectNameUtilities::is_binary_response($ctx->{point}, $type)) {
       my $text = ref $ctx->{result} ? $ctx->{result}{text} : undef;
       push @bodies, { 'live' => $known->($response->{body}, $text),
         'type' => (length $type ? $type : undef), 'sized' => 0 };
@@ -644,6 +644,14 @@ sub binary_bodies {
   }
 
   return [ grep { @{ $_->{live} } } @bodies ];
+}
+
+# What a link states for itself is a secret of its call once the link is taken, so
+# the text of the answer that holds the link is not shown before.
+sub untaken_link {
+  my ($ctx) = @_;
+  return defined((ProjectNameUtilities::call_transfer($ctx) || {})->{answered})
+    && ref $ctx->{result} && !defined $ctx->{result}{body} ? 1 : 0;
 }
 
 # The same reference, or a scalar equal to it.

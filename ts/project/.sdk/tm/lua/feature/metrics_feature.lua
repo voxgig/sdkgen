@@ -118,6 +118,11 @@ function MetricsFeature:_record(ctx, ok)
       bucket.bytes[way] = bucket.bytes[way] + moved.bytes
     end
   end
+  if moved ~= nil and moved.via == "link" then
+    for _, bucket in ipairs({ m.total, op }) do
+      bucket.via = { link = (bucket.via ~= nil and bucket.via.link or 0) + 1 }
+    end
+  end
 
   local sink = self.options["sink"]
   if type(sink) == "function" then

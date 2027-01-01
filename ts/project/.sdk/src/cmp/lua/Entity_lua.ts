@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, each, camelify, names,
   File, Content, Folder, Fragment, Line, FeatureHook, Slot,
-  entityClassName, entityCollection, entitySlots, entitySession,
+  entityClassName, entityCollection, entitySlots, linkedSlotOptions, entitySession,
 } from '@voxgig/sdkgen'
 
 import {
@@ -13,7 +13,7 @@ import {
 } from '@voxgig/apidef'
 
 import { EntityOperation } from './EntityOperation_lua'
-import { luaPackage, ownModules } from './utility_lua'
+import { formatLuaTable, luaPackage, ownModules } from './utility_lua'
 
 
 const Entity = cmp(function Entity(props: any) {
@@ -38,19 +38,16 @@ const Entity = cmp(function Entity(props: any) {
   const ff = Path.normalize(__dirname + '/../../../src/cmp/lua/fragment/')
 
   // The entity's binary slots, by name; '' is its own bytes, reached with no name.
-  const slots = entitySlots(entity)
+  const slotOptions = linkedSlotOptions(model, target)
+  const slots = entitySlots(entity, slotOptions)
   const q = (v: string) => JSON.stringify(v)
-  const slotDefs = slots.map((slot: any) => '  [' + q(slot.name) + '] = { action = ' +
-    q(slot.action) + (null == slot.read ? '' : ', read = ' + q(slot.read)) +
-    (null == slot.write ? '' : ', write = ' + q(slot.write)) + ' },').join('\n')
+  const slotDefs = Object.fromEntries(slots.map(({ name, ...def }: any) => [name, def]))
   const named = slots.filter((slot: any) => '' !== slot.name).map((slot: any) => slot.name)
 
   const binaryImport = 0 === slots.length ? '' :
     `local BinaryHandle = require("${luaPackage(model)}.utility.codec.handle")
 
-local BINARY_SLOTS = {
-${slotDefs}
-}
+local BINARY_SLOTS = ${formatLuaTable(slotDefs)}
 `
 
   const binarySlot = 0 === slots.length ? '' :
@@ -63,13 +60,22 @@ function ${cls}:binary(slot)
 end
 `
 
-  const session = entitySession(entity)
-  const sessionDriver = null == session ? '' : ('' === binarySlot ? '' : '\n') + `local BINARY_SESSION = { ${Object.entries(session)
-    .map(([k, v]: any) => k + ' = ' + q(String(v))).join(', ')} }
+  const session = entitySession(entity, slotOptions)
+  const parts = 'parts' === session?.dialect
+  // The record that completes an upload in parts, which send() answers.
+  const answers = null != session && 'complete' in session ? session.complete?.accessor : undefined
 
--- An upload session: send() moves a whole source through the entity's own
--- operations, from the offset the server holds.
----@return ${cls}?
+  const sessionDriver = null == session ? '' : ('' === binarySlot ? '' : '\n') +
+    `local BINARY_SESSION = ${formatLuaTable(parts ? { dialect: 'parts' } : session)}
+
+${parts ?
+      `-- An upload in parts: send() moves a whole source in numbered parts, each by an
+-- operation of the API, completes the upload where an operation does, and returns
+-- the ${answers ?? entity.Name} entity that holds the answer.
+---@return table?` :
+      `-- An upload session: send() moves a whole source through the entity's own
+-- operations, from the offset the server holds, and returns the entity.
+---@return ${cls}?`}
 ---@return table? err
 function ${cls}:send(source, opts, ctrl)
   return self:_binary_session("send", source, opts, ctrl)

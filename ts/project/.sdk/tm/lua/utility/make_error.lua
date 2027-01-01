@@ -71,12 +71,17 @@ local function make_error_util(ctx, err)
     sdk_err.code = ctx.utility.clean(ctx, err.code)
   end
 
+  -- Which limit of a file transfer ran out, and after how long.
+  if type(err) == "table" and type(err.timeout) == "table" then
+    sdk_err.timeout = ctx.utility.clean(ctx, err.timeout)
+  end
+
   -- A failed download's resume token belongs to the call that failed.
   if type(err) == "table" and type(err.resume) == "table" then
     sdk_err.resume = ctx.utility.clean(ctx, err.resume)
   end
 
-  ctx.ctrl.err = sdk_err
+  Control.failed(ctx.ctrl, sdk_err)
 
   -- Fire PreUnexpected so features hooked on it record error paths that
   -- never reach PreDone (e.g. a PrePoint short-circuit). Fires after

@@ -541,6 +541,35 @@ case('without a base, the URL a direct() call was given names one', sub {
     'with a base, the URL direct() was given is not the API\'s');
 });
 
+# --- a reference against the URL it was read at -------------------------------
+
+case('a reference that names its host takes the scheme of its base alone', sub {
+  for my $row (
+    ['https://api.example.test:8443/a/b?c=1', '//files.example.test/x', 'https://files.example.test/x'],
+    ['https://user:pw@api.example.test/a/b', '//files.example.test/x', 'https://files.example.test/x'],
+    ['http://user:pw@api.example.test:8080/a', '//files.example.test:99/x', 'http://files.example.test:99/x'],
+    ['https://api.example.test:8443/a/b?c=1', '/path', 'https://api.example.test:8443/path'],
+    ['https://api.example.test:8443/a/b?c=1', '?q=1', 'https://api.example.test:8443/a/b?q=1'],
+    ['https://api.example.test:8443/a/b?c=1', 'x/y', 'https://api.example.test:8443/a/x/y'],
+    ['https://user:pw@api.example.test:8443/a', 'https://other.example.test/z', 'https://other.example.test/z'],
+  ) {
+    my ($base, $reference, $whole) = @$row;
+    is(ProjectNameUtilities::resolve_location($base, $reference), $whole, "$reference at $base");
+  }
+});
+
+case('a redirect that names its host alone goes there', sub {
+  my @sent;
+  my $fetch = sub {
+    push @sent, $_[0];
+    return (response(1 == @sent ? 302 : 200, { location => '//files.example.test/landed' }), undef);
+  };
+  my $from = 'https://user:pw@api.example.test:8443/x';
+  answered('moved', ProjectNameUtilities::follow_redirects(ctx(stack()), $fetch, $from,
+    { method => 'GET', headers => {} }));
+  is_deeply(\@sent, [$from, 'https://files.example.test/landed']);
+});
+
 case('the tls trust holds there, and where a request that is not bare began', sub {
   my $s = stack(options => { base => 'https://api.example.test' });
   my ($api, $files, $moved) = ('https://api.example.test/x', 'https://files.example.test/f',

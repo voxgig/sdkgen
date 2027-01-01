@@ -7213,6 +7213,27 @@ const FILE_CORPUS_LANES: FileCorpusLane[] = [
     beyond: ['connect and idle hold the request for the file', 'write: connect and idle hold the request for the file',
       'tus: a session that does not answer in time is given up on'],
   },
+  {
+    ...CORPUS_LANES.find((lane) => 'rb' === lane.target)!,
+    runners: {
+      LinkCorpus: 'test/feature/binary/link_corpus_test.rb',
+      PartsCorpus: 'test/feature/binary/parts_corpus_test.rb',
+    },
+    command: (name) => minitest([Path.join('test', 'feature', 'binary',
+      name.replace('Corpus', '_corpus_test.rb').toLowerCase())]),
+  },
+  {
+    ...CORPUS_LANES.find((lane) => 'perl' === lane.target)!,
+    runners: {
+      LinkCorpus: 't/feature/binary/link_corpus_test.t',
+      PartsCorpus: 't/feature/binary/parts_corpus_test.t',
+    },
+    command: (name) => {
+      const perl = toolchain('perl')
+      return null == perl ? null : { bin: perl, args: ['-Ilib', Path.join('t', 'feature', 'binary',
+        name.replace('Corpus', '_corpus_test.t').toLowerCase())] }
+    },
+  },
 ]
 
 describe('the file sections of the corpus run from a generated SDK', () => {
@@ -22445,7 +22466,7 @@ const LINK_SESSION_LINE = /binary: linked sessions ran (\d+) case\(s\), (\d+) fa
 
 // The targets whose handles move a file by a link that an API hands out: their
 // lanes' model holds such links and turns the plugin on.
-const INDIRECT_TARGETS = ['go', 'js', 'php', 'py', 'ts']
+const INDIRECT_TARGETS = ['go', 'js', 'perl', 'php', 'py', 'rb', 'ts']
 
 // Those whose generated SDK this process can load.
 const LOADED_TARGETS = INDIRECT_TARGETS.filter((target) => ['js', 'ts'].includes(target))
@@ -22674,6 +22695,35 @@ puts "BINARY-OFF " + codes.join(",")
 `
 
 
+// LINK_OFF_PROBE, in Ruby.
+const LINK_OFF_PROBE_RB = `
+require_relative 'Demo_sdk'
+url = "http://127.0.0.1:1/take"
+client = DemoSDK.new({ "base" => "http://127.0.0.1:1", "system" => { "fetch" => lambda { |_url, _fetchdef|
+  [{ "status" => 200, "headers" => { "content-type" => "application/json" },
+     "json" => -> { { "id" => "c01", "link" => { "href" => url } } } }, nil]
+} } })
+codes = []
+tryit = lambda do |&fn|
+  fn.call
+  codes << "none"
+rescue DemoError => e
+  codes << (e.message.include?("indirect plugin") ? e.code : e.message)
+end
+clip = client.Clip
+clip.match_set({ "id" => "c01" })
+audio = clip.binary("audio")
+tryit.call { audio.bytes }
+tryit.call { audio.save("x") }
+tryit.call { audio.put("\\0") }
+tryit.call { audio.link("read") }
+tryit.call { audio.link("write") }
+tryit.call { client.binary.link(url) }
+answered = client.Clip.load({ "id" => "c01", "$action" => "audio" })
+puts "LINK-OFF #{codes.join(",")} #{url == answered.data_get["link"]["href"]}"
+`
+
+
 // The php peer of BINARY_OFF_PROBE: the entity's slot refuses save and stream,
 // and the client refuses path and stream, each by the feature's name.
 const BINARY_OFF_PROBE_PHP = `<?php
@@ -22826,6 +22876,52 @@ if ($session) {
   push @codes, $ok ? 'none' : (ref $@ && $@->can('code') ? $@->code : "$@");
 }
 print 'BINARY-OFF ' . join(',', @codes) . "\\n";
+`
+
+
+// perl's file suites side by side, and what each said as it ends.
+const PERL_SUITES = `
+my ($failed, %runs) = (0);
+for my $suite (@ARGV) {
+  my $pid = fork // die "fork: $!";
+  if (0 == $pid) {
+    open STDOUT, '>', "$suite.out" or die "$suite.out: $!";
+    open STDERR, '>&', \\*STDOUT or die "$suite: $!";
+    exec $^X, '-Ilib', "t/feature/binary/\${suite}_test.t" or die "$suite: $!";
+  }
+  $runs{$pid} = $suite;
+}
+while (0 < (my $pid = wait)) {
+  $failed += $? ? 1 : 0;
+  open my $said, '<', "$runs{$pid}.out" or die "$runs{$pid}: $!";
+  print <$said>;
+}
+exit $failed;
+`
+
+
+// LINK_OFF_PROBE, in perl.
+const PERL_LINK_OFF_PROBE = `
+use strict;
+use warnings;
+use lib 'lib';
+use DemoSDK;
+my $url = 'http://127.0.0.1:1/take';
+my $client = DemoSDK->new({ base => 'http://127.0.0.1:1', system => { fetch => sub {
+  return ({ status => 200, headers => { 'content-type' => 'application/json' },
+    json => sub { return { id => 'c01', link => { href => $url } } } }, undef);
+} } });
+my $clip = $client->Clip;
+$clip->match_set({ id => 'c01' });
+my $audio = $clip->binary('audio');
+my @codes;
+for my $fn (sub { $audio->bytes }, sub { $audio->save('x') }, sub { $audio->put("\\0") }, sub { $audio->link('read') },
+  sub { $audio->link('write') }, sub { $client->binary->link($url) }) {
+  my $ok = eval { $fn->(); 1 };
+  push @codes, $ok ? 'none' : ref $@ && $@->can('code') && "$@" =~ /indirect plugin/ ? $@->code : "$@";
+}
+my $answered = $client->Clip->load({ id => 'c01', '$action' => 'audio' });
+print 'LINK-OFF ' . join(',', @codes) . ($url eq $answered->data_get->{link}{href} ? " true\\n" : " false\\n");
 `
 
 
@@ -23295,14 +23391,12 @@ const BINARY_LANES: BinaryLane[] = [
     needs: 'ruby with minitest',
     core: /^utility\/binary\.rb$/,
     prepare: () => null,
-    command: () => {
-      const rb = toolchain('ruby')
-      if (null == rb || !probeOk(rb, ['-e', 'require "minitest/autorun"'])) return null
-      return { bin: rb, args: [Path.join('test', 'feature', 'binary', 'binary_test.rb')], env: rubyEnv() }
-    },
-    probe: (sdkroot) => {
-      Fs.writeFileSync(Path.join(sdkroot, 'probe.rb'), BINARY_OFF_PROBE_RB.replace('puts "BINARY-OFF',
-        'tryit.call { client.Upload.send("x") } if client.respond_to?(:Upload)\nputs "BINARY-OFF'))
+    command: () => minitest(['-e',
+      '%w[binary link link_session parts_session].each { |name| require "./test/feature/binary/#{name}_test" }']),
+    probe: (sdkroot, script) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'probe.rb'), LINK_OFF_PROBE === script ? LINK_OFF_PROBE_RB :
+        BINARY_OFF_PROBE_RB.replace('puts "BINARY-OFF',
+          'tryit.call { client.Upload.send("x") } if client.respond_to?(:Upload)\nputs "BINARY-OFF'))
       return run(toolchain('ruby')!, ['probe.rb'], sdkroot, rubyEnv())
     },
   },
@@ -23423,10 +23517,11 @@ const BINARY_LANES: BinaryLane[] = [
     command: () => {
       const perl = toolchain('perl')
       return null == perl || 'win32' === process.platform ? null :
-        { bin: perl, args: ['-Ilib', Path.join('t', 'feature', 'binary', 'binary_test.t')] }
+        { bin: perl, args: ['-e', PERL_SUITES, 'binary', 'link', 'link_session', 'parts_session'] }
     },
-    probe: (sdkroot) => {
-      Fs.writeFileSync(Path.join(sdkroot, 'probe.pl'), PERL_BINARY_OFF_PROBE)
+    probe: (sdkroot, script) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'probe.pl'),
+        LINK_OFF_PROBE === script ? PERL_LINK_OFF_PROBE : PERL_BINARY_OFF_PROBE)
       return run(toolchain('perl')!, ['probe.pl'], sdkroot)
     },
   },
@@ -24156,7 +24251,7 @@ const APP_PARTS_MODEL = appEpisode('', appMultipart('POST', '/complete', 'multip
 // it has acknowledged where the app is told to.
 describe('a file goes in parts to the example app\'s storage', () => {
 
-  for (const target of INDIRECT_TARGETS) {
+  for (const target of LOADED_TARGETS) {
     test(target + ': an upload in parts at the example app\'s storage takes a file past its faults', async (t) => {
       const helpers = await exampleApp(t)
       if (null == helpers) return

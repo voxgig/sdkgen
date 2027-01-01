@@ -148,13 +148,13 @@ sub _select_point {
   my $op = $ctx->{op};
 
   my $allowop = ProjectNameOption::option($ctx, $ProjectNameOption::DERIVED{allowop});
-  my $allow_ok = grep { ProjectNameOption::allows($allowop, $_) }
-    ProjectNameUtilities::op_keys($ctx);
-  unless ($allow_ok) {
+  my ($barred) = grep {
+    !grep { ProjectNameOption::allows($allowop, $_) } op_keys($ctx, $_)
+  } ops_held($ctx);
+  if ($barred) {
     my $allow_op = ProjectNameOption::listed(
       ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{'allow.op'}));
-    my $action = ProjectNameUtilities::op_action($ctx);
-    my $named = defined $action ? "$op->{name}:$action" : $op->{name};
+    my $named = join(':', grep { defined } @$barred{qw(op action)});
     return (undef, $ctx->make_error('point_op_allow', "Operation \"$named\" not allowed by SDK option "
       . $ProjectNameOption::OPTION{'allow.op'}{path} . " value: \"$allow_op\""));
   }
@@ -164,22 +164,26 @@ sub _select_point {
       "Operation \"$op->{name}\" has no endpoint definitions."));
   }
 
+  my $transfer = ref $ctx->{transfer} eq 'HASH' ? $ctx->{transfer} : {};
+  my $linking = $transfer->{linking};
+  my @points = grep { !defined $linking || $linking->($_) } @{ $op->{points} };
+
   my $reqselector = ('data' eq $op->{input}) ? $ctx->{reqdata} : $ctx->{reqmatch};
   my $selector = ('data' eq $op->{input}) ? $ctx->{data} : $ctx->{match};
 
   # A lone point still needs the call's action to agree with its own; the
   # selection below refuses a mismatch either way.
-  if (1 == @{ $op->{points} } &&
+  if (1 == @points &&
     ProjectNameHelpers::eqv(ProjectNameHelpers::gp($reqselector, '$action'),
-      ProjectNameHelpers::gp(ProjectNameHelpers::gp($op->{points}[0], 'select'), '$action'))) {
-    $ctx->{point} = $op->{points}[0];
+      ProjectNameHelpers::gp(ProjectNameHelpers::gp($points[0], 'select'), '$action'))) {
+    $ctx->{point} = $points[0];
   }
   else {
     # Of the points the call satisfies, the one whose path it names most
     # closely; the first of equals.
     my $point;
     my $best = -1;
-    for my $p (@{ $op->{points} }) {
+    for my $p (@points) {
       my $select_def = ProjectNameHelpers::to_map(ProjectNameHelpers::gp($p, 'select'));
       my $found = 1;
 
@@ -215,6 +219,9 @@ sub _select_point {
     # nothing matches — fall back to the entity's own route rather than
     # whichever point came last.
     unless ($matched) {
+      # A link that a record or a token holds needs no request, so no route.
+      my $held = $transfer->{held};
+
       # A request naming an action reaches here only because that action's
       # own point failed its exist test, so it is unbuildable whatever we
       # pick. Refuse it BEFORE choosing a fallback: the guard below compares
@@ -225,7 +232,11 @@ sub _select_point {
       my @acting = defined $unmatched_action ? grep {
         ProjectNameHelpers::eqv($unmatched_action,
           ProjectNameHelpers::gp(ProjectNameHelpers::gp($_, 'select'), '$action'))
-      } @{ $op->{points} } : ();
+      } @points : ();
+      if (@acting && $held) {
+        $ctx->{point} = $acting[0];
+        return ($ctx->{point}, undef);
+      }
       if (@acting) {
         my @missing;
         for my $cand (@acting) {
@@ -252,14 +263,14 @@ sub _select_point {
       my @plain = grep {
         !defined ProjectNameHelpers::gp(
           ProjectNameHelpers::to_map(ProjectNameHelpers::gp($_, 'select')), '$action')
-      } @{ $op->{points} };
+      } @points;
       unless (@plain) {
         return (undef, $ctx->make_error('point_action_required',
           'Operation "' . $op->{name} .
           '" has only action endpoints; pass $action to choose one.'));
       }
 
-      my @fillable = grep { my @missing = _unfilled($ctx, $_); !@missing } @plain;
+      my @fillable = grep { my @missing = $held ? () : _unfilled($ctx, $_); !@missing } @plain;
 
       unless (@fillable) {
         return (undef, $ctx->make_error('point_no_match',

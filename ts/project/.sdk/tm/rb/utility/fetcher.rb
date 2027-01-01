@@ -1,5 +1,6 @@
 # ProjectName SDK utility: fetcher
 require_relative 'struct/voxgig_struct'
+require 'delegate'
 require 'net/http'
 require 'openssl'
 require 'uri'
@@ -9,6 +10,40 @@ require 'timeout'
 require_relative 'transfer'
 require_relative 'option'
 require_relative 'origin'
+
+# A server may answer an upload, and close, before it has read all of it. What it said is
+# the call's answer then; where it said nothing, the failure of the sending stands.
+# Net::HTTP goes on to the answer after an EPIPE alone, which a source may raise as well.
+module ProjectNameEarlyAnswer
+  # A connection as a request is written to it, which tells its own failure from a source's.
+  class Wire < SimpleDelegator
+    # @return [StandardError, nil]
+    attr_reader :broke
+
+    # @return [Integer]
+    def write(*args)
+      __getobj__.write(*args)
+    rescue SystemCallError, OpenSSL::SSL::SSLError => e
+      @broke = e
+      raise
+    end
+  end
+
+  # What ended the sending of the request before its end, if anything did.
+  # @return [StandardError, nil]
+  attr_reader :broke
+
+  # @param sock [Net::BufferedIO]
+  # @return [void]
+  def exec(sock, *rest)
+    @broke = nil
+    wire = Wire.new(sock)
+    super(wire, *rest)
+  rescue SystemCallError, OpenSSL::SSL::SSLError => e
+    @broke = e
+    raise e.equal?(wire.broke) ? Errno::EPIPE : IOError, e.message
+  end
+end
 
 # A response body as it arrives: each chunk read from the connection when the
 # caller takes it, so nothing is held but the chunk in hand.
@@ -62,6 +97,89 @@ class ProjectNameResponseStream
   # @return [String]
   def inspect
     "ResponseStream"
+  end
+end
+
+# Ends a supplied fetch in which nothing moves for a limit, from beside it as Timeout
+# does, since Ruby cannot see inside it: connect until the request's body is first read,
+# then idle until the next read and until the answer.
+class ProjectNameFetchWatch
+  # No StandardError, which the fetch could rescue.
+  class Lapse < Exception; end
+
+  # A request's body, each read of which is a move.
+  class Body < SimpleDelegator
+    def initialize(body, watch)
+      super(body)
+      @watch = watch
+    end
+
+    def read(*args)
+      __getobj__.read(*args).tap { @watch.arm("idle") }
+    end
+
+    def readpartial(*args)
+      __getobj__.readpartial(*args).tap { @watch.arm("idle") }
+    end
+  end
+
+  # @param limits [Hash] "connect" and "idle", in milliseconds
+  # @return [void]
+  def initialize(limits)
+    @limits = limits
+    @lock = Mutex.new
+    @woken = ConditionVariable.new
+    @lapse = Lapse.new
+    @done = false
+  end
+
+  # @param kind [String] the limit that holds from now on
+  # @return [void]
+  def arm(kind)
+    ms = @limits[kind].to_f
+    @lock.synchronize do
+      @kind = kind
+      @due = ms > 0 ? now + ms / 1000.0 : nil
+      @woken.signal
+    end
+  end
+
+  # @return [Array(Hash, nil), Array(nil, Object)]
+  def run(&fetch)
+    arm("connect")
+    fetching = Thread.current
+    Thread.new { wait(fetching) }
+    begin
+      fetch.call
+    ensure
+      @lock.synchronize do
+        @done = true
+        @woken.signal
+      end
+    end
+  rescue Lapse => e
+    raise unless e.equal?(@lapse)
+    [nil, ProjectNameUtilities.timeout_error(@kind, @limits[@kind])]
+  end
+
+  private
+
+  def now
+    Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  end
+
+  def wait(fetching)
+    @lock.synchronize do
+      until @done
+        left = @due.nil? ? nil : @due - now
+        if !left.nil? && left <= 0
+          @done = true
+          fetching.raise(@lapse)
+        else
+          @woken.wait(@lock, left)
+        end
+      end
+    end
   end
 end
 
@@ -320,6 +438,16 @@ module ProjectNameUtilities
     sources.is_a?(Hash) && !sources.empty?
   end
 
+  # Whether a request's body is a file, its operation's or one written by a link.
+  # @param ctx [ProjectNameContext]
+  # @param fetchdef [Hash]
+  # @return [Boolean]
+  def self.sends_file?(ctx, fetchdef)
+    return true if carries_file?(ctx)
+    transfer = transfer_of(ctx, fetchdef)
+    !fetchdef["body"].nil? && transfer.is_a?(Hash) && transfer["direction"] == "write"
+  end
+
   # A transfer, or a request that carries a file.
   # @param ctx [ProjectNameContext]
   # @param fetchdef [Hash]
@@ -347,6 +475,7 @@ module ProjectNameUtilities
     signer = client.nil? || bare?(fetchdef) ? nil : client.instance_variable_get(:@_signer)
     url = fullurl
     fdef = governed ? fetchdef.merge("redirect" => "manual") : fetchdef
+    link = link_of(ctx, fetchdef)
     hops = 0
     left = false
     loop do
@@ -373,7 +502,7 @@ module ProjectNameUtilities
         return unfollowed.call(location.empty? ? "it names no location" : "it is past the redirect limit")
       end
       nxt = begin
-        URI.join(url, location.strip).tap { |u| u.fragment = nil }.to_s
+        joined(url, location.strip).tap { |u| u.fragment = nil }.to_s
       rescue URI::Error, ArgumentError
         nil
       end
@@ -388,10 +517,10 @@ module ProjectNameUtilities
         method == "POST" && ![307, 308].include?(status)
       cross = origin_of(nxt) != origin_of(url)
       # A credential crosses origins only between two of the API's own.
-      leaves = cross && !(api_origin?(ctx, url) && api_origin?(ctx, nxt))
+      leaves = cross && !(api_origin?(ctx, url, link) && api_origin?(ctx, nxt, link))
       body = toget ? nil : fdef["body"]
 
-      if toget && status != 303 && carries_file?(ctx)
+      if toget && status != 303 && sends_file?(ctx, fdef)
         return unfollowed.call("it would send the request again without its file")
       end
 
@@ -440,13 +569,38 @@ module ProjectNameUtilities
     end
   end
 
-  # A download of a binary transfer is answered as a stream: its headers
-  # first, its body read as the caller takes it.
-  # @param fetchdef [Hash]
+  # Whether a transfer is answered as a stream: its headers first, its body read
+  # as the caller takes it. A download is, and a file sent to a link, of whose
+  # answer little is read.
+  # @param transfer [Hash]
   # @return [Boolean]
-  def self.streamed_read?(fetchdef)
-    transfer = fetchdef["transfer"]
-    transfer.is_a?(Hash) && transfer["direction"] == "read"
+  def self.streamed?(transfer)
+    transfer["direction"] == "read" || transfer["via"] == "link"
+  end
+
+  # A response stream without its content coding.
+  class DecodedStream
+    # @param stream [ProjectNameResponseStream]
+    # @param encoding [String]
+    # @return [void]
+    def initialize(stream, encoding)
+      @stream = stream
+      @encoding = encoding
+    end
+
+    # @yieldparam piece [String]
+    # @return [void]
+    def each(&take)
+      decoder = Decoder.new(@encoding)
+      @stream.each { |chunk| decoder.feed(chunk, &take) }
+    ensure
+      decoder&.close
+    end
+
+    # @return [void]
+    def close
+      @stream.close
+    end
   end
 
   # @param resp [Net::HTTPResponse]
@@ -500,22 +654,22 @@ module ProjectNameUtilities
         rescue Net::OpenTimeout
           raise timeout_error("connect", connect)
         end
+        # What is blocked on the network is interrupted by closing its
+        # connection, from beside it, once the call is cancelled.
+        unless signal.nil?
+          watch = Thread.new do
+            sleep 0.05 until ProjectNameControl.cancelled?(signal)
+            begin
+              http.finish
+            rescue StandardError
+              nil
+            end
+          end
+        end
         http.request(request) do |res|
           res.decode_content = false
           http.read_timeout = seconds.call(idle)
           headed = true
-          # A read blocked on the network is interrupted by closing its
-          # connection, from beside it, once the call is cancelled.
-          unless signal.nil?
-            watch = Thread.new do
-              sleep 0.05 until ProjectNameControl.cancelled?(signal)
-              begin
-                http.finish
-              rescue StandardError
-                nil
-              end
-            end
-          end
           raise ProjectNameResponseStream::Cancelled if Fiber.yield([:head, res]) == :cancel
           res.read_body do |chunk|
             raise ProjectNameResponseStream::Cancelled if Fiber.yield([:chunk, chunk]) == :cancel
@@ -533,7 +687,8 @@ module ProjectNameUtilities
         moved = sent || headed
         raise timeout_error(moved ? "idle" : "connect", moved ? idle : connect)
       ensure
-        watch&.kill
+        # A watch stopped as it closes the connection would leave it open.
+        ProjectNameControl.cancelled?(signal) ? watch&.join : watch&.kill
         ProjectNameUtilities.http_discard(http)
       end
     end
@@ -547,9 +702,14 @@ module ProjectNameUtilities
       body = +""
       # An error answer to a file is read only as far as its preview.
       bound = streamed && 400 <= status ? ERROR_BODY_MAX : nil
-      stream.each do |chunk|
-        body << chunk
-        break if !bound.nil? && bound <= body.bytesize
+      begin
+        stream.each do |chunk|
+          body << chunk
+          break if !bound.nil? && bound <= body.bytesize
+        end
+      rescue StandardError
+        # A preview that breaks off leaves the status that it came with.
+        raise if bound.nil?
       end
       if bound.nil?
         short = short_of_length(resp, body.bytesize)
@@ -587,23 +747,19 @@ module ProjectNameUtilities
     }, nil
   end
 
-  # A supplied fetch is timed from outside: connect until it answers, idle
-  # between the chunks of the response stream it returns. Ruby cannot see
-  # inside it, so the limits are Timeout's, which interrupts the call.
+  # A supplied fetch is timed from outside: each limit interrupts the call, and idle
+  # holds between the chunks of the response stream it returns as well.
   # @param fetch [#call]
   # @param fullurl [String]
   # @param fetchdef [Hash]
   # @param limits [Array]
   # @return [Array(Hash, nil), Array(nil, Object)]
   def self.timed_system_fetch(fetch, fullurl, fetchdef, limits)
-    connect = limits["connect"].to_f
     idle = limits["idle"].to_f
-    res, err = begin
-      connect > 0 ? Timeout.timeout(connect / 1000.0) { fetch.call(fullurl, fetchdef) } :
-        fetch.call(fullurl, fetchdef)
-    rescue Timeout::Error
-      return nil, timeout_error("connect", connect)
-    end
+    watch = ProjectNameFetchWatch.new(limits)
+    body = fetchdef["body"]
+    fetchdef = fetchdef.merge("body" => ProjectNameFetchWatch::Body.new(body, watch)) if body.respond_to?(:read)
+    res, err = watch.run { fetch.call(fullurl, fetchdef) }
     return res, err unless res.is_a?(Hash) && idle > 0
     stream = res["stream"]
     return res, err if stream.nil? || stream.is_a?(String) || !stream.respond_to?(:each)
@@ -625,6 +781,15 @@ module ProjectNameUtilities
     [res.merge("stream" => timed), err]
   end
 
+  # A bare request carries the headers it states, and none that Net::HTTP adds of
+  # its own: a signature may cover each one that is sent.
+  # @param request [Net::HTTPGenericRequest]
+  # @return [void]
+  def self.undress(request)
+    %w[Accept Accept-Encoding User-Agent].each { |name| request.delete(name) }
+    request.define_singleton_method(:supply_default_content_type) { nil }
+  end
+
   # `text_bound` gives the most bytes to read of an answer that is text.
   DefaultHttpFetch = ->(fullurl, fetchdef, trust = nil, limits = nil, text_bound = nil) {
     method_str = (fetchdef["method"] || "GET").to_s.upcase
@@ -642,10 +807,12 @@ module ProjectNameUtilities
 
       # Net::HTTP would declare the empty body of a write without one as a form.
       writes = %w[POST PUT PATCH].include?(method_str)
-      bare = writes && body_str.nil? &&
+      empty = writes && body_str.nil? &&
         headers.none? { |k, v| !v.nil? && k.to_s.downcase == "content-type" }
-      request = Net::HTTPGenericRequest.new(method_str, writes && !bare, method_str != "HEAD", uri,
-        bare ? { "Content-Length" => "0" } : nil)
+      request = Net::HTTPGenericRequest.new(method_str, writes && !empty, method_str != "HEAD", uri,
+        empty ? { "Content-Length" => "0" } : nil).extend(ProjectNameEarlyAnswer)
+      bare = ProjectNameUtilities.bare?(fetchdef)
+      ProjectNameUtilities.undress(request) if bare
       has_ua = false
       headers.each do |k, v|
         next if v.nil?
@@ -656,7 +823,7 @@ module ProjectNameUtilities
       # Use the project's agent (main.kit.http.useragent, browser-shaped by
       # default) unless the caller already set one, and record it with the
       # headers the request sent.
-      unless has_ua || ProjectNameUtilities.bare?(fetchdef)
+      unless has_ua || bare
         request['User-Agent'] = 'PROJECTUSERAGENT'
         fetchdef["headers"]['user-agent'] = request['User-Agent'] if fetchdef["headers"].is_a?(Hash)
       end
@@ -673,9 +840,15 @@ module ProjectNameUtilities
       end
 
       # A file transfer runs on a connection of its own, under its limits.
-      unless fetchdef["transfer"].nil?
-        return ProjectNameUtilities.stream_fetch(uri, proxy, request, limits,
-          ProjectNameUtilities.streamed_read?(fetchdef), trust, fetchdef["signal"])
+      transfer = fetchdef["transfer"]
+      unless transfer.nil?
+        answer, err = ProjectNameUtilities.stream_fetch(uri, proxy, request, limits,
+          ProjectNameUtilities.streamed?(transfer), trust, fetchdef["signal"])
+        if transfer["direction"] == "write" && !answer["stream"].nil?
+          coding = answer["headers"].delete("content-encoding").to_s.strip.downcase
+          answer["stream"] = ProjectNameUtilities::DecodedStream.new(answer["stream"], coding)
+        end
+        return answer, err
       end
 
       http = ProjectNameUtilities.http_checkout(key, uri, proxy, trust)
@@ -713,7 +886,11 @@ module ProjectNameUtilities
         ProjectNameUtilities.http_discard(http)
         raise
       end
-      cut ? ProjectNameUtilities.http_discard(http) : ProjectNameUtilities.http_checkin(key, http)
+      if cut || request.broke
+        ProjectNameUtilities.http_discard(http)
+      else
+        ProjectNameUtilities.http_checkin(key, http)
+      end
 
       resp_headers = ProjectNameUtilities.response_headers(resp)
 
@@ -753,6 +930,7 @@ module ProjectNameUtilities
       return nil, e
     rescue StandardError => e
       # A request that got no answer (DNS, TCP, TLS, a timeout) fails the operation.
+      e = request&.broke || e
       return nil, "#{e.class}: #{e.message}"
     end
   }
@@ -832,11 +1010,14 @@ module ProjectNameUtilities
     end
     method = spec["method"].to_s.upcase
     fetchdef = { "method" => method.empty? ? "GET" : method, "headers" => headers, "credentials" => "omit" }
-    %w[body signal transfer].each { |key| fetchdef[key] = spec[key] unless spec[key].nil? }
+    %w[body signal transfer reopen].each { |key| fetchdef[key] = spec[key] unless spec[key].nil? }
     fetchdef = mark_bare(fullurl, fetchdef)
     record = fetchdef["bare"]
     calls = ctx.out["bare"].is_a?(Array) ? ctx.out["bare"] : []
     ctx.out["bare"] = calls + [record]
+    # What bare_of asks once this has returned: the last request to each URL.
+    sent = ctx.out["bared"].is_a?(Array) ? ctx.out["bared"] : []
+    ctx.out["bared"] = sent.reject { |one| fullurl == one["url"] } + [record]
     begin
       ctx.utility.fetcher.call(ctx, fullurl, fetchdef)
     ensure

@@ -1,6 +1,6 @@
 import {
   cmp, File, Folder, Content,
-  codecsUsed,
+  codecsUsed, linkedSlotOptions,
 } from '@voxgig/sdkgen'
 
 
@@ -8,8 +8,9 @@ import {
 // points use, so the index naming them is written per model.
 const CodecIndex = cmp(function CodecIndex(props: any) {
   const { model } = props.ctx$
+  const { target } = props
 
-  const used = codecsUsed(model)
+  const used = codecsUsed(model, linkedSlotOptions(model, target))
   const Name = model.const.Name
 
   const requires: string[] = []

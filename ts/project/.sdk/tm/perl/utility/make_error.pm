@@ -61,6 +61,9 @@ $REGISTRY{make_error} = sub {
     if Scalar::Util::blessed($err) && $err->isa('ProjectNameError');
   $sdk_err->{resume} = $clean->($ctx, $err->{resume})
     if Scalar::Util::blessed($err) && $err->isa('ProjectNameError') && defined $err->{resume};
+  # Which limit of a file transfer ended it.
+  $sdk_err->{timeout} = $err->{timeout}
+    if Scalar::Util::blessed($err) && $err->isa('ProjectNameError') && defined $err->{timeout};
 
   # Promote the HTTP status to the top level, so a consumer can branch on
   # `$err->{status}` instead of reaching into `$err->{result}`.
@@ -68,7 +71,7 @@ $REGISTRY{make_error} = sub {
 
   $clean->($ctx, $sdk_err);
 
-  $ctx->{ctrl}{err} = $sdk_err;
+  ProjectNameControl::failed($ctx->{ctrl}, $sdk_err);
 
   # Fire PreUnexpected so features hooked on it close/record error paths that
   # never reach PreDone (e.g. a PrePoint short-circuit). Fires after

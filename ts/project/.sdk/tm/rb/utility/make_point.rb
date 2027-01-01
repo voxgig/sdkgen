@@ -91,10 +91,13 @@ module ProjectNameUtilities
     op = ctx.op
 
     allow_op = ProjectNameUtilities.option(ctx, DERIVED["allowop"])
-    unless ProjectNameUtilities.op_keys(ctx).any? { |key| ProjectNameUtilities.allows(allow_op, key) }
-      action = ProjectNameUtilities.op_action(ctx)
+    barred = ProjectNameUtilities.ops_held(ctx).find do |held|
+      ProjectNameUtilities.op_keys(ctx, held).none? { |key| ProjectNameUtilities.allows(allow_op, key) }
+    end
+    unless barred.nil?
+      action = barred["action"]
       return nil, ctx.make_error("point_op_allow",
-        "Operation \"#{op.name}#{action.nil? ? '' : ':' + action}\" not allowed by SDK option " \
+        "Operation \"#{barred["op"]}#{action.nil? ? '' : ':' + action}\" not allowed by SDK option " \
         "#{OPTION["allow.op"]["path"]} value: \"#{ProjectNameUtilities.listed(ProjectNameUtilities.option(ctx, OPTION["allow.op"]))}\"")
     end
 
@@ -103,21 +106,25 @@ module ProjectNameUtilities
         "Operation \"#{op.name}\" has no endpoint definitions.")
     end
 
+    transfer = ctx.transfer || {}
+    linking = transfer["linking"]
+    points = linking.nil? ? op.points : op.points.select { |point| linking.call(point) }
+
     reqselector = op.input == "data" ? ctx.reqdata : ctx.reqmatch
     selector = op.input == "data" ? ctx.data : ctx.match
 
     # A lone point still needs the call's action to agree with its own; the
     # selection below refuses a mismatch either way.
-    if op.points.length == 1 &&
+    if points.length == 1 &&
         ProjectNameStruct.getprop(reqselector, "$action") ==
-          ProjectNameStruct.getprop(ProjectNameStruct.getprop(op.points[0], "select"), "$action")
-      ctx.point = op.points[0]
+          ProjectNameStruct.getprop(ProjectNameStruct.getprop(points[0], "select"), "$action")
+      ctx.point = points[0]
     else
       # Of the points the call satisfies, the one whose path it names most
       # closely; the first of equals.
       point = nil
       best = -1
-      op.points.each do |p|
+      points.each do |p|
         select_def = ProjectNameHelpers.to_map(ProjectNameStruct.getprop(p, "select"))
         found = true
 
@@ -153,6 +160,9 @@ module ProjectNameUtilities
       # nothing matches — fall back to the entity's own route rather than
       # whichever point came last.
       unless matched
+        # A link that a record or a token holds needs no request, so no route.
+        held = transfer["held"]
+
         # A request naming an action reaches here only because that action's
         # own point failed its exist test, so it is unbuildable whatever we
         # pick. Refuse it BEFORE choosing a fallback: the guard below
@@ -160,12 +170,16 @@ module ProjectNameUtilities
         # through whenever the fallback lands on the action point itself.
         req_action = reqselector ? ProjectNameStruct.getprop(reqselector, "$action") : nil
         if req_action
-          acting = op.points.select { |cand|
+          acting = points.select { |cand|
             req_action == ProjectNameStruct.getprop(ProjectNameStruct.getprop(cand, "select"), "$action")
           }
           if acting.empty?
             return nil, ctx.make_error("point_action_invalid",
               "Operation \"#{op.name}\" action \"#{ProjectNameStruct.stringify(req_action)}\" is not valid.")
+          end
+          if held
+            ctx.point = acting[0]
+            return ctx.point, nil
           end
           missing = []
           acting.each do |cand|
@@ -206,7 +220,7 @@ module ProjectNameUtilities
 
         # A call without an action falls back to a point without one, as
         # generation does, and only to a route the call can fill.
-        plain = op.points.select { |p|
+        plain = points.select { |p|
           ProjectNameStruct.getprop(ProjectNameHelpers.to_map(ProjectNameStruct.getprop(p, "select")), "$action").nil?
         }
         if plain.empty?
@@ -214,7 +228,7 @@ module ProjectNameUtilities
             "Operation \"#{op.name}\" has only action endpoints; pass $action to choose one.")
         end
 
-        fillable = plain.select { |p| ProjectNameUtilities.unfilled_params(ctx, p).empty? }
+        fillable = plain.select { |p| held || ProjectNameUtilities.unfilled_params(ctx, p).empty? }
 
         if fillable.empty?
           missing = ProjectNameUtilities.unfilled_params(ctx, own_point.call(plain)).join(", ")

@@ -5,6 +5,7 @@ use warnings;
 
 use File::Basename ();
 use Cwd ();
+use JSON::PP ();
 use Scalar::Util ();
 use Time::HiRes ();
 use Hash::Util::FieldHash ();
@@ -28,8 +29,11 @@ my @IDEMPOTENT = qw(GET HEAD OPTIONS PUT DELETE TRACE);
 
 # The shortest text in a URL's query that is taken for a secret by its length.
 my $SECRET_LENGTH = 16;
+my $STATED_LENGTH = 8;
 
 my $MEDIA_TYPE = qr{\A(?:application|audio|font|image|message|model|multipart|text|video)/};
+
+my $CANONICAL = JSON::PP->new->canonical->allow_nonref->allow_blessed->convert_blessed;
 
 # The fetch definitions already under a transfer's limits, by identity.
 Hash::Util::FieldHash::fieldhash(my %TIMED);
@@ -49,15 +53,22 @@ our $THEIRS;
 my $SOCKET_TIMEOUT = qr/Timed out while waiting for socket|Could not connect to .*timed out/i;
 
 # The transfer record a request carries: the fetch definition's mark, else
-# the call's own.
+# the call's own. A call by a link also sends the request that asks for the
+# link, which carries none: its record is the leg's, while one is on its way.
 # (ProjectNameContext $ctx, HashRef $fetchdef) -> HashRef|undef
 sub transfer_of {
   my ($ctx, $fetchdef) = @_;
-  for my $t ((ref $fetchdef eq 'HASH' ? $fetchdef->{transfer} : undef),
-    (ref $ctx ? ($ctx->{transfer}, ($ctx->{ctrl} ? $ctx->{ctrl}{transfer} : undef)) : ())) {
-    return $t if ref $t eq 'HASH';
-  }
-  return undef;
+  return $fetchdef->{transfer} if ref $fetchdef eq 'HASH' && ref $fetchdef->{transfer} eq 'HASH';
+  my $own = call_transfer($ctx);
+  return $own && 'link' eq ($own->{via} // '') && !$own->{leg} ? undef : $own;
+}
+
+# (ProjectNameContext $ctx) -> HashRef|undef
+sub call_transfer {
+  my ($ctx) = @_;
+  my ($found) = grep { ref $_ eq 'HASH' }
+    ref $ctx ? ($ctx->{transfer}, $ctx->{ctrl} ? $ctx->{ctrl}{transfer} : undef) : ();
+  return $found;
 }
 
 sub _binary_options {
@@ -161,19 +172,22 @@ sub declared_type {
 }
 
 # What a file answer must be before a byte of it is taken: uncoded where
-# `identity` holds, and of a type the operation declares. Its essence.
-# (ProjectNameContext $ctx, HashRef $headers, Bool $identity) -> Str
+# `identity` holds, and of a type the operation, or its link, declares. A link
+# that takes any type takes a file whose server states none. Its essence.
+# (ProjectNameContext $ctx, HashRef $headers, Bool $identity, Str? $linked) -> Str
 sub answered_file {
-  my ($ctx, $headers, $identity) = @_;
+  my ($ctx, $headers, $identity, $linked) = @_;
   my $coding = content_coding($headers);
   die $ctx->make_error('binary_type_unexpected', 'The server answered a file compressed '
     . "(content-encoding $coding), which a file transfer never decodes.")
     if '' ne $coding && $identity;
   my $type = essence(header_value($headers, 'content-type'));
+  my $point = defined $linked ? { response => { media => $linked } } : $ctx->{point};
   die $ctx->make_error('binary_type_unexpected', 'The server answered '
-    . ('' eq $type ? 'no media type' : $type) . ' where the operation declares '
-    . essence(ProjectNameHelpers::gpath($ctx->{point}, 'response.media')) . '.')
-    unless declared_type($ctx->{point}, $type);
+    . ('' eq $type ? 'no media type' : $type) . ' where the '
+    . (defined $linked ? 'link' : 'operation') . ' declares '
+    . essence(ProjectNameHelpers::gpath($point, 'response.media')) . '.')
+    unless '*/*' eq ($linked // '') || declared_type($point, $type);
   return $type;
 }
 
@@ -210,9 +224,10 @@ sub is_upload {
 # (ProjectNameContext $ctx) -> HashRef|undef
 sub transfer_moved {
   my ($ctx) = @_;
-  my $transfer = transfer_of($ctx);
+  my $transfer = call_transfer($ctx);
   return undef unless ref $transfer eq 'HASH';
   my %moved = (slot => '' . ($transfer->{slot} // ''), direction => '' . ($transfer->{direction} // ''));
+  $moved{via} = 'link' if 'link' eq ($transfer->{via} // '');
   # A stream handed to the caller is read after the record: it has no count.
   return { %moved, streamed => 1 } if $transfer->{streamed};
   my $bytes = $transfer->{count};
@@ -289,15 +304,33 @@ sub register_capability {
   return;
 }
 
+# What a link states as a header or a form field is a secret of its call too,
+# but for a media type, a short word, or a number whose name does not say so.
+# (ProjectNameContext $ctx, HashRef|undef $stated) -> undef
+sub register_stated {
+  my ($ctx, $stated) = @_;
+  my $add = ref $ctx && $ctx->{utility} ? $ctx->{utility}{clean_add_call} : undef;
+  return unless ref $add eq 'CODE' && ref $stated eq 'HASH';
+  for my $name (sort keys %$stated) {
+    my $value = '' . ($stated->{$name} // '');
+    my @held = grep {
+      secret_value($ctx, $name, $_, /\A\d+(?:\.\d+)?\z/ ? 9**9**9 : $STATED_LENGTH)
+    } split ' ', $value;
+    next unless @held;
+    $add->($ctx, $_) for $value, @held;
+  }
+  return;
+}
+
 # By its name, or as text too long for a word. A signed URL states plain values
 # too, such as `host` and `3600`, which a mask would hide wherever they occur.
-# (ProjectNameContext $ctx, Str $name, Str $value) -> Bool
+# (ProjectNameContext $ctx, Str $name, Str $value, Num? $length) -> Bool
 sub secret_value {
-  my ($ctx, $name, $value) = @_;
+  my ($ctx, $name, $value, $length) = @_;
   my $secret = $ctx->{utility}{clean_secret};
   return 1 if ref $secret eq 'CODE' && $secret->($ctx, $name, '');
   utf8::decode($value);
-  return $SECRET_LENGTH <= length $value && $value !~ /\s/ && $value !~ $MEDIA_TYPE ? 1 : 0;
+  return ($length // $SECRET_LENGTH) <= length $value && $value !~ /\s/ && $value !~ $MEDIA_TYPE ? 1 : 0;
 }
 
 # A Location an answer gives on another origin than the request's names a
@@ -330,24 +363,77 @@ sub _loopback {
   return (grep { $_ eq $u->{hostname} } @LOOPBACK) ? 1 : 0;
 }
 
+sub _host_listed {
+  my ($ctx, $u) = @_;
+  return (grep { $_ eq $u->{hostname} || $_ eq $u->{host} } transfer_hosts($ctx)) ? 1 : 0;
+}
+
+# Why a file transfer may not go from one URL to another by its scheme, each
+# given as parse_url reads it.
+# (HashRef|undef $from, HashRef|undef $to) -> Str|undef
+sub scheme_refusal {
+  my ($from, $to) = @_;
+  return 'it leaves http and https'
+    unless $to && ('http' eq $to->{scheme} || 'https' eq $to->{scheme});
+  return $from && 'https' eq $from->{scheme} && 'http' eq $to->{scheme} ? 'it leaves https for http' : undef;
+}
+
+# Why a file transfer may not reach a URL on another origin.
+# (ProjectNameContext $ctx, HashRef|undef $from, HashRef $to) -> Str|undef
+sub host_refusal {
+  my ($ctx, $from, $to) = @_;
+  my $listed = _host_listed($ctx, $to);
+  return "its host is not one the binary feature's hosts option names"
+    if !$listed && transfer_hosts($ctx);
+  return 'another origin is reached only over https'
+    if 'http' eq $to->{scheme} && !$listed && !($from && _loopback($from) && _loopback($to));
+  return undef;
+}
+
 # Why a file transfer may not take a redirect hop, or undef.
 # (ProjectNameContext $ctx, HashRef|undef $transfer, HashRef $fetchdef, Any $fromurl, Any $tourl) -> Str|undef
 sub hop_refusal {
   my ($ctx, $transfer, $fetchdef, $fromurl, $tourl) = @_;
   my $from = parse_url($fromurl);
   my $to = parse_url($tourl);
-  return 'it leaves http and https'
-    unless $to && ('http' eq $to->{scheme} || 'https' eq $to->{scheme});
-  return 'it leaves https for http' if 'https' eq $from->{scheme} && 'http' eq $to->{scheme};
-  return undef if _url_origin($from) eq _url_origin($to);
-  my @hosts = transfer_hosts($ctx);
-  my $listed = (grep { $_ eq $to->{hostname} || $_ eq $to->{host} } @hosts) ? 1 : 0;
+  my $scheme = scheme_refusal($from, $to);
+  return $scheme if defined $scheme || _url_origin($from) eq _url_origin($to);
   return 'an upload never follows a redirect to another origin'
-    if is_upload($transfer, $fetchdef) && !$listed;
-  return "its host is not one the binary feature's hosts option names" if @hosts && !$listed;
-  return 'another origin is reached only over https'
-    if 'http' eq $to->{scheme} && !$listed && !(_loopback($from) && _loopback($to));
-  return undef;
+    if is_upload($transfer, $fetchdef) && !_host_listed($ctx, $to);
+  return host_refusal($ctx, $from, $to);
+}
+
+# Why a file transfer may not go to the URL a link states, or undef. `$fromurl`
+# is the request that answered the link, where its URL can be read. An upload may
+# go to another origin: the API's own answer names it.
+# (ProjectNameContext $ctx, Any $fromurl, Str $tourl) -> Str|undef
+sub link_refusal {
+  my ($ctx, $fromurl, $tourl) = @_;
+  my $from = defined $fromurl ? parse_url($fromurl) : undef;
+  my $to = parse_url($tourl);
+  my $scheme = scheme_refusal($from, $to);
+  return $scheme if defined $scheme;
+  my ($user) = "$tourl" =~ m{\A[^:]*://([^/?#]*)@};
+  return 'it holds a user name or a password' if ($user // '') =~ /[^:]/;
+  return $from && _url_origin($from) eq _url_origin($to) ? undef : host_refusal($ctx, $from, $to);
+}
+
+# A match to compare. A number that was sent may since read as a string.
+sub _match_plain {
+  my ($value) = @_;
+  return { map { ($_ => _match_plain($value->{$_})) } keys %$value } if ref $value eq 'HASH';
+  return [map { _match_plain($_) } @$value] if ref $value eq 'ARRAY';
+  return ref $value ? $value : '' . ($value // '');
+}
+
+# Whether a token's match is the call's. The token that an error carries is a
+# cleaned copy, its match too.
+# (ProjectNameContext $ctx, Any $held, HashRef|undef $match) -> Bool
+sub same_match {
+  my ($ctx, $held, $match) = @_;
+  my ($token, @own) = map { $CANONICAL->encode(_match_plain($_ // {})) }
+    $held, $match, $ctx->{utility}{clean}->($ctx, $match // {});
+  return (grep { $_ eq $token } @own) ? 1 : 0;
 }
 
 # (ProjectNameContext $ctx, Int $status, Str $why) -> ProjectNameError

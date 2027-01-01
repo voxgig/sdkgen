@@ -506,7 +506,7 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
     return link if !url.is_a?(String) || url.empty? || PAGING_SCHEME.match?(link)
     bare = !PAGING_ORIGIN.match?(url)
     from = URI(bare ? PAGING_HOLDER + (url.start_with?("/") ? "" : "/") + url : url)
-    out = from.merge(link)
+    out = ProjectNameUtilities.joined(from, link)
     home = bare || !own.is_a?(String) || own.empty? ? ProjectNameUtilities.origin_of(from.to_s) : own
     return out.to_s.sub(/#.*\z/, "") if ProjectNameUtilities.origin_of(out.to_s) != home
     out.path + (out.query.nil? ? "" : "?" + out.query)

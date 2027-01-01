@@ -194,10 +194,10 @@ sub names_in {
     map { placed('query', $_->[0]) } path_query($path));
 }
 
-# The names a call passes itself: in its headers, in the header and cookie
-# arguments its operation declares, and in the query of a direct call or of the
-# path. A query argument gives way to the client's credential: the types name
-# it, so a call may pass a placeholder there.
+# The names a call passes itself: in its headers, its declared header and cookie
+# arguments, the query of a direct call or of the path, and the headers that its
+# link states. A query argument gives way to the client's credential: the types
+# name it, so a call may pass a placeholder there.
 # (ProjectNameContext $ctx) -> Str list
 sub own_names {
   my ($ctx) = @_;
@@ -205,7 +205,8 @@ sub own_names {
   return ((map { placed('header', $_->[1]) } carried_args($ctx, 'header')),
     cookie_names(map { @{ cookie_keep(cookie_pair(@$_[1, 2]), {}) } } carried_args($ctx, 'cookie')),
     names_in(ref $ctx->{ctrl} ? $ctx->{ctrl}{headers} : undef, ProjectNameHelpers::gp($direct, 'query'),
-      ProjectNameHelpers::gp($direct, 'path') // ProjectNameHelpers::gp($ctx->{point}, 'orig')));
+      ProjectNameHelpers::gp($direct, 'path') // ProjectNameHelpers::gp($ctx->{point}, 'orig')),
+    names_in(ProjectNameHelpers::gp($direct, 'headers')));
 }
 
 # (ProjectNameContext $ctx) -> Str list

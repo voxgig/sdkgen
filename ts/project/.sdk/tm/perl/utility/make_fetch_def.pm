@@ -17,6 +17,7 @@ require(Cwd::abs_path("$__dir/binary.pm"));
 require(Cwd::abs_path("$__dir/param.pm"));
 require(Cwd::abs_path("$__dir/plain.pm"));
 require(Cwd::abs_path("$__dir/prepare_headers.pm"));
+require(Cwd::abs_path("$__dir/transfer.pm"));
 
 package ProjectNameUtilities;
 
@@ -26,7 +27,7 @@ our %REGISTRY;
 # reader: a coderef answering the next chunk, undef at the end, which
 # HTTP::Tiny takes as `content`. Sized where every part is, and opened again
 # for another attempt only where every source can be read again.
-sub _plan_body {
+sub plan_body {
   my ($ctx, $plan, $fetchdef) = @_;
   $fetchdef->{body} = $plan->open($ctx);
   my $headers = Voxgig::Struct::ismap($fetchdef->{headers}) ? $fetchdef->{headers} : {};
@@ -104,10 +105,10 @@ $REGISTRY{make_fetch_def} = sub {
     'method' => $spec->{method},
     'headers' => $spec->{headers},
   };
-  $fetchdef->{transfer} = $ctx->{transfer} if ref $ctx->{transfer} eq 'HASH';
+  my $transfer = transfer_of($ctx);
+  $fetchdef->{transfer} = $transfer if ref $transfer eq 'HASH';
 
   # The core read, without the binary feature, asks for the bytes as stored.
-  my $transfer = $ctx->{transfer};
   if (ref $transfer eq 'HASH' && 'read' eq ($transfer->{direction} // '')
     && ref $transfer->{receive} ne 'CODE') {
     my $headers = Voxgig::Struct::ismap($fetchdef->{headers}) ? $fetchdef->{headers} : {};
@@ -120,7 +121,7 @@ $REGISTRY{make_fetch_def} = sub {
   if (Scalar::Util::blessed($body) && $body->isa('ProjectNameBodyPlan')) {
     return (undef, $ctx->make_error('binary_source_spent', 'A stream source is read once, and '
       . 'this one has been: build a new one to send it again.')) if $body->spent;
-    _plan_body($ctx, $body, $fetchdef);
+    plan_body($ctx, $body, $fetchdef);
   }
   elsif (ProjectNameHelpers::given($body)) {
     my ($sent, $refused) = request_body($ctx->{point}, $body);

@@ -207,11 +207,13 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
 
   # A body the transport could not read as JSON passes through, for the operation to report.
   # A body that declares another type than JSON, or is too long, passes by unread.
+  # An answer that says when to ask again is none for the request that does.
   def _cacheable(res)
     return false unless res.is_a?(Hash)
     return false if true == res["unreadable"]
     status = res["status"]
     return false unless status.is_a?(Numeric) && status >= 200 && status < 300
+    return false if status == 202 && !ProjectNameUtilities.header_value(res["headers"], "retry-after").empty?
     return false if res["body"].is_a?(String) && res["body"].bytesize > _size_max
     _json(res)
   end

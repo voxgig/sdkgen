@@ -570,7 +570,7 @@ end
 
 ---@param text string
 ---@return string
-local function unescaped(text)
+function helpers.unescaped(text)
   return (string.gsub(text, "%%(%x%x)", function(hex) return string.char(tonumber(hex, 16)) end))
 end
 
@@ -582,7 +582,7 @@ local function path_query(path)
   local out = {}
   for pair in string.gmatch(string.sub(query, 2), "[^&]+") do
     local name, value = parted(pair)
-    out[#out + 1] = { unescaped(name), value }
+    out[#out + 1] = { helpers.unescaped(name), value }
   end
   return out
 end
@@ -632,16 +632,19 @@ function helpers.carried_args(ctx, kind)
 end
 
 
--- The names a call passes itself, as a set: in its headers, in the header and
--- cookie arguments its operation declares, and in the query of a direct call or
--- of the path. A query argument gives way to the client's credential: the types
--- name it, so a call may pass a placeholder there.
+-- The names a call passes itself, as a set: in its headers, its declared header
+-- and cookie arguments, the query of a direct call or of the path, and the
+-- headers that its link states. A query argument gives way to the client's
+-- credential: the types name it, so a call may pass a placeholder there.
 ---@param ctx ProjectNameContext
 ---@return table<string, boolean>
 function helpers.own_names(ctx)
   local direct = type(ctx.out) == "table" and ctx.out.direct or {}
   local path = direct.path ~= nil and direct.path or vs.getprop(ctx.point, "orig")
   local own = names_in(type(ctx.ctrl) == "table" and ctx.ctrl.headers or nil, direct.query, path)
+  for name in pairs(names_in(direct.headers, nil, nil)) do
+    own[name] = true
+  end
   for _, where in ipairs({ "header", "cookie" }) do
     for _, arg in ipairs(helpers.carried_args(ctx, where)) do
       if where == "cookie" then
@@ -786,7 +789,7 @@ function helpers.register_caller(ctx, own)
   for _, cookie in ipairs(helpers.sent_cookies(spec.headers, {})) do
     local name, value = parted(cookie)
     add("cookie", name, value)
-    add("cookie", name, unescaped(value))
+    add("cookie", name, helpers.unescaped(value))
   end
   local resolves = optionmod.feature_option(ctx, "secrets", "active") == true
   for name, val in pairs(type(spec.query) == "table" and spec.query or {}) do
@@ -810,7 +813,7 @@ function helpers.register_query(ctx, url, params)
       add("query", name, vs.getprop(params, param))
     else
       add("query", name, value)
-      add("query", name, unescaped(value))
+      add("query", name, helpers.unescaped(value))
     end
   end
 end
