@@ -113,8 +113,8 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
 #   3. COMPLETENESS: every block is partitioned into exactly one of
 #      {executed, compiled-nonrunnable, compiled-session, illustration} and
 #      the test asserts total == executed + compiled + session + illustration.
-#      A block that drives an upload session is compiled only: the mock
-#      answers no upload session. "illustration" is a NARROW
+#      A block that drives an entity which is an upload session is compiled
+#      only: the mock answers no such session. "illustration" is a NARROW
 #      explicit class — a non-runnable block whose every top-level statement is
 #      an import, a signature stub, a bare reference, or a literal assignment (a
 #      pure signature/table snippet). It can never absorb a runnable example: a
@@ -943,7 +943,7 @@ def _completeness_gate(label, blocks):
         + str(compiled + session) + " illustration=" + str(illustration)
         + _NL + "[readme-examples] " + label + " executed blocks: "
         + (", ".join(str(n) for n in ran) or "none")
-        + ("" if not checked else "; compiled only, as the mock answers no upload session: "
+        + ("" if not checked else "; compiled only, as the mock answers no entity that is an upload session: "
            + ", ".join(str(n) for n in checked))
     )
 

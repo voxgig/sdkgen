@@ -52,11 +52,7 @@ const Entity = cmp(function Entity(props: any) {
   // The entity's binary slots, by name; '' is its own bytes, reached with no name.
   const slots = entitySlots(entity, linkedSlotOptions(model, target))
   const session = entitySession(entity)
-  const slotDefs = Object.fromEntries(slots.map((slot: any) => [slot.name, {
-    action: slot.action,
-    ...(null == slot.read ? {} : { read: slot.read }),
-    ...(null == slot.write ? {} : { write: slot.write }),
-  }]))
+  const slotDefs = Object.fromEntries(slots.map(({ name, ...def }: any) => [name, def]))
   const named = slots.map((slot: any) => slot.name).filter((name: string) => '' !== name)
   const slotType = 'Literal[' + named.map((name: string) => JSON.stringify(name)).join(', ') + ']'
   const slotParam = 0 === named.length ? '' : named.length < slots.length ?

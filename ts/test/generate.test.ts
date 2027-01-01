@@ -664,7 +664,8 @@ describe('generate', () => {
       strictEqual(speaks, null != plugin['session-google'].def[target], target)
       // Neither a dialect that no SDK knows nor one stated of a read makes one.
       deepStrictEqual({
-        source: ['graph', 'google'].filter((name) => files.some(([path]) => path.includes('/session-' + name + '/'))),
+        source: ['graph', 'google'].filter((name) =>
+          files.some(([path]) => path.replace(/_/g, '-').includes('/session-' + name + '/'))),
         slots: slots.filter((name) => said.includes('\n| `' + name + '` | ')),
       }, speaks ? { source: ['graph', 'google'], slots: ['content', 'draft', 'film', 'intake', 'sound'] } :
         { source: [], slots: ['content'] }, target)
@@ -691,17 +692,21 @@ describe('generate', () => {
   // The fixture has no operation that takes a form.
   test('a link that takes its file in a form brings the encoder of one, where a target moves a file by a link', async () => {
     const formless = INDIRECT_MODEL.replace(', fields: "upload.fields"', '').replace(', file: "content"', '')
+    // The index names each codec beside its encoder.
     const encodes = async (target: string, model: string) => {
       const codecs = Object.entries(await generate([target], undefined, model))
         .filter(([path]) => path.includes('/utility/codec/'))
-      return [codecs.some(([path, text]) => /\/index\.\w+$/.test(path) && /multipart: *encodeMultipart/i.test(text)),
-        codecs.some(([path]) => /\/multipart_?codec\./i.test(path))]
+      return [codecs.some(([path, text]) => /\/(index|__init__)\.\w+$/.test(path) &&
+        /multipart['"]?: *encode_?multipart/i.test(text)), codecs.some(([path]) => /\/multipart_?codec\./i.test(path))]
     }
-    for (const target of ['ts', 'js', 'go']) {
+    for (const target of ['ts', 'js', 'go', 'py']) {
       deepStrictEqual([await encodes(target, INDIRECT_MODEL), await encodes(target, formless)],
         [[true, true], [false, false]], target)
     }
-    ok(!Object.keys(await generate(['py'], undefined, INDIRECT_MODEL)).some((path) => /multipart/i.test(path)))
+    const { def } = makeModel(['ts'], undefined, '', ['test', 'log', 'binary']).main[KIT].feature.binary.plugin.indirect
+    const without = sdkTargets().find((target) => null == def[target])
+    deepStrictEqual(null == without ? [] : Object.keys(await generate([without], undefined, INDIRECT_MODEL))
+      .filter((path) => /multipart/i.test(path)), [])
   })
 
 
