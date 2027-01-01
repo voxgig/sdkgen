@@ -5,6 +5,7 @@ import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import JAVAPACKAGE.core.BinaryMock;
 import JAVAPACKAGE.core.Response;
 import JAVAPACKAGE.feature.BinaryFeature;
 import JAVAPACKAGE.utility.Transfer;
@@ -131,13 +132,13 @@ public final class RufhPlugin implements BinaryFeature.Dialect, BinaryFeature.Li
   }
 
   @Override
-  public BinaryFeature.FarAsked farAsked(String method, Map<String, String> headers) {
-    return "PATCH".equals(method) ? new BinaryFeature.FarAsked("append", offsetOf(headers))
-        : new BinaryFeature.FarAsked("HEAD".equals(method) ? "offset" : "abandon", -1);
+  public BinaryMock.Asked farAsked(String method, Map<String, String> headers) {
+    return "PATCH".equals(method) ? new BinaryMock.Asked("append", offsetOf(headers))
+        : new BinaryMock.Asked("HEAD".equals(method) ? "offset" : "abandon", -1);
   }
 
   @Override
-  public BinaryFeature.FarAnswer farAnswer(BinaryFeature.FarHeld held) {
+  public BinaryMock.Answer farAnswer(BinaryMock.Held held) {
     Map<String, Object> headers = new LinkedHashMap<>(offsetHeaders());
     if (!"abandon".equals(held.phase())) {
       headers.put("upload-offset", String.valueOf(held.offset()));
@@ -146,7 +147,7 @@ public final class RufhPlugin implements BinaryFeature.Dialect, BinaryFeature.Li
     if ("offset".equals(held.phase()) && held.size() != null) {
       headers.put("upload-length", String.valueOf(held.size()));
     }
-    return new BinaryFeature.FarAnswer(
+    return new BinaryMock.Answer(
         "append".equals(held.phase()) && held.complete() ? 200 : 204, headers, null);
   }
 }

@@ -4,6 +4,7 @@ import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import JAVAPACKAGE.core.BinaryMock;
 import JAVAPACKAGE.core.Response;
 import JAVAPACKAGE.feature.BinaryFeature;
 import JAVAPACKAGE.utility.Transfer;
@@ -100,20 +101,20 @@ public final class GooglePlugin implements BinaryFeature.LinkDialect {
   }
 
   @Override
-  public BinaryFeature.FarAsked farAsked(String method, Map<String, String> headers) {
+  public BinaryMock.Asked farAsked(String method, Map<String, String> headers) {
     String range = Response.headerValue(headers, "content-range");
     Matcher start = START.matcher(range);
-    return "DELETE".equals(method) ? new BinaryFeature.FarAsked("abandon", -1)
-        : start.matches() ? new BinaryFeature.FarAsked("append", Long.parseLong(start.group(1)))
-        : range.endsWith("/0") ? new BinaryFeature.FarAsked("append", 0)
-        : new BinaryFeature.FarAsked("offset", -1);
+    return "DELETE".equals(method) ? new BinaryMock.Asked("abandon", -1)
+        : start.matches() ? new BinaryMock.Asked("append", Long.parseLong(start.group(1)))
+        : range.endsWith("/0") ? new BinaryMock.Asked("append", 0)
+        : new BinaryMock.Asked("offset", -1);
   }
 
   @Override
-  public BinaryFeature.FarAnswer farAnswer(BinaryFeature.FarHeld held) {
-    return "abandon".equals(held.phase()) ? new BinaryFeature.FarAnswer(499, Map.of(), null)
-        : held.complete() ? new BinaryFeature.FarAnswer(200, Map.of(), held.record())
-        : new BinaryFeature.FarAnswer(PARTIAL, 0 == held.offset() ? Map.of()
+  public BinaryMock.Answer farAnswer(BinaryMock.Held held) {
+    return "abandon".equals(held.phase()) ? new BinaryMock.Answer(499, Map.of(), null)
+        : held.complete() ? new BinaryMock.Answer(200, Map.of(), held.record())
+        : new BinaryMock.Answer(PARTIAL, 0 == held.offset() ? Map.of()
             : Map.of("range", "bytes=0-" + (held.offset() - 1)), null);
   }
 }

@@ -23,6 +23,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import JAVAPACKAGE.core.BinaryDelegate;
+import JAVAPACKAGE.core.BinaryMock;
 import JAVAPACKAGE.core.BinarySourceBase;
 import JAVAPACKAGE.core.Config;
 import JAVAPACKAGE.core.Context;
@@ -222,7 +223,12 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
   }
 
   /** An upload session dialect spoken at a URL that an answer hands out. */
-  public interface LinkDialect extends Protocol {
+  public interface LinkDialect extends Protocol, BinaryMock.SessionFar {
+    @Override
+    default boolean signals() {
+      return false;
+    }
+
     Asked offset(Long size);
 
     Asked append(long offset, long length, Long size, boolean last);
@@ -258,24 +264,12 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
     default boolean partial(int status) {
       return false;
     }
-
-    /** The far end of a session, as a mock plays it: what a request asks of it. */
-    FarAsked farAsked(String method, Map<String, String> headers);
-
-    FarAnswer farAnswer(FarHeld held);
   }
 
-  /** A phase is `offset`, `append` or `abandon`; an append starts at its offset. */
-  public record FarAsked(String phase, long offset) {}
-
-  /**
-   * A session as its far end holds it when it answers. `record` is what one
-   * that is complete answers with.
-   */
-  public record FarHeld(String phase, long offset, Long size, boolean complete, String expires,
-      Object record) {}
-
-  public record FarAnswer(int status, Map<String, Object> headers, Object json) {}
+  /** The plugin of uploads in parts. */
+  public interface Parts extends Plugin {
+    BinaryMock.PartsFar far();
+  }
 
   /** The digest plugin: SHA-256 and SHA-512. */
   public interface Digests extends Plugin {
@@ -405,6 +399,18 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
   private Indirect indirect() {
     Plugin plugin = this.plugins.get("indirect");
     return plugin instanceof Indirect ? (Indirect) plugin : null;
+  }
+
+  @Override
+  public BinaryMock.SessionFar spoken(Object dialect) {
+    Plugin plugin = this.plugins.get(BinarySession.plugin(dialect));
+    return plugin instanceof LinkDialect ? (LinkDialect) plugin : null;
+  }
+
+  @Override
+  public BinaryMock.PartsFar parts() {
+    Plugin plugin = this.plugins.get(BinarySession.PARTS_PLUGIN);
+    return plugin instanceof Parts ? ((Parts) plugin).far() : null;
   }
 
   /** The driver of this client's upload sessions. */

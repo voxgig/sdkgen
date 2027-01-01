@@ -66,6 +66,8 @@ public final class BinarySession {
   // The codes of what the SDK itself refuses, which no second try mends.
   private static final Pattern REFUSAL = Pattern.compile("^(?:binary|cost|fetch|hmac|spec|url)_.*");
 
+  public static final String PARTS_PLUGIN = "session-parts";
+
   // What the path of a value holds before a name, where the value is a header's.
   public static final String HEADER = "header:";
 

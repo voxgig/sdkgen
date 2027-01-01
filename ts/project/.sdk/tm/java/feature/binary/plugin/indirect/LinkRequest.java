@@ -27,6 +27,7 @@ import JAVAPACKAGE.core.Spec;
 import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.feature.binary.BinarySession;
 import JAVAPACKAGE.utility.Fetcher;
+import JAVAPACKAGE.utility.Media;
 import JAVAPACKAGE.utility.Option;
 import JAVAPACKAGE.utility.Origin;
 import JAVAPACKAGE.utility.Plain;
@@ -62,8 +63,7 @@ final class LinkRequest {
   record End(long at, boolean lasting) {
 
     String text() {
-      return DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ROOT)
-          .withZone(ZoneOffset.UTC).format(Instant.ofEpochMilli(this.at));
+      return Media.timeText(this.at);
     }
 
     boolean before(long ms) {

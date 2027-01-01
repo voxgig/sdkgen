@@ -80,6 +80,12 @@ public interface BinaryDelegate {
   /** The active plugin that moves files by links, or null. */
   Links links();
 
+  /** What plays a session dialect's far end in the mock, or null where none speaks it at a link. */
+  BinaryMock.SessionFar spoken(Object dialect);
+
+  /** What plays the far end of uploads in parts there, or null. */
+  BinaryMock.PartsFar parts();
+
   byte[] bytes(Call call, Map<String, Object> opts, Map<String, Object> ctrl);
 
   java.io.InputStream stream(Call call, Map<String, Object> opts, Map<String, Object> ctrl);

@@ -3,6 +3,7 @@ package JAVAPACKAGE.feature.binary.plugin.session_tus;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+import JAVAPACKAGE.core.BinaryMock;
 import JAVAPACKAGE.feature.BinaryFeature;
 import JAVAPACKAGE.utility.Transfer;
 
@@ -83,13 +84,13 @@ public final class TusPlugin implements BinaryFeature.Dialect, BinaryFeature.Lin
   }
 
   @Override
-  public BinaryFeature.FarAsked farAsked(String method, Map<String, String> headers) {
-    return "PATCH".equals(method) ? new BinaryFeature.FarAsked("append", offsetOf(headers))
-        : new BinaryFeature.FarAsked("HEAD".equals(method) ? "offset" : "abandon", -1);
+  public BinaryMock.Asked farAsked(String method, Map<String, String> headers) {
+    return "PATCH".equals(method) ? new BinaryMock.Asked("append", offsetOf(headers))
+        : new BinaryMock.Asked("HEAD".equals(method) ? "offset" : "abandon", -1);
   }
 
   @Override
-  public BinaryFeature.FarAnswer farAnswer(BinaryFeature.FarHeld held) {
+  public BinaryMock.Answer farAnswer(BinaryMock.Held held) {
     Map<String, Object> headers = new LinkedHashMap<>(offsetHeaders());
     if (!"abandon".equals(held.phase())) {
       headers.put("upload-offset", String.valueOf(held.offset()));
@@ -98,6 +99,6 @@ public final class TusPlugin implements BinaryFeature.Dialect, BinaryFeature.Lin
     if (asked && held.size() != null) {
       headers.put("upload-length", String.valueOf(held.size()));
     }
-    return new BinaryFeature.FarAnswer(asked ? 200 : 204, headers, null);
+    return new BinaryMock.Answer(asked ? 200 : 204, headers, null);
   }
 }

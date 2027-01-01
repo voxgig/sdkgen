@@ -6,6 +6,7 @@ import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import JAVAPACKAGE.core.BinaryMock;
 import JAVAPACKAGE.core.Response;
 import JAVAPACKAGE.feature.BinaryFeature;
 import JAVAPACKAGE.utility.Transfer;
@@ -120,26 +121,26 @@ public final class GraphPlugin implements BinaryFeature.LinkDialect {
   }
 
   @Override
-  public BinaryFeature.FarAsked farAsked(String method, Map<String, String> headers) {
-    return "GET".equals(method) ? new BinaryFeature.FarAsked("offset", -1)
-        : "DELETE".equals(method) ? new BinaryFeature.FarAsked("abandon", -1)
-        : new BinaryFeature.FarAsked("append", Transfer.contentRange(
+  public BinaryMock.Asked farAsked(String method, Map<String, String> headers) {
+    return "GET".equals(method) ? new BinaryMock.Asked("offset", -1)
+        : "DELETE".equals(method) ? new BinaryMock.Asked("abandon", -1)
+        : new BinaryMock.Asked("append", Transfer.contentRange(
             Response.headerValue(headers, "content-range"))[0]);
   }
 
   @Override
-  public BinaryFeature.FarAnswer farAnswer(BinaryFeature.FarHeld held) {
+  public BinaryMock.Answer farAnswer(BinaryMock.Held held) {
     boolean append = "append".equals(held.phase());
     if ("abandon".equals(held.phase())) {
-      return new BinaryFeature.FarAnswer(204, Map.of(), null);
+      return new BinaryMock.Answer(204, Map.of(), null);
     }
     if (held.complete()) {
-      return new BinaryFeature.FarAnswer(append ? 201 : 404, Map.of(),
+      return new BinaryMock.Answer(append ? 201 : 404, Map.of(),
           append ? held.record() : null);
     }
     Map<String, Object> json = new LinkedHashMap<>();
     json.put("expirationDateTime", held.expires());
     json.put("nextExpectedRanges", List.of(held.offset() + "-"));
-    return new BinaryFeature.FarAnswer(append ? 202 : 200, Map.of(), json);
+    return new BinaryMock.Answer(append ? 202 : 200, Map.of(), json);
   }
 }

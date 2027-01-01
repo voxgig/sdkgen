@@ -5,8 +5,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.time.DateTimeException;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -79,6 +81,12 @@ public final class Media {
   public static boolean isEventStream(int status, Object headers) {
     return status < 400 && 204 != status && 304 != status && "text/event-stream".equals(
         Transfer.essence(JAVAPACKAGE.core.Response.headerValue(headers, "content-type")));
+  }
+
+  /** A time in UTC to the millisecond, as an answer states one. */
+  public static String timeText(long at) {
+    return DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ROOT)
+        .withZone(ZoneOffset.UTC).format(Instant.ofEpochMilli(at));
   }
 
   /** RFC 9110 Retry-After in milliseconds: delay-seconds or an IMF-fixdate, else -1. */
