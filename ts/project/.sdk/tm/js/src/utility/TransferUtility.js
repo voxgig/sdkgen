@@ -23,7 +23,8 @@ const IDEMPOTENT = ['GET', 'HEAD', 'OPTIONS', 'PUT', 'DELETE', 'TRACE']
 
 const NULL_BODY_STATUS = [101, 103, 204, 205, 304]
 
-const TIMED = new WeakSet()
+/** @type {WeakMap<object, (clock: { moved?: () => void }) => void>} */
+const TIMED = new WeakMap()
 
 
 // The transfer record a request carries: the fetch definition's mark, else
@@ -752,8 +753,10 @@ function unseenPieces(transfer, body) {
  */
 async function timedTransfer(ctx, fetchdef, send, clock) {
   const { connect, idle } = transferLimits(ctx)
-  if (TIMED.has(fetchdef) || (0 >= connect && 0 >= idle) ||
+  const running = TIMED.get(fetchdef)
+  if (null != running || (0 >= connect && 0 >= idle) ||
     'function' !== typeof globalThis.AbortController) {
+    null != clock && running?.(clock)
     return send(fetchdef)
   }
 
@@ -802,13 +805,15 @@ async function timedTransfer(ctx, fetchdef, send, clock) {
   if ('function' === typeof fetchdef.reopen) {
     def.reopen = () => ticking(fetchdef.reopen(), moved, lapse, stopped)
   }
-  TIMED.add(def)
-  if (null != clock) {
-    clock.moved = moved
+  // The transport may sit below another clock's start: it tells that one then.
+  const hear = (/** @type {{ moved?: () => void }} */ teller) => {
+    teller.moved = moved
+    arm('connect')
   }
+  TIMED.set(def, hear)
 
-  const unseen = null == clock ? unseenPieces(transferOf(ctx, fetchdef), def.body) : 0
-  0 < unseen ? arm('idle', unseen, connect) : arm('connect')
+  const unseen = unseenPieces(transferOf(ctx, fetchdef), def.body)
+  null != clock ? hear(clock) : 0 < unseen ? arm('idle', unseen, connect) : arm('connect')
   /** @type {any} */
   let sent
   let res
