@@ -114,7 +114,7 @@ class ProjectNameBinaryLinkSession
             default => null,
         };
         if (null !== $why) {
-            throw $call['entity']->get_client()->get_root_ctx()->make_error('binary_source_refused', $why);
+            throw $feature->root($call)->make_error('binary_source_refused', $why);
         }
         return $link;
     }

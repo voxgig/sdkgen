@@ -1937,7 +1937,7 @@ class BinaryTest extends TestCase
 
     // A listener in a child process, as PHP serves nothing while it waits:
     // `early` declares a megabyte and closes after a part of it; `flood`
-    // sends its whole body at once.
+    // sends its whole body at once; `took` says whether each request came whole.
     private static function listener(string $kind): string
     {
         if (isset(self::$listeners[$kind])) {
@@ -1960,6 +1960,13 @@ class BinaryTest extends TestCase
                 if ('flood' === '{$kind}') {
                     fwrite(\$sock, "HTTP/1.1 200 OK\\r\\ncontent-type: " . {$media} . "\\r\\ncontent-length: {$cut}\\r\\nconnection: close\\r\\n\\r\\n");
                     fwrite(\$sock, substr(\$whole, 0, {$cut}));
+                } elseif ('took' === '{$kind}') {
+                    stream_set_timeout(\$sock, 2);
+                    \$body = (string)stream_get_contents(\$sock);
+                    \$size = preg_match('/^content-length: *(\\d+)/im', \$head, \$m) ? (int)\$m[1] : null;
+                    \$came = null === \$size ? str_ends_with(\$body, "\\r\\n0\\r\\n\\r\\n") : \$size <= strlen(\$body);
+                    fwrite(STDOUT, 'ASK ' . (\$came ? 'whole' : 'cut') . "\\n");
+                    fflush(STDOUT);
                 } else {
                     // A range is answered whole from its start; each asked start is reported.
                     \$start = preg_match('/\\r?\\nrange: *bytes=(\\d+)-/i', "\\n" . \$head, \$m) ? (int)\$m[1] : null;
@@ -2088,6 +2095,9 @@ class BinaryTest extends TestCase
         }
         if ([] !== $found['write']) {
             $names[] = 'H34 raw body';
+            if (self::has('stream')) {
+                $names[] = 'failed source';
+            }
         }
         $out = [];
         foreach ($names as $n) {
@@ -3400,6 +3410,21 @@ class BinaryTest extends TestCase
                 $this->redirected((string)($write['point']['body']['media'] ?? 'application/octet-stream'),
                     fn ($sdk, $source) => $sdk->{$write['accessor']}()->{$write['op']}(array_merge(
                         self::params($write['point']), $select, ['$body' => $source])));
+                return;
+            case 'failed source':
+                // A request that the far end takes for a whole one stores a file cut short.
+                self::listener('took');
+                self::asks('took');
+                $sdk = $client(self::listener('took'));
+                foreach ([[], ['size' => self::BIG]] as $opts) {
+                    $pieces = (function (): \Generator {
+                        yield str_repeat('x', 200000);
+                        throw new \RuntimeException('lost');
+                    })();
+                    $this->assertSame('binary_source_refused', self::refused(fn () =>
+                        self::h($sdk, self::writeSlot())->put($sdk->binary()->stream($pieces, $opts)))->sdk_code);
+                }
+                $this->assertSame(['cut', 'cut'], self::asks('took'));
                 return;
         }
         throw new \LogicException('no transport case ' . $name);

@@ -575,8 +575,9 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
         return $call['entity'];
     }
 
-    // The context that a refusal is made in: a call without an entity names its own.
-    private function root(array $call): ProjectNameContext
+    // The context that a refusal is made in, and a token checked: a call without an
+    // entity, and one by a link of the caller's own, name theirs.
+    public function root(array $call): ProjectNameContext
     {
         return $call['ctx'] ?? $call['entity']->get_client()->get_root_ctx();
     }

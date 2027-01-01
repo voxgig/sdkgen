@@ -73,7 +73,7 @@ class ProjectNameBinaryLinkCall
 
     private function root(): ProjectNameContext
     {
-        return $this->call['entity']->get_client()->get_root_ctx();
+        return $this->feature->root($this->call);
     }
 
     // What a write was handed, checked before a link to it is asked for. Null where
@@ -154,8 +154,8 @@ class ProjectNameBinaryLinkCall
         ['entity' => $entity, 'op' => $op, 'select' => $select, 'filed' => $filed] = $this->call;
         $args = $opts['args'] ?? null;
         if (null !== $args && (!is_array($args) || ([] !== $args && array_is_list($args)))) {
-            throw $this->root()->make_error('request_args_invalid', 'The args option is a plain object: the fields ' .
-                'that the operation which answers the link takes.');
+            throw $this->root()->make_error('request_args_invalid', 'The args option is an associative array: ' .
+                'the fields that the operation which answers the link takes.');
         }
         $transfer = $this->transfer;
         $transfer['via'] = 'link';
@@ -227,9 +227,10 @@ class ProjectNameBinaryLinkCall
     // allow options as direct() is.
     private function alone(?array $ctrl): void
     {
-        $root = $this->root();
+        $owner = $this->call['entity'];
+        $root = $owner->get_client()->get_root_ctx();
         ProjectNameBinaryLinkRequest::directAllowed($root);
-        $this->transfer['owner'] = $this->call['entity'];
+        $this->transfer['owner'] = $owner;
         $this->transfer['again'] = $this->again(...);
         ProjectNameBinaryLinkRequest::hookless($root, $ctrl, $this->transfer, function (ProjectNameContext $ctx): void {
             if (isset($this->transfer['ifMatch']) || isset($this->transfer['ifNoneMatch'])) {
@@ -463,7 +464,7 @@ class ProjectNameBinaryLinkCall
         $named = $fact['headers'] ?? null;
         $form = $this->writes() && !isset($fact['session']) ?
             self::formOf($stated($fact['fields'] ?? null), $send['file'] ?? null) : null;
-        $method = $stated($fact['method'] ?? null) ?: $send['method'] ??
+        $method = $stated($fact['method'] ?? null) ?: ($send['method'] ?? null) ?:
             (!$this->writes() ? 'GET' : (null === $form ? 'PUT' : 'POST'));
         return [
             'url' => ProjectNameBinaryLinkRequest::urlOf($ctx, $url, $base),
@@ -497,7 +498,7 @@ class ProjectNameBinaryLinkCall
     {
         $this->links++;
         $this->link = $link;
-        $this->transfer['media'] = $link['fact']['media'] ?? '*/*';
+        $this->transfer['media'] = ($link['fact']['media'] ?? null) ?: '*/*';
         $this->transfer['digest'] = $link['digest'] ?? null;
     }
 
@@ -676,7 +677,7 @@ class ProjectNameBinaryLinkCall
     // Null where the link states no field, and names none for the file.
     private static function formOf(mixed $stated, ?string $named): ?array
     {
-        $file = $named ?? self::FORM_FILE;
+        $file = $named ?: self::FORM_FILE;
         $fields = array_filter(ProjectNamePlain::nameMap($stated) ?? [],
             fn (mixed $value, int|string $name): bool => null !== $value && $file !== (string)$name,
             ARRAY_FILTER_USE_BOTH);
@@ -950,7 +951,7 @@ class ProjectNameBinaryLink implements \JsonSerializable
         }
         return [
             'url' => $this->url, 'from' => ProjectNameBinaryLinkRequest::baseOf($ctx), 'fact' => $this->fact($dir),
-            'method' => 'read' === $dir ? 'GET' : strtoupper((string)($opts['method'] ?? 'PUT')),
+            'method' => 'read' === $dir ? 'GET' : strtoupper((string)(($opts['method'] ?? null) ?: 'PUT')),
             'headers' => ProjectNameBinaryLinkRequest::headerTexts($opts['headers'] ?? null),
             'form' => null, 'digest' => ProjectNameBinaryLinkCall::digestOf($opts['digest'] ?? null),
             'ends' => $session && null !== $this->ends ? ['at' => $this->ends, 'lasting' => false] : null,
@@ -966,7 +967,7 @@ class ProjectNameBinaryLink implements \JsonSerializable
     private function call(string $dir): array
     {
         return ['entity' => $this, 'slot' => '', 'op' => 'direct', 'select' => [], 'direction' => $dir,
-            'filed' => [], 'url' => $this->url];
+            'filed' => [], 'url' => $this->url, 'ctx' => $this->ctx];
     }
 }
 

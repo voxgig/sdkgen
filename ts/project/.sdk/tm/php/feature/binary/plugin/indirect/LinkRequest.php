@@ -136,6 +136,9 @@ class ProjectNameBinaryLinkRequest
     /** @return array{at: float, lasting: bool}|null */
     public static function endOf(mixed $stated): ?array
     {
+        if ($stated instanceof \DateTimeInterface) {
+            return ['at' => 1000 * (float)$stated->format('U.u'), 'lasting' => false];
+        }
         $text = trim(ProjectNamePlain::wireText($stated));
         if (1 !== preg_match('/^\d+(\.\d+)?\z/', $text)) {
             $at = self::timeOf($text);
