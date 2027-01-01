@@ -1371,7 +1371,8 @@ final class BinaryHardening {
       sent.put(late.group(1), BinaryTest.sha("sha-256", body));
       Thread.sleep(2000);
       one.getOutputStream().write(("HTTP/1.1 200 OK\r\ncontent-type: application/json"
-          + "\r\ncontent-length: 2\r\n\r\n{}").getBytes(StandardCharsets.ISO_8859_1));
+          + "\r\nconnection: close\r\ncontent-length: 2\r\n\r\n{}")
+          .getBytes(StandardCharsets.ISO_8859_1));
     }
     catch (Exception err) {
       // The client went first.
@@ -1773,12 +1774,15 @@ final class BinaryHardening {
 
       add.apply("a connection that is never made ends at the connect limit", () -> {
         String base = rawBase(BinaryHardening::mute).replace("http:", "https:");
-        for (boolean timed : new boolean[] {false, true}) {
-          if (timed && !featured("timeout")) {
+        for (List<String> on : List.of(List.<String>of(), List.of("timeout"),
+            List.of("retry", "timeout"))) {
+          if (!on.stream().allMatch(BinaryHardening::featured)) {
             continue;
           }
+          Map<String, Object> features = map();
+          on.forEach((name) -> features.put(name, map("active", true)));
           ProjectNameSDK sdk = at(base, map("connect", 300, "idle", 20000),
-              timed ? map("feature", map("timeout", map("active", true))) : map());
+              map("feature", features));
           List<Object> forms = new ArrayList<>(List.of(FILE));
           if (BinaryTest.has("stream")) {
             forms.add(sdk.binary.stream(new ByteArrayInputStream(FILE), map("size", FILE.length)));

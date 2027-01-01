@@ -18,12 +18,14 @@ import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.utility.Clean;
 import JAVAPACKAGE.utility.Fetcher;
 import JAVAPACKAGE.utility.ResultBody;
+import JAVAPACKAGE.utility.Transfer;
 
 // Per-request timeout. Wraps the active transport and races each attempt, its
 // answer's body included, against a deadline; if the deadline wins, the
 // request resolves to a `timeout` error instead of hanging. The inner
-// transport finishes on its own thread and its own copy of the call, and its
-// answer is let go, as the ts feature lets go of the losing racer's.
+// transport works on its own thread and its own copy of the call; past the
+// deadline its signal is done, and an answer that still comes is let go, as
+// the ts feature lets go of the losing racer's.
 public class TimeoutFeature extends BaseFeature {
 
   private SdkClient client;
@@ -58,9 +60,8 @@ public class TimeoutFeature extends BaseFeature {
       Utility.FetcherFn inner) {
 
     // A file transfer is bounded by its connect and idle limits instead.
-    if (JAVAPACKAGE.utility.Transfer.transferOf(ctx, fetchdef) != null) {
-      Object res = JAVAPACKAGE.utility.Transfer.timed(ctx, fetchdef,
-          (def) -> inner.fetch(ctx, url, def));
+    if (Transfer.transferOf(ctx, fetchdef) != null) {
+      Object res = Transfer.timed(ctx, fetchdef, (def) -> inner.fetch(ctx, url, def));
       if (res instanceof RuntimeException) {
         throw (RuntimeException) res;
       }
@@ -80,7 +81,9 @@ public class TimeoutFeature extends BaseFeature {
     final long start = now.getAsLong();
     final AtomicLong arrived = new AtomicLong(Long.MAX_VALUE);
     final Apart apart = new Apart(ctx, fetchdef);
-    final CompletableFuture<Void> lapse = new CompletableFuture<>();
+    final CompletableFuture<Void> lapse =
+        Transfer.following(FeatureOptions.fsignal(fetchdef));
+    apart.fetchdef.put("signal", lapse);
     CompletableFuture<Object> fut = CompletableFuture.supplyAsync(() -> {
       try {
         return ResultBody.readAhead(apart.ctx, inner.fetch(apart.ctx, url, apart.fetchdef), lapse);

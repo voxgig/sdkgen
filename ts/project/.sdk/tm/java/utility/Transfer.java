@@ -819,9 +819,10 @@ public final class Transfer {
    * connect ends there, as on a platform fetch. A blocking call cannot be
    * timed from inside: a watchdog thread interrupts the thread it holds and
    * closes the body, and the wrapper answers the expiry. The same watchdog
-   * polls the caller's signal, so a cancellation stops a body the server is
-   * not reading. Where no `told` is given, nothing tells how far a body held
-   * in memory has got, so its answer has the time that its bytes may take.
+   * polls the caller's signal, and the definition's own is done with either, so
+   * that a retry beneath ends as well. Where no `told` is given, nothing tells
+   * how far a body held in memory has got, so its answer has the time that its
+   * bytes may take.
    */
   public static Object timed(Context ctx, Map<String, Object> fetchdef,
       Function<Map<String, Object>, Object> send) {
@@ -834,14 +835,16 @@ public final class Transfer {
       ((TimedDef) fetchdef).clock.toldBy(told);
     }
     long[] limits = limits(ctx);
-    java.util.concurrent.Future<?> signal = ctx == null || ctx.ctrl == null ? null
-        : ctx.ctrl.signal;
+    Object given = fetchdef.get("signal");
+    Future<?> signal = given instanceof Future ? (Future<?>) given
+        : ctx == null || ctx.ctrl == null ? null : ctx.ctrl.signal;
     if (fetchdef instanceof TimedDef || (limits[0] <= 0 && limits[1] <= 0 && signal == null)) {
       return send.apply(fetchdef);
     }
     Clock clock = new Clock(ctx, limits[0], limits[1], signal);
 
     TimedDef def = new TimedDef(fetchdef, clock);
+    def.put("signal", clock.over);
     Object body = def.get("body");
     if (body instanceof InputStream) {
       def.put("body", clock.ticking((InputStream) body));
@@ -863,6 +866,7 @@ public final class Transfer {
       res = send.apply(def);
     }
     catch (RuntimeException err) {
+      clock.cancelled();
       SdkError expired = clock.sent();
       if (expired != null) {
         return expired;
@@ -895,12 +899,23 @@ public final class Transfer {
     return out;
   }
 
+  /** A signal of an exchange's own, which is done with the caller's as well. */
+  public static CompletableFuture<Void> following(Future<?> caller) {
+    return new CompletableFuture<>() {
+      @Override
+      public boolean isDone() {
+        return super.isDone() || (caller != null && caller.isDone());
+      }
+    };
+  }
+
   // The watchdog of one exchange.
   private static final class Clock {
     private final Context ctx;
     private final long connect;
     private final long idle;
-    private final java.util.concurrent.Future<?> signal;
+    private final Future<?> signal;
+    final CompletableFuture<Void> over;
     private ScheduledFuture<?> timer;
     private ScheduledFuture<?> poll;
     private volatile SdkError expired;
@@ -910,11 +925,12 @@ public final class Transfer {
     private boolean released;
     private boolean done;
 
-    Clock(Context ctx, long connect, long idle, java.util.concurrent.Future<?> signal) {
+    Clock(Context ctx, long connect, long idle, Future<?> signal) {
       this.ctx = ctx;
       this.connect = connect;
       this.idle = idle;
       this.signal = signal;
+      this.over = following(signal);
     }
 
     synchronized void start(long unseen) {
@@ -930,8 +946,10 @@ public final class Transfer {
       }
     }
 
-    private void cancelled() {
-      if (this.signal.isDone()) {
+    // Looked at by the watchdog, and once more where the send failed: it can see the
+    // caller's signal first.
+    void cancelled() {
+      if (this.signal != null && this.signal.isDone()) {
         fire(this.ctx == null ? new SdkError("request_aborted", "The request was cancelled.", null)
             : this.ctx.makeError("request_aborted", "The request was cancelled."));
       }
@@ -967,6 +985,7 @@ public final class Transfer {
         return;
       }
       this.expired = err;
+      this.over.complete(null);
       if (this.poll != null) {
         this.poll.cancel(false);
       }
