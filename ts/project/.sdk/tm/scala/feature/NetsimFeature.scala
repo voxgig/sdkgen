@@ -1,6 +1,5 @@
 package SCALAPACKAGE.feature
 
-import java.nio.charset.StandardCharsets
 import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
 import java.util.function.Supplier
 import SCALAPACKAGE.core.{Context, FetcherFn, SdkClient}
@@ -145,7 +144,7 @@ class NetsimFeature extends BaseFeature("netsim", "0.0.1", true) {
     out.put("status", java.lang.Integer.valueOf(status))
     out.put("statusText", "OK")
     out.put("json", js)
-    out.put("body", "not-used".getBytes(StandardCharsets.UTF_8))
+    out.put("body", Transfer.StandIn)
     out.put("headers", new LinkedHashMap[String, Object]())
     if (extra != null) out.putAll(extra)
     out

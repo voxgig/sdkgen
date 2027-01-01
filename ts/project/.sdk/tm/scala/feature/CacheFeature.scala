@@ -7,7 +7,7 @@ import java.util.function.Supplier
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import SCALAPACKAGE.core.{Context, FetcherFn, Response, SdkClient}
-import SCALAPACKAGE.utility.{Fetcher, Json, Media, Origin, Plain}
+import SCALAPACKAGE.utility.{Fetcher, Json, Media, Origin, Plain, Transfer}
 import SCALAPACKAGE.utility.struct.Struct
 
 // Response caching for safe (read) requests, per client: see the features
@@ -230,9 +230,10 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
 
   // A body the transport could not read as JSON passes through, for the operation to report.
   // A body that declares another type than JSON, or is too long, passes by unread.
+  // An answer that says when to ask again is none for the request that does.
   private def storable(res: Object): Boolean = {
     val status = FeatureOptions.fresStatus(res)
-    if (status < 200 || status >= 300) {
+    if (status < 200 || status >= 300 || (202 == status && "" != FeatureOptions.fresHeader(res, "retry-after"))) {
       return false
     }
     val rm = res.asInstanceOf[JMap[String, Object]]
@@ -285,8 +286,7 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
     out.put("statusText", snap.statusText)
     // Where the answer came from, which the cost feature checks before it reads a price.
     if (snap.url != null) out.put("url", snap.url)
-    out.put("body", if (snap.empty) null
-      else if (snap.text == null) "not-used".getBytes(StandardCharsets.UTF_8) else snap.text)
+    out.put("body", if (snap.empty) null else if (snap.text == null) Transfer.StandIn else snap.text)
     val js: Supplier[Object] = () => data
     out.put("json", js)
     out.put("headers", headers)

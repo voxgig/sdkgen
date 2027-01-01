@@ -1,6 +1,6 @@
 package SCALAPACKAGE.core
 
-import java.io.{ByteArrayInputStream, InputStream}
+import java.io.{ByteArrayInputStream, IOException, InputStream}
 import java.nio.charset.StandardCharsets
 import java.util.{LinkedHashMap, Map => JMap}
 import SCALAPACKAGE.utility.{Fetcher, Transfer}
@@ -128,8 +128,7 @@ final class BodyPlan(val parts: Seq[Object], val mediaType: String) {
 
   def refusal(ctx: Context): RuntimeException = BodyPlan.refusal(ctx, failure)
 
-  // Lets go of every reader an attempt opened and did not finish: a file
-  // closed, the caller's stream closed.
+  // Lets go of every attempt's reader: a file closed, the caller's stream closed.
   def release(): Unit = {
     synchronized { attempt += 1 }
     var in = opened.poll()
@@ -139,22 +138,26 @@ final class BodyPlan(val parts: Seq[Object], val mediaType: String) {
     }
   }
 
-  // One attempt's body, at constant memory: counted into the transfer, and
-  // stopped between chunks when the caller cancels.
-  def open(ctx: Context): InputStream = synchronized {
+  def open(ctx: Context): InputStream = open(ctx, ctx.transfer)
+
+  // One attempt's body, at constant memory, stopped between chunks when the
+  // caller cancels. Counts the bytes of its sources into the transfer, not those
+  // of a form around them.
+  def open(ctx: Context, transfer: JMap[String, Object]): InputStream = synchronized {
     attempt += 1
     val mine = attempt
-    val transfer = ctx.transfer
     if (transfer != null) {
       transfer.put("attempt", java.lang.Integer.valueOf(BodyPlan.num(transfer.get("attempt")).toInt + 1))
       transfer.put("count", java.lang.Long.valueOf(0L))
     }
     val plan = this
-    new InputStream {
+    val body = new InputStream {
       private val it = parts.iterator
-      private var current: InputStream = null
+      @volatile private var current: InputStream = null
+      private var sourced = false
+      @volatile private var closed = false
 
-      private def counted(n: Int): Int = {
+      private def counted(n: Int): Unit = {
         val report: () => Unit = plan.synchronized {
           if (transfer != null && 0 < n && mine == plan.attempt) {
             transfer.put("count", java.lang.Long.valueOf(BodyPlan.num(transfer.get("count")) + n))
@@ -168,7 +171,19 @@ final class BodyPlan(val parts: Seq[Object], val mediaType: String) {
         // The caller's callback runs outside the lock: one that waits never
         // holds up the call.
         if (report != null) report()
-        n
+      }
+
+      private def next(): InputStream = {
+        val part = it.next()
+        sourced = part.isInstanceOf[BinarySourceBase]
+        val in = part match {
+          case s: BinarySourceBase => s.open(ctx)
+          case b: Array[Byte] => new ByteArrayInputStream(b)
+          case _ => InputStream.nullInputStream()
+        }
+        current = in
+        if (closed) close()
+        in
       }
 
       override def read(): Int = {
@@ -176,38 +191,40 @@ final class BodyPlan(val parts: Seq[Object], val mediaType: String) {
         if (read(one, 0, 1) < 0) -1 else one(0) & 0xff
       }
 
-      override def read(buf: Array[Byte], off: Int, len: Int): Int =
+      override def read(buf: Array[Byte], off: Int, len: Int): Int = {
+        // A transport may read on after its answer, when the source is let go.
+        if (closed) throw new IOException("closed")
         try {
           if (ctx.ctrl != null && ctx.ctrl.cancelled) throw Control.abortedError(ctx)
           var got = -1
           while (got < 0) {
-            if (current == null) {
-              if (!it.hasNext) return -1
-              current = it.next() match {
-                case s: BinarySourceBase => s.open(ctx)
-                case b: Array[Byte] => new ByteArrayInputStream(b)
-                case _ => new ByteArrayInputStream(Array.emptyByteArray)
-              }
-              opened.add(current)
-            }
-            got = current.read(buf, off, len)
+            val held = current
+            val in = if (held != null) held else if (it.hasNext) next() else return -1
+            got = in.read(buf, off, len)
             if (got < 0) {
-              current.close()
-              opened.remove(current)
+              in.close()
               current = null
             }
             else if (0 == got && 0 < len) got = -1
           }
-          counted(got)
+          if (sourced) counted(got)
+          got
         }
         catch {
           case err: Throwable =>
             plan.synchronized { if (mine == plan.attempt) plan.failure = err }
             throw err
         }
+      }
 
-      override def close(): Unit = if (current != null) current.close()
+      override def close(): Unit = {
+        closed = true
+        val in = current
+        if (in != null) in.close()
+      }
     }
+    opened.add(body)
+    body
   }
 
   def describe(): JMap[String, Object] = {

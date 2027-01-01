@@ -36,29 +36,23 @@ class RbacFeature extends BaseFeature("rbac", "0.0.1", true) {
   override def prePoint(ctx: Context): Unit = {
     if (!this.active) return
 
-    val required = requiredPerm(ctx)
-    if (required == null) {
-      if (FeatureOptions.foptBool(this.options, "deny", false)) reject(ctx, "<default-deny>")
-      return
+    val asked = required(ctx)
+    val rules = asked.flatten
+    if (rules.size < asked.size && FeatureOptions.foptBool(this.options, "deny", false)) reject(ctx, "<default-deny>")
+    else if (rules.nonEmpty) {
+      def granted(name: String): Boolean = java.lang.Boolean.TRUE == this.granted.get(name)
+      (if (granted("*")) None else rules.find(rule => !granted(rule))) match {
+        case Some(missing) => reject(ctx, missing)
+        case None => track(ctx, rules.head, true)
+      }
     }
-
-    if ((java.lang.Boolean.TRUE == this.granted.get("*")) || (java.lang.Boolean.TRUE == this.granted.get(required))) {
-      track(ctx, required, true)
-      return
-    }
-
-    reject(ctx, required)
   }
 
-  private def requiredPerm(ctx: Context): String = {
+  // What the rules ask of each operation, none for one that has no rule.
+  private def required(ctx: Context): Seq[Option[String]] = {
     val rules = FeatureOptions.foptMap(this.options, "rules")
-    if (rules == null) return null
-
-    val it = Helpers.opKeys(ctx).iterator()
-    while (it.hasNext) {
-      rules.get(it.next()) match { case s: String => return s; case _ => }
-    }
-    null
+    Helpers.opsHeld(ctx).map(held => Helpers.opKeys(ctx, held).toArray.toSeq
+      .map(key => if (rules == null) null else rules.get(key)).collectFirst { case rule: String => rule })
   }
 
   private def reject(ctx: Context, required: String): Unit = {

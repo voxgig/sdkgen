@@ -11,7 +11,8 @@ import java.util.function.BiFunction
 
 import com.sun.net.httpserver.{HttpExchange, HttpServer}
 
-import SCALAPACKAGE.core.{BinarySource, Config, Context, Helpers, Operation, ProjectNameSDK, SdkEntity, SdkError}
+import SCALAPACKAGE.core.{BinarySource, BinarySourceBase, BodyPlan, Config, Context, Helpers, Operation, ProjectNameSDK,
+  SdkEntity, SdkError}
 
 object SdkCodecTestMain {
 
@@ -763,6 +764,8 @@ object CodecJoins {
     case "/up-out" => (307, Seq("Location" -> (other.base + "/up")), "")
     case "/up-in" => (307, Seq("Location" -> "/up-landed"), "")
     case "/far" => (302, Seq("Location" -> (other.base + "/far?sig=" + CAPABILITY)), "")
+    case "/dl-odd" => (302, Seq("Location" -> ("https://my_bucket.example.test/file?sig=" + CAPABILITY)), "")
+    case "/miscoded" => (503, Seq("Content-Type" -> "text/plain", "Content-Encoding" -> "gzip"), "no gzip at all")
     case _ => (200, Seq("Content-Type" -> "text/plain"), "BYTES")
   })
 
@@ -928,6 +931,27 @@ object CodecJoins {
         check(null != hop("https://a.test/x", "http://b.test/y", hosts = Seq("b.test")), "listed, but https to http")
         check(null != hop("https://a.test/x", "https://b.test/y", write = true), "an upload elsewhere")
       },
+      // java.net.URI reads no host of such a name, and its client takes no such URI.
+      add("O9 a host that the client does not reach is refused without its URL") {
+        for (hosts <- Seq(Nil, Seq("my_bucket.example.test"), Seq("null"))) {
+          val client = if (hosts.isEmpty) live() else live("hosts" -> java.util.List.of(hosts*))
+          val ctx = ctxOf(client, "load")
+          val err = refused(ctx.utility.fetcher(ctx, api.base + "/dl-odd",
+            om("method" -> "GET", "transfer" -> om("direction" -> "read"))))
+          same("code", "binary_redirect_refused", err.code)
+          check(err.msg.contains("its host is one that Java's HTTP client does not reach"), err.msg)
+          val masked = String.valueOf(ctx.utility.clean(ctx, "at sig=" + CAPABILITY))
+          check(!masked.contains(CAPABILITY), "its URL is no secret of the call")
+          refusedCount += 1
+        }
+        same("arrivals", Seq("/dl-odd", "/dl-odd", "/dl-odd"), api.paths)
+      },
+      add("O10 an error answer that is not coded as it says is the SDK's own failure") {
+        val err = try { fetch(live(), api.base + "/miscoded", om("method" -> "GET"), om("response" -> om("kind" -> "raw"))); null }
+          catch { case e: Throwable => e }
+        check(err.isInstanceOf[RuntimeException] && err.getMessage.startsWith("fetch: response body is not valid gzip data"),
+          String.valueOf(err))
+      },
     )
   }
 
@@ -999,6 +1023,54 @@ object CodecJoins {
         val err = refused(ctx3.utility.fetcher(ctx3, limitsBase + "/silent", om("method" -> "GET")))
         same("code", "timeout", err.code)
         same("kind", "none", timeoutOf(err))
+      },
+      add("L8 a byte that goes after the answer begins no limit") {
+        var sent: java.io.InputStream = null
+        val res = Transfer.timed(ctxOf(client("idle" -> I(100)), "load"), om("method" -> "PUT",
+          "body" -> stream(new Array[Byte](9)), "transfer" -> om("direction" -> "write")), (_, fetchdef) => {
+            sent = fetchdef.get("body").asInstanceOf[java.io.InputStream]
+            om("status" -> I(200), "body" -> stream(new Array[Byte](4)))
+          })
+        same("sent", I(0), I(sent.read()))
+        Thread.sleep(400)
+        same("read", I(4), I(bytesOf(Helpers.toMapAny(res).get("body")).length))
+      },
+      add("L9 a body whose request has ended opens its source no more") {
+        var opened = 0
+        val source = new BinarySourceBase(null, null) {
+          def kind: String = "bytes"
+          def size: Long = 4L
+          def replayable: Boolean = true
+          def open(ctx: Context): java.io.InputStream = { opened += 1; stream(new Array[Byte](4)) }
+        }
+        val plan = new BodyPlan(Seq(source), null)
+        val body = plan.open(ctxOf(client(), "load"), null)
+        plan.release()
+        val read = try String.valueOf(body.read(new Array[Byte](4), 0, 4)) catch { case e: java.io.IOException => e.getMessage }
+        same("read", "closed", read)
+        same("opened", I(0), I(opened))
+      },
+      add("L10 an interrupt of the caller's thread ends the call, and stays set") {
+        val said = new java.util.concurrent.CompletableFuture[String]()
+        val caller = new Thread(() => {
+          said.complete(try { get(client("connect" -> I(20000)), "/silent"); "answered" }
+            catch { case e: Throwable => e.getMessage + " " + Thread.currentThread().isInterrupted })
+          ()
+        })
+        caller.start()
+        Thread.sleep(200)
+        caller.interrupt()
+        same("said", "interrupted true", said.get(10, java.util.concurrent.TimeUnit.SECONDS))
+      },
+      add("L11 a limit longer than nanoseconds count is none that has passed") {
+        val most = java.lang.Long.valueOf(9007199254740991L)
+        same("body", "xxxxxxxx", text(Helpers.toMapAny(get(client("connect" -> most, "idle" -> most), "/trickle")).get("body")))
+      },
+      add("L12 an error of the virtual machine comes as it is") {
+        val own = new StackOverflowError("own")
+        val err = try { Transfer.timed(ctxOf(client(), "load"), om("method" -> "GET"), (_, _) => throw own); null }
+          catch { case e: Throwable => e }
+        check(err eq own, String.valueOf(err))
       },
     )
   }

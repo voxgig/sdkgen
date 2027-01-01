@@ -3,7 +3,7 @@ package SCALAPACKAGE.feature
 import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
 import java.util.concurrent.ThreadLocalRandom
 import SCALAPACKAGE.core.{Context, FetcherFn, SdkClient, SdkError}
-import SCALAPACKAGE.utility.{Fetcher, Transfer}
+import SCALAPACKAGE.utility.{Fetcher, Media, Transfer}
 
 // Automatic retry of transient failures with exponential backoff and jitter.
 class RetryFeature extends BaseFeature("retry", "0.0.1", true) {
@@ -45,9 +45,14 @@ class RetryFeature extends BaseFeature("retry", "0.0.1", true) {
       }
 
       // A stream body is sent again only from its reopen, and only where the
-      // method may be repeated; nothing buffers it to make it so.
+      // method may be repeated; nothing buffers it to make it so. A file sent to
+      // a link by a POST or a PATCH could be there twice, and an append to an
+      // upload session is sent again from the offset that the session reads.
       val streamed = def0.get("body").isInstanceOf[java.io.InputStream]
-      if (streamed && !Transfer.idempotent(ctx, def0)) {
+      val moved = Transfer.transferOf(ctx, def0)
+      val once = moved != null && "link" == moved.get("via") && (java.lang.Boolean.TRUE == moved.get("append") ||
+        Seq("PATCH", "POST").contains(String.valueOf(def0.get("method")).toUpperCase(java.util.Locale.ROOT)))
+      if (once || (streamed && !Transfer.idempotent(ctx, def0))) {
         if (err != null) throw err
         return res
       }
@@ -55,16 +60,17 @@ class RetryFeature extends BaseFeature("retry", "0.0.1", true) {
         Fetcher.closeBody(res)
         throw Transfer.bodySpent(ctx, res, err, "retried")
       }
-      if (streamed) {
-        def0 = new LinkedHashMap[String, Object](def0)
-        def0.put("body", Transfer.resendBody(fetchdef)._1)
-      }
 
       val wait = backoff(res, attempt, minDelay, maxDelay, factor)
       track(ctx, attempt + 1, res, err, wait)
       Fetcher.closeBody(res)
       sleep(ctx, fetchdef, wait)
       attempt += 1
+
+      if (streamed) {
+        def0 = new LinkedHashMap[String, Object](def0)
+        def0.put("body", Transfer.resendBody(fetchdef)._1)
+      }
     }
     null
   }
@@ -91,8 +97,8 @@ class RetryFeature extends BaseFeature("retry", "0.0.1", true) {
   }
 
   private def backoff(res: Object, attempt: Int, minDelay: Int, maxDelay: Int, factor: Double): Int = {
-    val ra = retryAfter(res)
-    if (ra >= 0) return Math.min(ra, maxDelay)
+    val ra = Media.retryAfterMs(FeatureOptions.fresHeader(res, "retry-after"), System.currentTimeMillis())
+    if (ra >= 0) return Math.min(ra, maxDelay.toLong).toInt
     val base = minDelay * Math.pow(factor, attempt.toDouble)
     var jitter = 0
     if (FeatureOptions.foptBool(this.options, "jitter", true) && minDelay > 0) {
@@ -101,9 +107,6 @@ class RetryFeature extends BaseFeature("retry", "0.0.1", true) {
     val wait = base.toInt + jitter
     Math.min(wait, maxDelay)
   }
-
-  private def retryAfter(res: Object): Int =
-    RetryFeature.retryAfterMs(FeatureOptions.fresHeader(res, "retry-after"), System.currentTimeMillis())
 
   private def sleep(ctx: Context, fetchdef: JMap[String, Object], ms: Int): Unit = {
     if (FeatureOptions.fwait(this.options, fetchdef, ms)) {
@@ -133,31 +136,7 @@ class RetryFeature extends BaseFeature("retry", "0.0.1", true) {
 object RetryFeature {
   // The SDK's own refusals: another attempt would be refused the same way.
   private val Refused = Set(
-    "binary_redirect_refused", "binary_source_refused", "binary_source_spent",
+    "binary_link_refused", "binary_redirect_refused", "binary_source_refused", "binary_source_spent",
     "fetch_getonly_block", "fetch_invalid", "fetch_mode_block", "fetch_test_block", "fetch_tls",
     "hmac_body", "hmac_credential", "hmac_secret", "request_aborted", "request_body_encode")
-
-  private val Months = "JanFebMarAprMayJunJulAugSepOctNovDec"
-
-  private val ImfFixdate =
-    "(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), ([0-9]{2}) ([A-Z][a-z]{2}) ([0-9]{4}) ([0-9]{2}):([0-9]{2}):([0-9]{2}) GMT".r
-
-  // RFC 9110 Retry-After: delay-seconds or an IMF-fixdate, else -1.
-  def retryAfterMs(value: String, now: Long): Int = {
-    val s = value.replaceAll("^[ \\t]+|[ \\t]+$", "")
-    if (s.nonEmpty && s.forall(c => c >= '0' && c <= '9')) {
-      if (s.length > 6) Int.MaxValue else s.toInt * 1000
-    }
-    else s match {
-      case ImfFixdate(day, mon, year, hour, min, sec) if Months.indexOf(mon) % 3 == 0 =>
-        try {
-          val at = java.time.LocalDateTime.of(year.toInt, Months.indexOf(mon) / 3 + 1, day.toInt,
-            hour.toInt, min.toInt, Math.min(sec.toInt, 59))
-            .toEpochSecond(java.time.ZoneOffset.UTC) * 1000 + (if (sec.toInt > 59) 1000 else 0)
-          Math.min(Int.MaxValue.toLong, Math.max(0L, at - now)).toInt
-        }
-        catch { case _: java.time.DateTimeException => -1 }
-      case _ => -1
-    }
-  }
 }

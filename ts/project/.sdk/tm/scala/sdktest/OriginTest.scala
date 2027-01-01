@@ -679,6 +679,28 @@ object SdkOriginTestMain {
       .map(a => a.where + " " + a.path + (if (a.headers.containsKey("x-hmac")) " signed" else "")))
   }
 
+  def bareRequestThoseThatOneCallSendsAtOnceAreAllKept(): Unit = {
+    val client = wrapping(_ => (_, _, _) => om("status" -> Integer.valueOf(200)))
+    val pool = java.util.concurrent.Executors.newFixedThreadPool(8)
+    try for (_ <- 1 to 100) {
+      val cx = ctxOf(client, null)
+      val start = new java.util.concurrent.CyclicBarrier(8)
+      val urls = (0 until 8).map(i => otherhost + "/" + i)
+      val sent = urls.map(url => pool.submit(new java.util.concurrent.Callable[Object] {
+        def call(): Object = {
+          start.await()
+          Fetcher.bareRequest(cx, url, om("method" -> "GET"))
+        }
+      }))
+      sent.foreach(_.get())
+      for (url <- urls) {
+        val bare = Origin.bareOf(cx, url, om())
+        check(bare != null && url == bare.get("url"), "its request is lost: " + url)
+      }
+    }
+    finally pool.shutdown()
+  }
+
   // --- what a client sends to another origin, through its operations ----------
 
   private val OPS = List("load", "list", "create", "update", "patch", "remove")
@@ -988,6 +1010,7 @@ object SdkOriginTestMain {
         (() => bareRequestAWrapperThatRebuildsItAndMovesItFailsIt()),
       "bareRequestARequestToTheApiBesideOneOfTheSameCallIsTheApis" ->
         (() => bareRequestARequestToTheApiBesideOneOfTheSameCallIsTheApis()),
+      "bareRequestThoseThatOneCallSendsAtOnceAreAllKept" -> (() => bareRequestThoseThatOneCallSendsAtOnceAreAllKept()),
       "clientDirectWithAnAbsoluteUrlAndNoBaseSendsTheCredentialToThatOrigin" ->
         (() => clientDirectWithAnAbsoluteUrlAndNoBaseSendsTheCredentialToThatOrigin()),
       "clientDirectWithAnAbsoluteUrlAndABaseStaysOnTheBaseOrigin" ->

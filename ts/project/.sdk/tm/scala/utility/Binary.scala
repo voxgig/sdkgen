@@ -22,6 +22,13 @@ object Binary {
 
   def isStream(value: Object): Boolean = value.isInstanceOf[java.io.InputStream]
 
+  // A source as it is, bytes or text as one, null for anything else.
+  def asSource(value: Object): BinarySourceBase = value match {
+    case source: BinarySourceBase => source
+    case _: Array[Byte] | _: ByteBuffer | _: String => BinarySource.bytes(toBytes(value))
+    case _ => null
+  }
+
   def toBytes(value: Object): Array[Byte] = value match {
     case b: Array[Byte] => b
     case b: ByteBuffer =>

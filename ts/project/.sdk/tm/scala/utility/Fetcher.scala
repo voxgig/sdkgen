@@ -10,9 +10,10 @@ import java.security.cert.{CertificateException, CertificateFactory, X509Certifi
 import javax.net.ssl.{SSLContext, TrustManager, TrustManagerFactory, X509TrustManager}
 import java.util.zip.{GZIPInputStream, Inflater, InflaterInputStream}
 import java.util.{LinkedHashMap, List => JList, Map => JMap}
-import java.util.concurrent.{ConcurrentHashMap, CopyOnWriteArrayList}
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 import java.util.function.{BiFunction, Function => JFunction}
+import java.util.regex.Pattern
 import SCALAPACKAGE.core._
 import SCALAPACKAGE.utility.struct.Struct
 
@@ -34,6 +35,10 @@ object Fetcher {
       try return pending.get(10, java.util.concurrent.TimeUnit.MILLISECONDS)
       catch {
         case _: java.util.concurrent.TimeoutException =>
+        case e: InterruptedException =>
+          // As by a limit of a file transfer, which ends the request as well.
+          pending.cancel(true)
+          throw e
         case e: java.util.concurrent.ExecutionException => throw (if (e.getCause != null) e.getCause else e)
       }
     }
@@ -150,14 +155,6 @@ object Fetcher {
   private val REDIRECT_MAX = 5
   private val CREDENTIAL_HEADERS = Set("authorization", "cookie", "proxy-authorization")
 
-  // Scheme, host and port, the scheme's own port made explicit.
-  private def originOf(uri: URI): String = {
-    val scheme = String.valueOf(uri.getScheme).toLowerCase(java.util.Locale.ROOT)
-    val port = if (uri.getPort < 0) (if ("https" == scheme) 443 else 80) else uri.getPort
-    val host = if (uri.getHost == null) String.valueOf(uri.getRawAuthority) else uri.getHost
-    scheme + "://" + host.toLowerCase(java.util.Locale.ROOT) + ":" + port
-  }
-
   // What another origin is not sent: the names every client drops, and
   // whatever the SDK holds as a secret, by its name or by its value. Where
   // no registry is at hand to ask, the clean module answers.
@@ -178,8 +175,12 @@ object Fetcher {
   private def governed(ctx: Context, fetchdef: JMap[String, Object]): Boolean =
     Transfer.transferOf(ctx, fetchdef) != null || carriesFile(ctx)
 
+  // Whether a request's body is a file, its operation's or one written by a link.
+  private def sendsFile(ctx: Context, fetchdef: JMap[String, Object]): Boolean = carriesFile(ctx) ||
+    (fetchdef.get("body") != null && "write" == Struct.getprop(Transfer.transferOf(ctx, fetchdef), "direction", null))
+
   private def sameOrigin(a: String, b: String): Boolean =
-    try originOf(URI.create(a)) == originOf(URI.create(b))
+    try Transfer.origin(URI.create(a)) == Transfer.origin(URI.create(b))
     catch { case _: RuntimeException => false }
 
   // Left to follow, the JDK client sends another origin every header it does
@@ -192,13 +193,13 @@ object Fetcher {
   @scala.annotation.tailrec
   private[utility] def followRedirects(ctx: Context, fullurl: String, fetchdef: JMap[String, Object],
       hops: Int = 0, supplied: (String, JMap[String, Object]) => Object = null,
-      left: Boolean = false, first: String = null): Object = {
+      left: Boolean = false, first: String = null, clock: Transfer.TransferClock = null): Object = {
     val began = if (first == null) fullurl else first
     val answer: Object =
       if (supplied == null) {
         val trust = tlsTrust(ctx)
         fetchOnce(ctx, fullurl, fetchdef,
-          if (trust != null && Origin.trustHolds(ctx, fullurl, began, fetchdef)) trust else null)
+          if (trust != null && Origin.trustHolds(ctx, fullurl, began, fetchdef)) trust else null, clock)
       }
       else {
         val asked = new LinkedHashMap[String, Object](fetchdef)
@@ -241,7 +242,6 @@ object Fetcher {
     try {
       from = URI.create(fullurl)
       next = resolveLocation(from, location)
-      if (next.getScheme == null || next.getHost == null) throw new IllegalArgumentException("not absolute")
     }
     catch {
       case _: RuntimeException =>
@@ -256,12 +256,15 @@ object Fetcher {
       case _ => "GET"
     }
     val toget = 303 == status || ("POST" == method && 307 != status && 308 != status)
-    val cross = originOf(next) != originOf(from)
+    val cross = Transfer.origin(next) != Transfer.origin(from)
+    val link = Origin.linkOf(ctx, fetchdef)
     // A credential crosses origins only between two of the API's own.
-    val leaves = cross && !(Origin.apiOrigin(ctx, fullurl) && Origin.apiOrigin(ctx, next.toString))
+    val leaves = cross && !(Origin.apiOrigin(ctx, fullurl, link) && Origin.apiOrigin(ctx, next.toString, link))
     var body = if (toget) null else fetchdef.get("body")
 
-    if (toget && 303 != status && carriesFile(ctx)) unfollowed("it would send the request again without its file")
+    if (toget && 303 != status && sendsFile(ctx, fetchdef)) {
+      unfollowed("it would send the request again without its file")
+    }
 
     // A file transfer, or a body that carries a file, decides each hop for
     // itself, here in the SDK's own loop.
@@ -321,7 +324,7 @@ object Fetcher {
         nextdef
       else signer(ctx, next.toString, nextdef)
 
-    followRedirects(ctx, next.toString, signed, hops + 1, supplied, gone, began)
+    followRedirects(ctx, next.toString, signed, hops + 1, supplied, gone, began, clock)
   }
 
   // An answer the SDK does not hand on lets its body go, as the transport
@@ -343,16 +346,70 @@ object Fetcher {
     case _ =>
   }
 
-  // A reference of a query alone keeps the path, as RFC 3986 resolves it;
-  // URI.resolve follows RFC 2396 there and drops the last segment.
+  // A reference's scheme, authority, path, query and fragment.
+  private val Reference = Pattern.compile("(?:([a-z][a-z0-9+.-]*):)?(?:[/\\\\]{2}([^/\\\\?#]*))?([^?#]*)" +
+    "(?:\\?([^#]*))?(?:#(.*))?", Pattern.CASE_INSENSITIVE | Pattern.DOTALL)
+
+  // What java.net.URI refuses in a path, and in a query or a fragment.
+  private val InPath = "\"<>`{}|^[]"
+  private val InQuery = "\"<>'`{}|^\\#"
+
+  // A URL, or a reference from another one, as a browser reads its text.
+  // java.net.URI refuses a blank or a quote there, and as it resolves one, two
+  // slashes become one and a query alone takes the end of the path away.
   def resolveLocation(from: URI, location: String): URI = {
-    val loc = location.trim
-    if (loc.startsWith("?")) {
-      val base = from.toString
-      val cut = base.indexWhere(c => c == '?' || c == '#')
-      URI.create((if (cut < 0) base else base.substring(0, cut)) + loc)
+    val ref = Reference.matcher(location.trim.replaceAll("[\\t\\n\\r]", ""))
+    ref.matches()
+    val named = if (ref.group(1) != null || from == null) ref.group(1) else from.getScheme
+    if (named == null) throw new IllegalArgumentException("no scheme")
+    val scheme = named.toLowerCase(java.util.Locale.ROOT)
+    var authority = ref.group(2)
+    var path = escaped("", ref.group(3).replace('\\', '/'), InPath)
+    var query = escaped("?", ref.group(4), InQuery)
+    if (ref.group(1) == null && authority == null && from != null) {
+      val base = if (from.getRawPath == null) "" else from.getRawPath
+      authority = from.getRawAuthority
+      if (path.isEmpty && query.isEmpty) query = escaped("?", from.getRawQuery, "")
+      if (path.isEmpty) path = base
+      else if (!path.startsWith("/")) path = base.substring(0, base.lastIndexOf('/') + 1) + path
     }
-    else from.resolve(URI.create(loc))
+    val end = query + escaped("#", ref.group(5), InQuery)
+    if (authority == null || authority.isEmpty) {
+      if (scheme.startsWith("http")) throw new IllegalArgumentException("no host")
+      return URI.create(scheme + ":" + (if (authority == null) "" else "//") + path + end)
+    }
+    val host = authority.lastIndexOf('@') + 1
+    val own = if ("https" == scheme) ":(0*443)?$" else ":(0*80)?$"
+    val made = URI.create(scheme + "://" + authority.substring(0, host) +
+      authority.substring(host).toLowerCase(java.util.Locale.ROOT).replaceFirst(own, "") + dotless(path) + end)
+    if (65535 < made.getPort) throw new IllegalArgumentException("no such port")
+    made
+  }
+
+  // The text after its sign, "" for none, with each byte escaped that java.net.URI refuses.
+  private def escaped(sign: String, text: String, refused: String): String = {
+    if (text == null) return ""
+    val bytes = text.getBytes(StandardCharsets.UTF_8)
+    def hex(at: Int): Boolean = at < bytes.length && 0 <= Character.digit(bytes(at).toInt, 16)
+    val out = new java.lang.StringBuilder(sign)
+    for (i <- bytes.indices) {
+      val char = bytes(i).toChar
+      val kept = ' ' < bytes(i) && 0x7f != bytes(i) && refused.indexOf(char) < 0 &&
+        ('%' != char || (hex(i + 1) && hex(i + 2)))
+      if (kept) out.append(char) else out.append("%%%02X".format(bytes(i) & 0xff))
+    }
+    out.toString
+  }
+
+  private def dotless(path: String): String = {
+    val kept = new java.util.ArrayList[String]()
+    val parts = path.stripPrefix("/").split("/", -1)
+    for (i <- parts.indices) {
+      val dots = parts(i).replaceAll("(?i)%2e", ".")
+      if (".." == dots && !kept.isEmpty) kept.remove(kept.size - 1)
+      if (".." != dots && "." != dots) kept.add(parts(i)) else if (i == parts.length - 1) kept.add("")
+    }
+    "/" + String.join("/", kept)
   }
 
   // For a caller with no operation context, as the secrets exchange is: a
@@ -360,8 +417,16 @@ object Fetcher {
   def defaultHttpFetch(fullurl: String, fetchdef: JMap[String, Object]): JMap[String, Object] =
     followRedirects(null, fullurl, fetchdef).asInstanceOf[JMap[String, Object]]
 
+  // A file transfer's body goes in pieces, as its clock has to see.
+  private def held(body: Array[Byte], clock: Transfer.TransferClock): HttpRequest.BodyPublisher = {
+    val ticking = if (clock == null) null else clock.ticking
+    if (ticking == null || body.isEmpty) HttpRequest.BodyPublishers.ofByteArray(body)
+    else HttpRequest.BodyPublishers.fromPublisher(
+      HttpRequest.BodyPublishers.ofInputStream(() => ticking(new ByteArrayInputStream(body))), body.length.toLong)
+  }
+
   private def fetchOnce(ctx: Context, fullurl: String, fetchdef: JMap[String, Object],
-      trust: (String, String)): JMap[String, Object] = {
+      trust: (String, String), clock: Transfer.TransferClock): JMap[String, Object] = {
     var method = fetchdef.get("method") match { case s: String => s; case _ => "" }
     if ("" == method) method = "GET"
     val refused = getOnlyRefusal(fullurl, method)
@@ -371,8 +436,8 @@ object Fetcher {
     Transfer.checkEmpty(ctx, fetchdef)
     var bodyPublisher = HttpRequest.BodyPublishers.noBody()
     fetchdef.get("body") match {
-      case b: String if b != "" => bodyPublisher = HttpRequest.BodyPublishers.ofString(b)
-      case b: Array[Byte] => bodyPublisher = HttpRequest.BodyPublishers.ofByteArray(b)
+      case b: String if b != "" => bodyPublisher = held(b.getBytes(StandardCharsets.UTF_8), clock)
+      case b: Array[Byte] => bodyPublisher = held(b, clock)
       case b: java.io.InputStream =>
         // Sent as it is read; sized when the plan declares its length, else
         // chunked, and a length of 0 is noBody's alone.
@@ -390,7 +455,12 @@ object Fetcher {
     }
 
     val reqb =
-      try HttpRequest.newBuilder(URI.create(fullurl)).method(method, bodyPublisher)
+      try {
+        val made = HttpRequest.newBuilder(URI.create(fullurl))
+        // A publisher of nothing states a length of 0, which a GET has no use for.
+        if ("GET" == method && 0 == bodyPublisher.contentLength()) made.GET()
+        else made.method(method, bodyPublisher)
+      }
       catch { case e: RuntimeException => throw new RuntimeException("fetch: invalid url: " + fullurl, e) }
     // A bound in milliseconds, for a caller beneath the timeout feature.
     fetchdef.get("timeout") match {
@@ -427,8 +497,10 @@ object Fetcher {
     }
 
     // A raw success body is left unread for the raw codec, which reads it to
-    // maxBuffer and closes it; any other body is read as text, as ever.
-    val raw = ctx != null && "raw" == Struct.getprop(Struct.getprop(ctx.point, "response"), "kind")
+    // maxBuffer and closes it, and so is each answer at a link, whose operation
+    // answers JSON; any other body is read as text, as ever.
+    val leg = java.lang.Boolean.TRUE == Struct.getprop(Transfer.transferOf(ctx, fetchdef), "leg", null)
+    val raw = leg || (ctx != null && "raw" == Struct.getprop(Struct.getprop(ctx.point, "response"), "kind"))
 
     def send[T](handler: HttpResponse.BodyHandler[T]): HttpResponse[T] = fetchdef.get("signal") match {
       case signal: java.util.concurrent.Future[_] =>
@@ -458,22 +530,22 @@ object Fetcher {
     val encoding = resp.headers().firstValue("content-encoding").orElse("").trim.toLowerCase(java.util.Locale.ROOT)
     val bodyText = resp.body() match {
       case null => ""
-      case in: java.io.InputStream if 200 <= resp.statusCode() && resp.statusCode() < 300 =>
+      case in: java.io.InputStream if leg || (200 <= resp.statusCode() && resp.statusCode() < 300) =>
         val out = new LinkedHashMap[String, Object]()
         out.put("status", java.lang.Integer.valueOf(resp.statusCode()))
         out.put("statusText", statusText(resp.statusCode()))
         out.put("headers", headers)
-        out.put("body", decodedStream(in, encoding))
+        out.put("body", decodedLate(in, encoding))
         out.put("url", fullurl)
         return out
       case in: java.io.InputStream if raw && java.lang.Boolean.TRUE ==
           Struct.getprop(Struct.getprop(ctx.point, "response"), "binary") =>
         // An error answer to a file point is read to a bound; the rest is let go.
-        try new String(in.readNBytes(ResultBody.ErrorBodyMax), StandardCharsets.UTF_8)
-        finally in.close()
-      case in: java.io.InputStream =>
-        try new String(decodeBody(in.readAllBytes(), encoding),
+        new String(ResultBody.head(decodedLate(in, encoding), ResultBody.ErrorBodyMax),
           charsetOf(resp.headers().firstValue("content-type").orElse("")))
+      case in: java.io.InputStream =>
+        try textOf(in.readAllBytes(), encoding, charsetOf(resp.headers().firstValue("content-type").orElse("")))
+        catch { case e: Exception => throw new RuntimeException("fetch: " + e.getMessage, e) }
         finally in.close()
       case text: String => text
       case other => String.valueOf(other)
@@ -515,13 +587,14 @@ object Fetcher {
       }
       else HttpResponse.BodySubscribers.mapping[Array[Byte], String](
         HttpResponse.BodySubscribers.ofByteArray(),
-        (bytes: Array[Byte]) =>
-          try new String(decodeBody(bytes, encoding), charset)
-          catch {
-            case e: IOException =>
-              throw new UncheckedIOException(
-                "response body is not valid " + encoding + " data: " + e.getMessage, e)
-          })
+        (bytes: Array[Byte]) => textOf(bytes, encoding, charset))
+    }
+
+  private def textOf(bytes: Array[Byte], encoding: String, charset: Charset): String =
+    try new String(decodeBody(bytes, encoding), charset)
+    catch {
+      case e: IOException =>
+        throw new UncheckedIOException("response body is not valid " + encoding + " data: " + e.getMessage, e)
     }
 
   // An event stream need not end: this stops just past the bound, and the
@@ -574,6 +647,18 @@ object Fetcher {
         (((head(0) & 0xff) << 8) | (head(1) & 0xff)) % 31 == 0
       new InflaterInputStream(buffered, new Inflater(!zlib))
     }
+  }
+
+  // As decodedStream, from the first read on: an answer keeps its status where
+  // its body is not what its header says.
+  private def decodedLate(in: InputStream, encoding: String): InputStream = new InputStream {
+    private lazy val decoded = decodedStream(in, encoding)
+    override def read(): Int = {
+      val one = new Array[Byte](1)
+      if (read(one, 0, 1) < 0) -1 else one(0) & 0xff
+    }
+    override def read(buf: Array[Byte], off: Int, len: Int): Int = decoded.read(buf, off, len)
+    override def close(): Unit = in.close()
   }
 
   def decodeBody(bytes: Array[Byte], encoding: String): Array[Byte] = {
@@ -636,10 +721,12 @@ object Fetcher {
     val transfer = Transfer.transferOf(ctx, fetchdef)
     if (sysFetch == null && transfer == null) return followRedirects(ctx, fullurl, fetchdef)
 
+    val clock = if (sysFetch == null) new Transfer.TransferClock() else null
+
     // A transfer, or a request carrying a file, is held to the hop rule
     // whatever fetch sends it.
     val send: (Context, JMap[String, Object]) => Object = sysFetch match {
-      case null => (own, d) => followRedirects(own, fullurl, d)
+      case null => (own, d) => followRedirects(own, fullurl, d, clock = clock)
       case bf: BiFunction[_, _, _] =>
         // Scala checks no exception, and the steps after this one take a runtime one alone.
         val supplied: (String, JMap[String, Object]) => Object = (u, d) =>
@@ -655,7 +742,7 @@ object Fetcher {
       case _ =>
         throw ctx.makeError("fetch_invalid", OptionUtility.path("system.fetch") + " is not a valid function")
     }
-    if (transfer == null) send(ctx, fetchdef) else Transfer.timed(ctx, fetchdef, send)
+    if (transfer == null) send(ctx, fetchdef) else Transfer.timed(ctx, fetchdef, send, clock)
   }
 
   // The one way to send a request to another origin: bare, with the headers
@@ -679,16 +766,13 @@ object Fetcher {
       case _ => "GET"
     }).toUpperCase(java.util.Locale.ROOT))
     fetchdef.put("headers", headers)
-    for (key <- List("body", "signal", "transfer") if asked.get(key) != null) fetchdef.put(key, asked.get(key))
-    val record = Origin.markBare(url, fetchdef).get("bare")
-    val calls = ctx.out.get("bare") match {
-      case held: CopyOnWriteArrayList[_] => held.asInstanceOf[CopyOnWriteArrayList[Object]]
-      case _ => new CopyOnWriteArrayList[Object]()
+    for (key <- List("body", "signal", "transfer", "reopen") if asked.get(key) != null) {
+      fetchdef.put(key, asked.get(key))
     }
-    ctx.out.put("bare", calls)
-    calls.add(record)
+    val record = Origin.markBare(url, fetchdef).get("bare").asInstanceOf[JMap[String, Object]]
+    Origin.bareSent(ctx, record, false)
     try ctx.utility.fetcher(ctx, url, fetchdef)
-    finally calls.removeIf(one => one eq record)
+    finally Origin.bareSent(ctx, record, true)
   }
 
   private val SCHEME_TOKEN = "^[A-Za-z][\\w.+-]*\\s+(\\S+)$".r

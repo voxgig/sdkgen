@@ -360,7 +360,11 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
 
     // A call that passes the client's one credential itself needs nothing
     // resolved or refreshed for it.
-    val own = PrepareHeaders.ownNames(ctx)
+    val leg = Transfer.transferOf(ctx, fetchdef)
+    val own = (if (leg == null) null else leg.get("names")) match {
+      case names: List[_] => names.asInstanceOf[List[String]]
+      case _ => PrepareHeaders.ownNames(ctx)
+    }
     val owned = owns(own, this.target)
     if (this.lone && owned) {
       PrepareHeaders.registerQuery(this.rootctx, url)

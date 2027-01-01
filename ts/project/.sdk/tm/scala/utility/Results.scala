@@ -74,17 +74,10 @@ object ResultBody {
         return result
       }
       // An error answer to a file point is read to a bound; the rest is let go.
-      if ("failed" == reader) {
-        Seq(response.stream, response.body).collectFirst { case in: InputStream => in } match {
-          case Some(in) =>
-            val text = try new String(in.readNBytes(ErrorBodyMax), StandardCharsets.UTF_8)
-              catch { case _: Exception => "" }
-              finally try in.close() catch { case _: Exception => }
-            result.text = text
-            if (text.trim.nonEmpty) result.body = try Json.parse(Media.jsonText(text)) catch { case _: RuntimeException => null }
-            return result
-          case None =>
-        }
+      if ("failed" == reader && source(response).isInstanceOf[InputStream]) {
+        result.text = boundedText(response, ErrorBodyMax)
+        result.body = Json.parseOrNull(Media.jsonText(result.text))
+        return result
       }
       if (source(response) != null && result.err == null && "events" == reader) {
         readEvents(ctx, response, result)
@@ -113,6 +106,43 @@ object ResultBody {
     }
 
     result
+  }
+
+  // A body's first `max` bytes as text; the rest is never read.
+  def boundedText(response: Response, max: Int): String =
+    new String(head(source(response), max), StandardCharsets.UTF_8)
+
+  // A body's first `max` bytes, or those that came before it failed. Nothing is
+  // read past them: a server that has sent them may send no more.
+  private[utility] def head(body: Object, max: Int): Array[Byte] = body match {
+    case null => Array.emptyByteArray
+    case in: InputStream =>
+      val out = new ByteArrayOutputStream()
+      val chunk = new Array[Byte](8192)
+      try {
+        var n = 0
+        while (0 <= n && out.size() < max) {
+          n = in.read(chunk, 0, Math.min(chunk.length, max - out.size()))
+          out.write(chunk, 0, Math.max(0, n))
+        }
+      }
+      catch { case _: Exception => }
+      finally cancel(in)
+      out.toByteArray
+    case other =>
+      val bytes = Binary.toBytes(other)
+      java.util.Arrays.copyOf(bytes, Math.min(max, bytes.length))
+  }
+
+  // What an answer that carries no file says of it: the start of a text body, and
+  // none of any other.
+  def answerDetail(ctx: Context, response: Response): String = {
+    val media = Response.headerValue(response.headers, "content-type")
+    val binary = Response.isBinaryResponse(null, media)
+    if (binary) Fetcher.closeBody(response)
+    val text = if (binary) "" else boundedText(response, ErrorBodyMax)
+    "HTTP " + response.status + ", content-type " + (if (media.isEmpty) "none" else media) +
+      (if (text.isBlank) "" else ", body: " + Response.preview(ctx, text))
   }
 
   private[utility] final case class Reading(reader: String, takes: Long)

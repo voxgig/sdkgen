@@ -84,17 +84,9 @@ object Origin {
     ServerUrl(url, Nil)
   }
 
-  // RFC 3986 resolution; java.net.URI drops the slash a base with an empty
-  // path stands for.
   private def resolve(base: String, ref: String): String =
-    try {
-      var from = new URI(base)
-      if (from.getRawAuthority != null && (from.getRawPath == null || from.getRawPath.isEmpty)) {
-        from = new URI(base + "/")
-      }
-      Fetcher.resolveLocation(from, ref).toString
-    }
-    catch { case _: URISyntaxException | _: IllegalArgumentException => ref }
+    try Fetcher.resolveLocation(URI.create(base), ref).toString
+    catch { case _: IllegalArgumentException => ref }
 
   // The API's origins: the client's base, a server the point declares, an
   // origin the link declares, and, without a base, a direct() call's URL. A
@@ -117,6 +109,12 @@ object Origin {
       case s: String => !s.exists(c => c == '{' || c == '}') && origin == originOf(s)
       case _ => false
     }
+  }
+
+  // The link whose URL a transfer is at: its definition's, else its call's.
+  def linkOf(ctx: Context, fetchdef: Object): Object = {
+    val mark = Struct.getprop(fetchdef, "transfer", null)
+    Struct.getprop(if (mark == null) Transfer.callTransfer(ctx) else mark, "link", null)
   }
 
   // A bare request's "bare" key holds its URL, method and headers as built,
@@ -142,22 +140,42 @@ object Origin {
   // The client's own tls trust judges the API's origins, and where a request
   // that is not bare began, as its credentials went there.
   def trustHolds(ctx: Context, url: String, first: String, fetchdef: Object): Boolean =
-    (!isBare(fetchdef) && originOf(first) == originOf(url)) || apiOrigin(ctx, url)
+    (!isBare(fetchdef) && originOf(first) == originOf(url)) || apiOrigin(ctx, url, linkOf(ctx, fetchdef))
 
-  // The record of a bare request: its definition's, else its call's for the URL.
-  // While a call has one on its way, a request to neither its URL nor one of
-  // the API's origins is that request with its URL changed.
+  private def bareCalls(ctx: Context, name: String): List[JMap[String, Object]] =
+    if (ctx == null || ctx.out == null) Nil
+    else ctx.out.synchronized(ctx.out.get(name)) match {
+      case held: JList[_] => held.toArray.toList.map(_.asInstanceOf[JMap[String, Object]])
+      case _ => Nil
+    }
+
+  // The call's bare requests under way, and the last that went to each URL. It
+  // may send two at once, each in a thread of its own.
+  private[utility] def bareSent(ctx: Context, record: JMap[String, Object], over: Boolean): Unit =
+    ctx.out.synchronized {
+      def put(name: String, calls: List[JMap[String, Object]]): Unit =
+        ctx.out.put(name, JList.copyOf(java.util.Arrays.asList(calls*)))
+      val live = bareCalls(ctx, "bare").filterNot(_ eq record)
+      if (!over) {
+        put("bared", bareCalls(ctx, "bared").filterNot(sent => Objects.equals(record.get("url"), sent.get("url"))) :+ record)
+      }
+      put("bare", if (over) live else live :+ record)
+    }
+
+  // The record of a bare request: its definition's, else its call's latest for the
+  // URL, an ended one too: an attempt given up on can still come. One to neither
+  // such a URL nor one of the API's origins is bare with its URL changed.
   def bareOf(ctx: Context, url: String, fetchdef: Object): JMap[String, Object] = {
     if (isBare(fetchdef)) {
       return fetchdef.asInstanceOf[JMap[String, Object]].get("bare").asInstanceOf[JMap[String, Object]]
     }
-    val calls = (if (ctx == null || ctx.out == null) null else ctx.out.get("bare")) match {
-      case held: JList[_] => held.toArray.map(_.asInstanceOf[JMap[String, Object]])
-      case _ => Array[JMap[String, Object]]()
+    val live = bareCalls(ctx, "bare")
+    val calls = (bareCalls(ctx, "bared") ++ live).reverse
+    calls.find(record => Objects.equals(url, record.get("url"))).getOrElse {
+      val changed = calls.nonEmpty && !apiOrigin(ctx, url, linkOf(ctx, fetchdef)) &&
+        (live.nonEmpty || originOf(url).nonEmpty)
+      if (changed) calls.head else null
     }
-    if (calls.isEmpty) null
-    else calls.find(record => Objects.equals(url, record.get("url")))
-      .getOrElse(if (apiOrigin(ctx, url)) null else calls.last)
   }
 
   private def methodOf(fetchdef: JMap[String, Object]): String = (fetchdef.get("method") match {

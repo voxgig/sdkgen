@@ -67,30 +67,22 @@ class AuditFeature extends BaseFeature("audit", "0.0.1", true) {
       actor = ctx.ctrl.actor
     }
 
-    var entity = "_"
-    var opname = "_"
-    if (ctx.op != null) {
-      entity = ctx.op.entity
-      opname = ctx.op.name
-    }
+    val filed = Helpers.opFiled(ctx)
 
     val raw = new LinkedHashMap[String, Object]()
     raw.put("ts", java.lang.Long.valueOf(FeatureOptions.foptNow(this.options).getAsLong()))
     raw.put("actor", actor)
-    raw.put("entity", entity)
-    raw.put("op", opname)
+    raw.put("entity", if (ctx.op == null) "_" else ctx.op.entity)
+    raw.put("op", filed.op)
     raw.put("outcome", outcome)
     raw.put("correlationId", ctx.id)
     if (ctx.result != null) {
       raw.put("status", java.lang.Integer.valueOf(ctx.result.status))
     }
-    val action = Helpers.opAction(ctx)
-    if (action != null) raw.put("action", action)
+    if (filed.action != null) raw.put("action", filed.action)
     val moved = Transfer.moved(ctx)
     if (moved != null) {
-      raw.put("slot", moved._1)
-      if (moved._3 < 0) raw.put("streamed", java.lang.Boolean.TRUE)
-      else raw.put("bytes", java.lang.Long.valueOf(moved._3))
+      for (key <- Seq("slot", "via", "bytes", "streamed") if moved.containsKey(key)) raw.put(key, moved.get(key))
     }
     // The sequence number is taken with the append, so the records stay in
     // its order when requests run at once.

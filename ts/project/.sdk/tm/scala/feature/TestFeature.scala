@@ -7,7 +7,7 @@ import java.util.{Base64, LinkedHashMap, List => JList, Map => JMap}
 import java.util.concurrent.ThreadLocalRandom
 import java.util.function.Supplier
 import SCALAPACKAGE.core.{Context, FetcherFn, Helpers, Operation, ParamDef, SdkClient}
-import SCALAPACKAGE.utility.{Param, Plain}
+import SCALAPACKAGE.utility.{Param, Plain, Transfer}
 import SCALAPACKAGE.utility.struct.Struct
 
 // In-memory mock transport for offline testing. Serves entity fixtures
@@ -174,7 +174,7 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
     out.put("statusText", "OK")
     out.put("json", js)
     // Bytes, not text: the mock offers no text.
-    out.put("body", "not-used".getBytes(StandardCharsets.UTF_8))
+    out.put("body", Transfer.StandIn)
     if (extra != null) out.putAll(extra)
     out
   }
@@ -449,7 +449,7 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
         val out = new LinkedHashMap[String, Object]()
         out.put("status", java.lang.Integer.valueOf(status))
         out.put("statusText", "Simulated Failure")
-        out.put("body", "not-used".getBytes(StandardCharsets.UTF_8))
+        out.put("body", Transfer.StandIn)
         out.put("json", js)
         out.put("headers", new LinkedHashMap[String, Object]())
         out
