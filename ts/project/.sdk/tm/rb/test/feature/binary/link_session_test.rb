@@ -151,22 +151,6 @@ module ProjectNameBinaryFarSession
     end
   end
 
-  # How much each list and map holds that a value leads to.
-  def self.sizes_of(value, name = "out", seen = {}.compare_by_identity)
-    return [] if seen.key?(value)
-    seen[value] = true
-    case value
-    when Hash
-      ["#{name} #{value.length}"] + value.flat_map { |key, held| sizes_of(held, "#{name}.#{key}", seen) }
-    when Array
-      ["#{name} #{value.length}"] + value.flat_map { |held| sizes_of(held, name, seen) }
-    when Proc, Module, Thread, Mutex, ProjectNameSDK, ProjectNameContext
-      []
-    else
-      value.instance_variables.flat_map { |part| sizes_of(value.instance_variable_get(part), name + part.to_s, seen) }
-    end
-  end
-
   CASES = []
 
   # A case can need plugins, and be about some dialects alone.
@@ -330,7 +314,7 @@ module ProjectNameBinaryFarSession
     few, many = [4 * STEP, STEP].map do |chunk|
       left = []
       client = F.hooked(far.s.client({ "session" => { "chunk" => chunk } }, on)) do |stage, ctx|
-        left = ProjectNameBinaryFarSession.sizes_of(ctx.out) if stage == "PreDone"
+        left = F.sizes_of(ctx.out) if stage == "PreDone"
       end
       far.afresh
       far.opened(client)[1].put(F::C::BLOCK * 40)

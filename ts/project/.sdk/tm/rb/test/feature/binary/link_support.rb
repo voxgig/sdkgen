@@ -38,6 +38,7 @@ module ProjectNameBinaryFar
 
     # What the client sends, a piece at a time.
     def each_piece
+      return yield(@body) unless @body.nil?
       if @headers["transfer-encoding"] == "chunked"
         while (size = @sock.gets("\r\n").to_i(16)).positive?
           yield @sock.read(size)
@@ -54,24 +55,27 @@ module ProjectNameBinaryFar
     end
 
     def read
-      @body = "".b
-      each_piece { |piece| @body << piece }
-      @body
+      @body ||= to_enum(:each_piece).reduce("".b) { |all, piece| all << piece }
     end
 
     def head(status, headers = {})
       lines = { "connection" => "close" }.merge(headers).map { |name, value| "#{name}: #{value}\r\n" }
-      @sock.write("HTTP/1.1 #{status} X\r\n#{lines.join}\r\n")
+      @sock.write("HTTP/1.1 #{status} X\r\n#{lines.join}\r\n") unless @lost == :answer
     end
 
     def say(status = 200, headers = {}, body = "")
       head(status, { "content-length" => body.bytesize }.merge(headers))
-      @sock.write(body)
+      write(body)
       true
     end
 
     def write(bytes)
-      @sock.write(bytes)
+      @sock.write(@lost.nil? ? bytes : bytes[0, 1]) unless @lost == :answer
+    end
+
+    # Loses the `:answer` to this request, or the `:rest` of it after its body's first byte.
+    def lose(what)
+      @lost = what
     end
 
     # Waits for the client to close its connection, and says whether it did.
@@ -178,14 +182,8 @@ module ProjectNameBinaryFar
       @ref.kind == "record" ? 0 : 1
     end
 
-    # A client of the case's own. A project can start `retry`, so it is off where a case
-    # does not ask for it.
     def client(binary = {}, features = {}, opts = {})
-      calm = H.featured?("retry") ? { "retry" => { "active" => false } } : {}
-      H.sdk(H.credentialed({
-        "base" => @api, "path" => { "prefix" => "", "suffix" => "" },
-        "feature" => calm.merge(features, { "binary" => { "active" => true }.merge(binary) }),
-      }.merge(opts)))
+      ProjectNameBinaryFar.client(@api, binary, features, H.credentialed(opts))
     end
 
     # A client in test mode, whose slot holds the file.
@@ -278,6 +276,32 @@ module ProjectNameBinaryFar
       from = got.headers["range"].to_s[/\Abytes=(\d+)-/, 1]
       return got.say(200, head, FILE) if from.nil? || ETAG != (got.headers["if-range"] || ETAG)
       got.say(206, head.merge("content-range" => "bytes #{from}-#{SIZE - 1}/#{SIZE}"), FILE.byteslice(from.to_i..))
+    end
+  end
+
+  # A client of a case's own. A project can start `retry`, so it is off where a case does
+  # not ask for it.
+  def self.client(base, binary = {}, features = {}, opts = {})
+    calm = H.featured?("retry") ? { "retry" => { "active" => false } } : {}
+    H.sdk({
+      "base" => base, "path" => { "prefix" => "", "suffix" => "" },
+      "feature" => calm.merge(features, { "binary" => { "active" => true }.merge(binary) }),
+    }.merge(opts))
+  end
+
+  # How much each list and map holds that a value leads to, short of the client.
+  def self.sizes_of(value, name = "out", seen = {}.compare_by_identity)
+    return [] if seen.key?(value)
+    seen[value] = true
+    case value
+    when Hash
+      ["#{name} #{value.length}"] + value.flat_map { |key, held| sizes_of(held, "#{name}.#{key}", seen) }
+    when Array
+      ["#{name} #{value.length}"] + value.flat_map { |held| sizes_of(held, name, seen) }
+    when Proc, Module, Thread, Mutex, ProjectNameSDK, ProjectNameContext
+      []
+    else
+      value.instance_variables.flat_map { |part| sizes_of(value.instance_variable_get(part), name + part.to_s, seen) }
     end
   end
 
