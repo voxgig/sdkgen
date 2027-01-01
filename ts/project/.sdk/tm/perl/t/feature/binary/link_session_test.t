@@ -279,7 +279,7 @@ add('a stream whose size the option states goes by the link where its operation 
   whole($far);
 }, needs => ['stream']);
 
-add('a stream that declares no bytes and gives some sends no append', sub {
+add('a stream that declares no bytes goes as an empty file, and sends no append where it gives some', sub {
   my (undef, $far) = @_;
   my $client = $far->{s}->client({%STEPS});
   my $from = ProjectNameBinaryFarStream->new($FILE, size => 9);
@@ -287,6 +287,10 @@ add('a stream that declares no bytes and gives some sends no append', sub {
   refused(binary_source_refused => sub { $h->put($client->binary->stream($from->handle, { size => 0 })) });
   is_deeply([$from->ended, $far->nth(1)->{at}], [1, 0], 'it is let go');
   cmp_ok(scalar @{ $far->{s}->took }, '<', 2, 'no append goes');
+  return unless $far->{dialect} =~ /\A(?:ietf|tus)\z/;
+  $h = $far->opened($client);
+  $h->put($client->binary->stream(sub { undef }, { size => 0 }));
+  is(scalar $h->token, undef, 'an empty one is done');
 }, needs => ['stream']);
 
 add('no stage of an upload shows what the link of its session states for itself', sub {
@@ -634,6 +638,13 @@ add('in test mode a session is one of the mock\'s own, and takes each byte once'
     refused(binary_session_expired => sub { $put->($url, $other) });
   }
 
+  {
+    my $clock = \&ProjectNameHelpers::now_ms;
+    no warnings 'redefine';
+    local *ProjectNameHelpers::now_ms = sub { 86_400_000 + $clock->() };
+    is(refused(binary_session_expired => sub { $put->($url, $far->{dialect}) })->status, 404, 'a day later');
+  }
+
   # The one has read that the session holds nothing as the other sends it all.
   $asks = 0;
   $first = sub { $ends = eval { $put->($url, $far->{dialect}); 1 } };
@@ -725,7 +736,7 @@ add('the JSON of an answer is read where a supplied fetch gives that alone', sub
 
 add('an answer that is no JSON tells of none, and is not worth a warning', sub {
   my (undef, $far) = @_;
-  $far->does(undef, sub { 3 == $_[0] && $_[1]->say(201, {}, 'it is there') });
+  $far->does(undef, sub { 3 == $_[0] && $_[1]->say('graph' eq $far->{dialect} ? 200 : 201, {}, 'it is there') });
   my $h = $far->opened($far->{s}->client({%STEPS}));
   my @warned;
   local $SIG{__WARN__} = sub { push @warned, @_ };

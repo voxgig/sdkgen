@@ -27,6 +27,7 @@ module ProjectNameBinaryLinkRequest
   TIME_MAX = 8_640_000_000_000_000
 
   ISO_TIME = /\A(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d)(:\d\d)?(\.\d+)?)? ?(Z|[+-]\d\d:?\d\d)?\z/i.freeze
+  NAMED_TIME = /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b.*\b\d{4}\b/i.freeze
 
   # What Ruby refuses a whole URL for. Each goes percent-encoded, as a browser
   # sends most of them; a bracket stands in a host and in a query as it is.
@@ -79,7 +80,7 @@ module ProjectNameBinaryLinkRequest
   # A time in ISO 8601, or in a header's form with a month by its name.
   def self.time_of(text)
     iso = ISO_TIME.match(text)
-    return nil if iso.nil? && !text.match?(/[a-z]{3}.*\b\d{4}\b/i)
+    return nil if iso.nil? && !text.match?(NAMED_TIME)
     unless iso.nil?
       date, clock, seconds, part, offset = iso.captures
       text = "#{date}T#{clock || '00:00'}#{seconds || ':00'}#{part}#{offset || 'Z'}"

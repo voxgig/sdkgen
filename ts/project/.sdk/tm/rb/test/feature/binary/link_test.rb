@@ -614,6 +614,13 @@ module ProjectNameBinaryLinkCases
     mock&.define_singleton_method(:now_ms, clock)
   end
 
+  add("read", "in test mode a link comes in a header where the model names one") do |_, s|
+    next if s.asks.zero?
+    s.facts[0]["url"] = "header:X-Take"
+    _, h = s.on(s.offline)
+    assert F::FILE == h.bytes
+  end
+
   add("write", "each thing that holds a file is sent as it is, with its length") do |dir, s|
     client = s.client
     ent, h = s.on(client)
@@ -869,6 +876,20 @@ module ProjectNameBinaryLinkCases
     end
   end
 
+  add("write", "a stream that cannot go again is told of with what its request failed of", :retry, :stream) do |_, s|
+    client = s.client({}, { "retry" => { "active" => true, "delay" => { "min" => 1, "max" => 2 } } })
+    s.states = ->(_) { { "method" => "PUT" } }
+    ["failed (status 503)", "failed (end of file"].each do |why|
+      s.holds = lambda do |_, got|
+        got.read
+        got.lose("answer") unless why.include?("status")
+        got.say(503)
+      end
+      _, h = s.on(client)
+      refused("binary_source_spent", why) { h.put(client.binary.stream([F::FILE].each)) }
+    end
+  end
+
   add("write", "a redirect is followed with the file at the link's own origin, and no other way") do |_, s|
     client = s.client
     [[307, "/files/next", "PUT", true], [308, "/files/next", "POST", true], [302, "/files/next", "POST", false],
@@ -1058,6 +1079,22 @@ module ProjectNameBinaryLinkCases
       refused("binary_link_expired") { client.binary.link(url, { "expires" => over }).bytes }
     end
     assert_equal [0, 0], s.counts
+  end
+
+  add("own", "an end is read in each form that a far end writes a time in") do
+    { "2026-08-31T10:00:00Z" => "2026-08-31T10:00:00.000Z",
+      "2026-08-31T10:00:00.25-05:30" => "2026-08-31T15:30:00.250Z",
+      "2026-12-31T23:59:59+02:00" => "2026-12-31T21:59:59.000Z", "2000-02-29" => "2000-02-29T00:00:00.000Z",
+      "2100-03-01T00:00" => "2100-03-01T00:00:00.000Z", "2026-08-31T24:00:00Z" => "2026-09-01T00:00:00.000Z",
+      "Mon, 31 Aug 2026 10:00:00 GMT" => "2026-08-31T10:00:00.000Z",
+      "Mon Aug 31 10:00:00 2026" => "2026-08-31T10:00:00.000Z", "2026-13-01" => nil, "2026-00-10" => nil,
+      "2026-08-00" => nil, "2026-08-31T25:00:00Z" => nil, "2026-08-31T10:60:00Z" => nil,
+      "2026-08-31T10:00:61Z" => nil, "2026-08-31T24:00:01Z" => nil, "Mon, 31 Foo 2026 10:00:00 GMT" => nil,
+      "soon" => nil }.each do |text, want|
+      ends = ProjectNameBinaryLinkRequest.end_of(text)
+      got = ends && ProjectNameBinaryLinkRequest.iso_time(ends["at"])
+      want.nil? ? assert_nil(got, text) : assert_equal(want, got, text)
+    end
   end
 
   add("own", "a link leads to plain http only where that is this machine, from it, or is named") do |_, s, _|

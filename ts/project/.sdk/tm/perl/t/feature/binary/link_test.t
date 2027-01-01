@@ -717,6 +717,14 @@ add(read => 'in test mode a link ends as a real one does, and its end is worded 
   ok($FILE eq $h->bytes, 'and the slot is read by another');
 });
 
+add(read => 'in test mode a link comes in a header where the model names one', [], sub {
+  my (undef, $s) = @_;
+  return unless $s->asks;
+  $s->{facts}[0]{url} = 'header:X-Take';
+  my (undef, $h) = $s->on($s->offline);
+  ok($FILE eq $h->bytes, 'it gives the file');
+});
+
 add(write => 'each thing that holds a file is sent as it is, with its length', [], sub {
   my ($dir, $s) = @_;
   my $client = $s->client;
@@ -1015,6 +1023,18 @@ add(write => "a file's request is tried again only where that stores it once", [
   }
 });
 
+add(write => 'a stream that cannot go again is told of with what its request failed of', [qw(:retry stream)], sub {
+  my (undef, $s) = @_;
+  my $client = $s->client({}, { retry => { active => $TRUE, delay => { min => 1, max => 2 } } });
+  $s->states(sub { +{ method => 'PUT' } });
+  for my $why ('failed (status 503)', 'failed (Unexpected end') {
+    $s->holds(sub { $_[1]->read; $_[1]->lose('answer') unless $why =~ /status/; $_[1]->say(503) });
+    my (undef, $h) = $s->on($client);
+    my $from = ProjectNameBinaryFarStream->new($FILE);
+    refused(binary_source_spent => sub { $h->put($client->binary->stream($from->handle)) }, $why);
+  }
+});
+
 add(write => "a redirect is followed with the file at the link's own origin, and no other way", [], sub {
   my (undef, $s) = @_;
   my $client = $s->client;
@@ -1273,6 +1293,21 @@ add(own => 'what is no URL of a file, or is over, is refused before a request th
     refused(binary_link_expired => sub { $client->binary->link($url, { expires => $over })->bytes });
   }
   is_deeply($s->counts, [0, 0], 'nothing is sent');
+});
+
+add(own => 'an end is read in each form that a far end writes a time in', [], sub {
+  for my $case (['2026-08-31T10:00:00Z', '2026-08-31T10:00:00.000Z'],
+    ['2026-08-31T10:00:00.25-05:30', '2026-08-31T15:30:00.250Z'],
+    ['2026-12-31T23:59:59+02:00', '2026-12-31T21:59:59.000Z'], ['2000-02-29', '2000-02-29T00:00:00.000Z'],
+    ['2100-03-01T00:00', '2100-03-01T00:00:00.000Z'], ['2026-08-31T24:00:00Z', '2026-09-01T00:00:00.000Z'],
+    ['Mon, 31 Aug 2026 10:00:00 GMT', '2026-08-31T10:00:00.000Z'],
+    ['Mon Aug 31 10:00:00 2026', '2026-08-31T10:00:00.000Z'], ['2026-13-01'], ['2026-00-10'], ['2026-08-00'],
+    ['2026-08-31T25:00:00Z'], ['2026-08-31T10:60:00Z'], ['2026-08-31T10:00:61Z'], ['2026-08-31T24:00:01Z'],
+    ['Mon, 31 Foo 2026 10:00:00 GMT'], ['soon']) {
+    my ($text, $want) = @$case;
+    my $ends = ProjectNameBinaryLinkRequest::end_of($text);
+    is(scalar($ends && ProjectNameBinaryLinkRequest::iso_time($ends->{at})), $want, $text);
+  }
 });
 
 add(own => 'what a supplied fetch gives that is no answer ends the call, and its refusal is told of in text alone', [], sub {

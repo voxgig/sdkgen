@@ -223,12 +223,17 @@ module ProjectNameBinaryFarSession
     whole(far)
   end
 
-  add("a stream that declares no bytes and gives some sends no append", "stream") do |_, far|
+  add("a stream that declares no bytes goes as an empty file, and sends no append where it gives some",
+      "stream") do |_, far|
     client = far.s.client(STEPS)
     from = F::Source.new(FILE, 9)
     refused("binary_source_refused") { far.opened(client)[1].put(client.binary.stream(from, { "size" => 0 })) }
     assert_equal [true, 0], [from.ended?, far.nth(1).at]
     assert_operator far.s.took.length, :<, 2
+    next unless %w[ietf tus].include?(far.dialect)
+    _, h = far.opened(client)
+    h.put(client.binary.stream([].each, { "size" => 0 }))
+    assert_nil h.token
   end
 
   add("no stage of an upload shows what the link of its session states for itself") do |_, far|
@@ -601,6 +606,13 @@ module ProjectNameBinaryFarSession
     (PLUGIN.keys - [far.dialect]).select { |one| H.has?(PLUGIN[one]) }.each do |other|
       refused("binary_session_expired") { put.call(url, other) }
     end
+    begin
+      clock = ProjectNameTestFeature.method(:now_ms)
+      ProjectNameTestFeature.define_singleton_method(:now_ms) { clock.call + 86_400_000 }
+      assert_equal 404, refused("binary_session_expired") { put.call(url, far.dialect) }.status
+    ensure
+      ProjectNameTestFeature.define_singleton_method(:now_ms, clock)
+    end
 
     # Neither appends before each has read that the session holds nothing.
     utility = client.get_root_ctx.utility
@@ -660,6 +672,15 @@ module ProjectNameBinaryFarSession
     h.put(FILE)
     whole(far)
     assert_equal({ "id" => "far-1", "name" => "take.bin" }, h.info["answer"])
+  end
+
+  add("an answer that is no JSON tells of none", of: %w[google graph]) do |_, far|
+    status = far.dialect == "graph" ? 200 : 201
+    far.afresh(nil, ->(number, got) { number == 3 && got.say(status, {}, "it is there") })
+    _, h = far.opened(far.s.client(STEPS))
+    h.put(FILE)
+    whole(far)
+    assert_nil h.info["answer"]
   end
 
   add("a link of the caller's own opens a session, and its token names it") do |_, far|
