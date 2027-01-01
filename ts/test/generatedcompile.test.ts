@@ -7221,6 +7221,15 @@ const FILE_CORPUS_LANES: FileCorpusLane[] = [
     },
     command: (name) => maven(['-Dtest=' + name + 'Test']),
   },
+  {
+    target: 'kotlin',
+    needs: 'gradle (which resolves the Kotlin plugin from the network)',
+    runners: {
+      LinkCorpus: 'test/feature/binary/LinkCorpusTest.kt',
+      PartsCorpus: 'test/feature/binary/PartsCorpusTest.kt',
+    },
+    command: (name) => gradleTest('*.' + name + 'Test'),
+  },
 ]
 
 describe('the file sections of the corpus run from a generated SDK', () => {
@@ -12452,10 +12461,10 @@ function ocamlMake(goal: string) {
 
 
 // gradle hangs on windows rather than failing, as the clean lane says.
-function gradleTest(filter: string) {
+function gradleTest(...filters: string[]) {
   const gradle = toolchain('gradle')
   return 'win32' === process.platform || null == gradle ? null
-    : { bin: gradle, args: ['--console=plain', 'test', '--tests', filter] }
+    : { bin: gradle, args: ['--console=plain', 'test', ...filters.flatMap((filter) => ['--tests', filter])] }
 }
 
 
@@ -22453,7 +22462,7 @@ const LINK_SESSION_LINE = /binary: linked sessions ran (\d+) case\(s\), (\d+) fa
 
 // The targets whose handles move a file by a link that an API hands out: their
 // lanes' model holds such links and turns the plugin on.
-const INDIRECT_TARGETS = ['go', 'java', 'js', 'php', 'py', 'ts']
+const INDIRECT_TARGETS = ['go', 'java', 'js', 'kotlin', 'php', 'py', 'ts']
 
 // Those whose generated SDK this process can load.
 const LOADED_TARGETS = INDIRECT_TARGETS.filter((target) => ['js', 'ts'].includes(target))
@@ -23145,6 +23154,44 @@ class BinaryOffProbe {
 `
 
 
+// LINK_OFF_PROBE, in Kotlin.
+const LINK_OFF_PROBE_KOTLIN = `
+import java.util.function.BiFunction
+import java.util.function.Supplier
+
+import org.junit.jupiter.api.Test
+
+import SDKROOT.entity.ClipEntity
+
+class BinaryOffProbe {
+
+  @Test
+  fun probe() {
+    val url = "http://127.0.0.1:1/take"
+    val record = linkedMapOf<String, Any?>("id" to "c01", "link" to linkedMapOf("href" to url))
+    val fetch = BiFunction<String, MutableMap<String, Any?>, Any?> { _, _ -> linkedMapOf("status" to 200,
+      "headers" to linkedMapOf("content-type" to "application/json"), "json" to Supplier<Any?> { record }) }
+    val client = SDKCLASS(linkedMapOf("base" to "http://127.0.0.1:1", "system" to linkedMapOf("fetch" to fetch)))
+    val clip = client.clip(null) as ClipEntity
+    clip.match(mapOf("id" to "c01"))
+    val audio = clip.binary("audio")
+    val codes = listOf({ audio.bytes() }, { audio.save("x") }, { audio.put(ByteArray(1)) },
+      { audio.link("read") }, { audio.link("write") }, { client.binary.link(url) }).map { call ->
+      try {
+        call()
+        "none"
+      } catch (err: Exception) {
+        if ("indirect plugin" in err.message.orEmpty()) err.javaClass.getMethod("getCode").invoke(err) else err.message
+      }
+    }
+    val answered = client.clip(null).load(linkedMapOf("id" to "c01", "\\$action" to "audio"), null) as ClipEntity
+    val link = (answered.data() as Map<*, *>)["link"] as Map<*, *>
+    println("LINK-OFF " + codes.joinToString(",") + " " + (url == link["href"]))
+  }
+}
+`
+
+
 // The c lane's BINARY-OFF probe: the same calls as BINARY_OFF_PROBE,
 // against an SDK generated without the binary feature.
 const C_BINARY_OFF_PROBE = `#include "ctest.h"
@@ -23626,12 +23673,13 @@ const BINARY_LANES: BinaryLane[] = [
       return built.ok ? null : 'generated source does not compile:\n' + tail(built.out)
     },
     // gradle hangs on windows rather than failing, as the other kotlin lanes note.
-    command: () => gradleTest('*.BinaryTest'),
-    probe: (sdkroot) => {
+    command: () => gradleTest(...['BinaryTest', 'LinkTest', 'LinkSessionTest', 'PartsSessionTest'].map((name) => '*.' + name)),
+    probe: (sdkroot, script) => {
       const sdk = Fs.readdirSync(Path.join(sdkroot, 'core')).find((f) => /.SDK\.kt$/.test(f))!
       const pkg = /^package\s+([\w.]+)/m.exec(Fs.readFileSync(Path.join(sdkroot, 'core', sdk), 'utf8'))![1]
       Fs.writeFileSync(Path.join(sdkroot, 'test', 'BinaryOffProbe.kt'),
-        BINARY_OFF_PROBE_KOTLIN.replace(/SDKCLASS/g, pkg + '.' + sdk.replace(/\.kt$/, '')))
+        (LINK_OFF_PROBE === script ? LINK_OFF_PROBE_KOTLIN : BINARY_OFF_PROBE_KOTLIN)
+          .replace(/SDKCLASS/g, pkg + '.' + sdk.replace(/\.kt$/, '')).replace(/SDKROOT/g, pkg.replace(/\.core$/, '')))
       return run(toolchain('gradle')!, ['--console=plain', 'cleanTest', 'test',
         '--tests', '*BinaryOffProbe*'], sdkroot)
     },

@@ -17,6 +17,8 @@ formSuite('partscases', {
     php: ['CorpusCase', 'CorpusSupport', 'PartsUploads', 'PartsApi', 'PartsCorpusTest'].map((name) => SUITE + name + '.php'),
     java: ['CorpusCase', 'CorpusWire', 'CorpusSupport', 'PartsUploads', 'PartsApi', 'PartsCorpusTest']
       .map((name) => SUITE + name + '.java'),
+    kotlin: ['CorpusCase', 'CorpusWire', 'CorpusSupport', 'PartsUploads', 'PartsApi', 'PartsCorpusTest']
+      .map((name) => SUITE + name + '.kt'),
   },
   form: {
     case: {

@@ -15,6 +15,8 @@ formSuite('linkcases', {
     php: ['CorpusCase', 'CorpusSupport', 'LinkCorpusTest'].map((name) => 'test/feature/binary/' + name + '.php'),
     java: ['CorpusCase', 'CorpusWire', 'CorpusSupport', 'LinkSupport', 'LinkCorpusTest']
       .map((name) => 'test/feature/binary/' + name + '.java'),
+    kotlin: ['CorpusCase', 'CorpusWire', 'CorpusSupport', 'LinkSupport', 'LinkCorpusTest']
+      .map((name) => 'test/feature/binary/' + name + '.kt'),
   },
   form: {
     case: {
