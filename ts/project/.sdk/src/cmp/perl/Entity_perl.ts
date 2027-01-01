@@ -56,14 +56,17 @@ sub binary {
 
   const session = entitySession(entity, slotOptions)
   const parts = 'parts' === session?.dialect
+  // The record that completes an upload in parts, which send() answers.
+  const answers = null != session && 'complete' in session ? session.complete?.accessor : undefined
 
   const sessionDriver = null == session ? '' :
     `${parts ?
       `# An upload in parts: send() moves a whole source in numbered parts, each by an
-# operation of the API, and then completes the upload. It is a method, reached` :
+# operation of the API, completes the upload where an operation does, and returns
+# the ${answers ?? entity.Name} entity that holds the answer.` :
       `# An upload session: send() moves a whole source through the entity's own
-# operations, from the offset the server holds. It is a method, reached`} only as
-# $entity->send(...), which never meets perl's built-in send().
+# operations, from the offset the server holds, and returns the entity.`} It is a
+# method, reached only as $entity->send(...), which never meets perl's built-in send().
 sub send {
   my ($self, $source, $opts, $ctrl) = @_;
   return $self->_binary_session->{send}->($source, $opts, $ctrl);

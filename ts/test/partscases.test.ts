@@ -13,6 +13,7 @@ formSuite('partscases', {
     ts: [SUITE + 'CorpusSupport.ts', SUITE + 'PartsUploads.ts', SUITE + 'PartsCorpus.test.ts'],
     js: [SUITE + 'CorpusSupport.js', SUITE + 'PartsUploads.js', SUITE + 'PartsCorpus.test.js'],
     rb: [SUITE + 'corpus_support.rb', SUITE + 'parts_uploads.rb', SUITE + 'parts_corpus_test.rb'],
+    perl: ['corpus_support.pm', 'parts_uploads.pm', 'parts_corpus_test.t'].map((name) => 't/feature/binary/' + name),
   },
   form: {
     case: {

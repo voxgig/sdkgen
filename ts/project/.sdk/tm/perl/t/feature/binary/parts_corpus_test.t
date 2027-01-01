@@ -108,8 +108,7 @@ sub check {
       if $bytes ne $self->bytes_of({ from => $values->{offset}, size => $values->{size} });
   };
   if ('leg' eq $role) {
-    $self->note(wire => differs({ url => $got->{url}, method => $got->{method} },
-      { url => $self->{url}, method => 'PUT' }, 'it'));
+    $self->note(wire => differs($got, { url => $self->{url}, method => 'PUT' }, 'it'));
     $is_part->($got->{body});
     return 1;
   }

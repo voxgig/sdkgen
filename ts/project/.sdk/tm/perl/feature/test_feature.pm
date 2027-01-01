@@ -379,8 +379,8 @@ sub init {
       'status' => $status,
       'statusText' => 'OK',
       'json' => sub { $payload },
-      # A stream, not text: the mock offers no text.
-      'body' => do { open(my $fh, '<', \'not-used'); $fh },
+      # Neither text nor a stream: the mock offers its JSON alone.
+      'body' => ['not-used'],
     };
     if (Voxgig::Struct::ismap($extra)) {
       $out->{$_} = $extra->{$_} for keys %$extra;

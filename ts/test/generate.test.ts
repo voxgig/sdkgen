@@ -715,7 +715,7 @@ describe('generate', () => {
     // Each section of an upload in parts in a reference, by its entity.
     const sections = (out: Record<string, string>, target: string) => Object.fromEntries(
       out[target + '/REFERENCE.md'].split(/^## /m).filter((text) => /^connection, in numbered parts\.$/m.test(text))
-        .map((text) => [text.split('Entity\n')[0], text.slice(text.indexOf('### Upload session'))]))
+        .map((text) => [text.split(/ ?entity\n/i)[0], text.slice(text.indexOf('### Upload session'))]))
     const all = ['Batch', 'Bundle', 'Crate', 'Relay', 'Tape']
 
     test('is one in a target that ships its plugin, and an ordinary entity in every other', async () => {
@@ -835,6 +835,12 @@ describe('generate', () => {
           'bundle = client.Bundle.create({ "film_id" => "film_id", "size" => 4 })\n\nbegin\n  content_ = bundle.send(content)\n' +
           'rescue DemoError\n  token = bundle.token\n  content_ = client.Bundle.resume(token).send(content)\nend\n' +
           'puts content_.data_get\n'],
+        ['perl', 'entity/bundle_entity.pm', /returns\n# the Content entity that holds the answer\. [^\n]*\n[^\n]*\nsub send \{/,
+          '| `send($source, $opts, $ctrl)` | `ContentEntity` | Sends a source in parts, completes the upload, and returns ' +
+          'the `Content` that the completion answered. ',
+          "my $bundle = $client->Bundle->create({ 'film_id' => 'film_id', 'size' => 4 });\n\n" +
+          'my $content_ = eval { $bundle->send($content) };\nif ($@) {\n    my $token = $bundle->token;\n' +
+          '    $content_ = $client->Bundle->resume($token)->send($content);\n}\nprint $content_->data_get->{id}, "\\n";\n'],
       ] as [string, string, RegExp, string, string][]) {
         const out = await generate([target], undefined, taken, undefined, features)
         const { Bundle } = sections(out, target)
@@ -874,7 +880,7 @@ describe('generate', () => {
       return [codecs.some(([path, text]) => /\/index\.\w+$/.test(path) && /encode_?multipart\b/i.test(text)),
         codecs.some(([path]) => /\/multipart_?(?:codec)?\./i.test(path))]
     }
-    for (const target of ['ts', 'js', 'rb']) {
+    for (const target of ['ts', 'js', 'rb', 'perl']) {
       deepStrictEqual([await encodes(target, INDIRECT_MODEL), await encodes(target, formless)],
         [[true, true], [false, false]], target)
     }

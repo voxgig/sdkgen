@@ -29,7 +29,7 @@ our @OWN = (@ProjectNameBinarySupport::SECRETS[0, 1], $ProjectNameBinarySupport:
 our $STEM = ProjectNameBinarySupport::signature('');
 my $CANARY = $ProjectNameBinarySupport::CANARY;
 
-my $BLOCK = pack 'C*', map { ($_ * 7 + ($_ >> 8)) & 255 } 0 .. 65535;
+our $BLOCK = pack 'C*', map { ($_ * 7 + ($_ >> 8)) & 255 } 0 .. 65535;
 
 my %TIME_AS = (
   iso => \&ProjectNameBinarySupport::iso_time,
@@ -54,10 +54,9 @@ sub filled_in {
     return { map { (filled_in($_, $now, $words) => filled_in($node->{$_}, $now, $words)) } keys %$node };
   }
   return $node if ref $node || Voxgig::Struct::_is_number_sv($node);
-  (my $text = $node) =~ s{#([A-Z]+)([0-9]?)}{
+  return $node =~ s{#([A-Z]+)([0-9]?)}{
     'SIG' eq $1 ? ProjectNameBinarySupport::signature($2) : $words->{"$1$2"} // $words->{$1} // $&
-  }ge;
-  return $text;
+  }ger;
 }
 
 sub shown { return $ProjectNameBinarySupport::JSON->encode($_[0]) }
@@ -306,8 +305,7 @@ sub run_step {
   $self->{wire} = [@{ $step->{wire} || [] }];
   $self->_open_client(ref $step->{client} ? $step->{client} : {}) if !$self->{client} || defined $step->{client};
   my $ctrl = { explain => {}, %{ $step->{ctrl} || {} } };
-  my $began = Time::HiRes::time();
-  my ($got, $err);
+  my ($began, $got, $err) = (Time::HiRes::time());
   local $SIG{ALRM} = sub { die "the call did not end in 10 seconds\n" };
   alarm 10;
   $err = $@ || 'it failed without a word' unless eval { $got = $self->call($step, $ctrl); 1 };
