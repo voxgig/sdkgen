@@ -220,10 +220,10 @@ function LinkFar:some()
 end
 
 
-function LinkFar:begin(status, headers)
+function LinkFar:begin(status, headers, body)
   local head = { "HTTP/1.1 " .. status .. " X" }
   for name, value in pairs(headers) do head[#head + 1] = name .. ": " .. ascii.text(value) end
-  self:send(table.concat(head, "\r\n") .. "\r\nconnection: close\r\n\r\n")
+  self:send(table.concat(head, "\r\n") .. "\r\nconnection: close\r\n\r\n" .. (body or ""))
 end
 
 
@@ -231,11 +231,11 @@ end
 function LinkFar:send(bytes) self.sock:send(bytes) end
 
 
+-- In one write, as a second can be lost where the connection closes on a body unread.
 function LinkFar:answer(status, headers, body)
   local all = { ["content-length"] = #(body or "") }
   for name, value in pairs(headers or {}) do all[name] = value end
-  self:begin(status, all)
-  self:send(body or "")
+  self:begin(status, all, body)
 end
 
 

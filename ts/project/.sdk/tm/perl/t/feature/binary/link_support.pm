@@ -106,24 +106,30 @@ sub read {
 }
 
 sub head {
-  my ($self, $status, $headers) = @_;
+  my ($self, $status, $headers, $body) = @_;
   my %all = (connection => 'close', %{ $headers || {} });
   return if 'answer' eq $self->{lost};
-  return $self->_send("HTTP/1.1 $status X\r\n" . join('', map { "$_: $all{$_}\r\n" } sort keys %all) . "\r\n");
+  return $self->_send("HTTP/1.1 $status X\r\n" . join('', map { "$_: $all{$_}\r\n" } sort keys %all) . "\r\n"
+    . $self->_kept($body // ''));
 }
 
+# In one write, as a second can be lost where the connection closes on a body unread.
 sub say {
   my ($self, $status, $headers, $body) = @_;
   $body //= '';
-  $self->head($status // 200, { 'content-length' => length $body, %{ $headers || {} } });
-  $self->write($body);
+  $self->head($status // 200, { 'content-length' => length $body, %{ $headers || {} } }, $body);
   return 1;
 }
 
 sub write {
   my ($self, $bytes) = @_;
   return if 'answer' eq $self->{lost};
-  return $self->_send('' eq $self->{lost} ? $bytes : substr $bytes, 0, 1);
+  return $self->_send($self->_kept($bytes));
+}
+
+sub _kept {
+  my ($self, $bytes) = @_;
+  return '' eq $self->{lost} ? $bytes : substr $bytes, 0, 1;
 }
 
 sub _send {

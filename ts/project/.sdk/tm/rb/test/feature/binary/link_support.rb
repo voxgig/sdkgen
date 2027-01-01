@@ -71,19 +71,23 @@ module ProjectNameBinaryFar
       false
     end
 
-    def head(status, headers = {})
+    def head(status, headers = {}, body = "")
       lines = { "connection" => "close" }.merge(headers).map { |name, value| "#{name}: #{value}\r\n" }
-      @sock.write("HTTP/1.1 #{status} X\r\n#{lines.join}\r\n") unless @lost == :answer
+      @sock.write("HTTP/1.1 #{status} X\r\n#{lines.join}\r\n".b + kept(body)) unless @lost == :answer
     end
 
+    # In one write, as a second can be lost where the connection closes on a body unread.
     def say(status = 200, headers = {}, body = "")
-      head(status, { "content-length" => body.bytesize }.merge(headers))
-      write(body)
+      head(status, { "content-length" => body.bytesize }.merge(headers), body)
       true
     end
 
     def write(bytes)
-      @sock.write(@lost.nil? ? bytes : bytes[0, 1]) unless @lost == :answer
+      @sock.write(kept(bytes)) unless @lost == :answer
+    end
+
+    def kept(bytes)
+      @lost.nil? ? bytes.b : bytes.byteslice(0, 1).b
     end
 
     # Loses the `:answer` to this request, or the `:rest` of it after its body's first byte.
