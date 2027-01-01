@@ -2,6 +2,7 @@
 
 local json = require("dkjson")
 local vs = require("utility.struct.struct")
+local Control = require("core.control")
 local helpers = require("core.helpers")
 local plainmod = require("utility.plain")
 
@@ -397,7 +398,7 @@ end
 function EntyClass:_unexpected(ctx, raised)
   local clean = self._utility.clean
   local cleanerr = clean(ctx, raised)
-  ctx.ctrl.err = cleanerr
+  Control.failed(ctx.ctrl, cleanerr)
 
   local explain = ctx.ctrl.explain
   if type(explain) == "table" then

@@ -1,8 +1,10 @@
 -- ProjectName SDK utility: make_request
 
+local Control = require("core.control")
 local Response = require("core.response")
 local Result = require("core.result")
 local binary = require("utility.binary")
+local transfermod = require("utility.transfer")
 
 ---@param ctx ProjectNameContext
 ---@return ProjectNameResponse?
@@ -55,7 +57,6 @@ local function make_request_util(ctx)
   spec.step = "prerequest"
 
   local url = fetchdef["url"] or ""
-  local Control = require("core.control")
   local signal = ctx.ctrl and ctx.ctrl.signal
   local plan = binary.is_plan(spec.body) and spec.body or nil
   local fetched, fetch_err
@@ -64,24 +65,32 @@ local function make_request_util(ctx)
   elseif plan ~= nil then
     fetch_err = plan:check_empty(fetchdef["body"])
   end
-  if fetch_err == nil then
-    fetched, fetch_err = utility.fetcher(ctx, url, fetchdef)
+  local function ask()
+    return utility.fetcher(ctx, url, fetchdef)
+  end
+  local ready = (transfermod.call_transfer(ctx) or {}).ready
+  if fetch_err == nil and type(ready) == "function" then
+    fetched, fetch_err = ready(ctx, fetchdef["method"], ask)
+  elseif fetch_err == nil then
+    fetched, fetch_err = ask()
   end
 
   -- The transport runs to its end: a request whose signal cancelled
   -- meanwhile is cancelled, whatever the transport returned for it.
   if Control.cancelled(signal) then
-    require("utility.transfer").cancel_body(fetched)
+    transfermod.cancel_body(fetched)
     response.err = ctx:make_error("request_aborted", "request aborted")
   elseif fetch_err ~= nil then
-    require("utility.transfer").cancel_body(fetched)
+    transfermod.cancel_body(fetched)
     response.err = fetch_err
   elseif fetched == nil then
     response = Response.new({
       err = ctx:make_error("request_no_response", "response: undefined"),
     })
   elseif type(fetched) == "table" then
-    require("utility.transfer").register_location(ctx, url, fetched)
+    local answered = fetched.url
+    ctx.out["answerUrl"] = type(answered) == "string" and answered ~= "" and answered or url
+    transfermod.register_location(ctx, url, fetched)
     response = Response.new(fetched)
   else
     response.err = ctx:make_error("request_invalid_response", "response: invalid type")

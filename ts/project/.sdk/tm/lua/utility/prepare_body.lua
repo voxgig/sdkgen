@@ -3,7 +3,6 @@
 local vs = require("utility.struct.struct")
 local media = require("utility.media")
 local binary = require("utility.binary")
-local optionmod = require("utility.option")
 local ascii = require("utility.ascii")
 local plainmod = require("utility.plain")
 
@@ -101,18 +100,10 @@ local function prepare_body_util(ctx)
     end
 
     if media.is_raw_request(ctx.point) then
-      -- A caller's bare stream can be read once; it is read now, within
-      -- maxBuffer, so that a retry sends the same bytes. A source's stream is
-      -- never buffered.
-      local buffer = optionmod.OPTION["limit.buffer"]
-      local max = optionmod.option(ctx, buffer)
-      max = type(max) == "number" and max or 16777216
-      local raw = media.raw_body(ctx.sources, max)
-      if raw == nil and type(ctx.sources) == "table" and ctx.sources[media.RAW_BODY] ~= nil then
-        return nil, ctx:make_error("binary_too_large", "A stream given as the body is read into " ..
-          "memory before it is sent, and this one is longer than " .. buffer.path .. " (" ..
-          string.format("%d", max) .. " bytes): send it as client.binary.stream(...), which " ..
-          "the binary feature streams.")
+      -- A source's stream is never buffered.
+      local raw = type(ctx.sources) == "table" and ctx.sources[media.RAW_BODY] or nil
+      if media.chunk_reader(raw) ~= nil then
+        return binary.stream_bytes(ctx, raw)
       end
       if binary.in_memory(raw) then
         return raw.data

@@ -6,6 +6,7 @@ local binary = require("utility.binary")
 local helpers = require("core.helpers")
 local ascii = require("utility.ascii")
 local plainmod = require("utility.plain")
+local transfermod = require("utility.transfer")
 
 
 -- A body streamed from its sources, as the transport contract's request
@@ -119,12 +120,10 @@ local function make_fetch_def_util(ctx)
     headers = spec.headers,
   }
 
-  if type(ctx.transfer) == "table" then
-    fetchdef["transfer"] = ctx.transfer
-  end
+  local transfer = transfermod.transfer_of(ctx)
+  fetchdef["transfer"] = transfer
   -- The core read, without the binary feature, asks for the bytes as stored.
-  local transfer = ctx.transfer
-  if type(transfer) == "table" and transfer.direction == "read"
+  if transfer ~= nil and transfer.direction == "read"
       and type(transfer.receive) ~= "function" then
     local headers = {}
     for k, v in pairs(fetchdef.headers or {}) do

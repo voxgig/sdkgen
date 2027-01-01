@@ -107,8 +107,60 @@ end
 M.binary = { bytes = bytes }
 
 
--- A client's source constructors. Those beyond bytes belong to a plugin of
--- the binary feature, reached through the client while it is active.
+-- What a write was handed, as a source; nil for what is none, such as a bare
+-- stream.
+---@param value any
+---@return table?
+function M.as_source(value)
+  if M.is_source(value) then
+    return value
+  end
+  return type(value) == "string" and bytes(value) or nil
+end
+
+
+-- A caller's bare stream can be read once: read into memory, within maxBuffer, so
+-- that a retry sends the same bytes. The caller's signal ends it between reads, as
+-- nothing interrupts one.
+---@param ctx ProjectNameContext
+---@param stream any
+---@return string?
+---@return any
+function M.stream_bytes(ctx, stream)
+  local optionmod = require("utility.option")
+  local cancelled = require("core.control").cancelled
+  local buffer = optionmod.OPTION["limit.buffer"]
+  local max = optionmod.option(ctx, buffer)
+  max = type(max) == "number" and max or 16777216
+  local read, signal = media.chunk_reader(stream), type(ctx.ctrl) == "table" and ctx.ctrl.signal or nil
+  local parts, size, refused = {}, 0, nil
+  while refused == nil do
+    local chunk, err = read()
+    if cancelled(signal) then
+      refused = ctx:make_error("request_aborted", "request aborted")
+    elseif chunk == nil and err == nil then
+      return table.concat(parts), nil
+    elseif chunk == nil then
+      refused = err
+    else
+      size = size + #chunk
+      parts[#parts + 1] = chunk
+      refused = max < size and ctx:make_error("binary_too_large", "A stream given as the body is read into " ..
+        "memory before it is sent, and this one is longer than " .. buffer.path .. " (" ..
+        string.format("%d", max) .. " bytes): send it as client.binary.stream(...), which " ..
+        "the binary feature streams.") or nil
+    end
+  end
+  if io.type(stream) == "file" then
+    stream:close()
+  end
+  return nil, refused
+end
+
+
+-- The source constructors, the file at a link, and the end of an upload session.
+-- Those beyond bytes belong to a plugin of the binary feature, reached through the
+-- client while it is active.
 ---@param client table
 ---@return table
 function M.make_binary(client)
@@ -125,6 +177,12 @@ function M.make_binary(client)
     bytes = bytes,
     stream = function(...) return make("stream plugin", "stream", ...) end,
     path = function(...) return make("fs plugin", "path", ...) end,
+    -- A file at a URL the caller holds, moved as a slot handle moves an entity's.
+    -- The options are method, headers, type, digest, expires, and session, the
+    -- kind of upload session that the URL opens.
+    link = function(...) return make("indirect plugin", "link", ...) end,
+    -- Ends the upload session that a slot's token names, with what it holds.
+    abort = function(...) return make("indirect plugin", "abort", ...) end,
   }
 end
 
@@ -197,9 +255,9 @@ function BodyPlan:spent()
   return false
 end
 
--- One attempt's body, as an ltn12 source counted into the transfer. A
--- source's failure is kept, and the transport told only that the body
--- failed.
+-- One attempt's body, as an ltn12 source. The bytes of its sources are counted
+-- into the transfer, not those of a form around them. A source's failure is kept,
+-- and the transport told only that the body failed.
 function BodyPlan:open(ctx)
   local plan = self
   local at = 1
@@ -209,12 +267,21 @@ function BodyPlan:open(ctx)
     transfer.attempt = (transfer.attempt or 0) + 1
     transfer.count = 0
   end
+  local function counted(chunk)
+    if type(transfer) == "table" then
+      transfer.count = transfer.count + #chunk
+      if type(transfer.tick) == "function" then
+        transfer.tick()
+      end
+    end
+    return chunk
+  end
   local function next_chunk()
     while true do
       if reader ~= nil then
         local chunk = reader()
         if chunk ~= nil and chunk ~= "" then
-          return chunk
+          return counted(chunk)
         end
         if chunk == nil then
           reader = nil
@@ -240,12 +307,6 @@ function BodyPlan:open(ctx)
     if not ok then
       plan.failure = chunk
       return nil, "the request body failed"
-    end
-    if chunk ~= nil and type(transfer) == "table" then
-      transfer.count = transfer.count + #chunk
-      if type(transfer.tick) == "function" then
-        transfer.tick()
-      end
     end
     return chunk
   end

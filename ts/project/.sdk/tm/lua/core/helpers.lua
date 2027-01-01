@@ -632,16 +632,19 @@ function helpers.carried_args(ctx, kind)
 end
 
 
--- The names a call passes itself, as a set: in its headers, in the header and
--- cookie arguments its operation declares, and in the query of a direct call or
--- of the path. A query argument gives way to the client's credential: the types
--- name it, so a call may pass a placeholder there.
+-- The names a call passes itself, as a set: in its headers, its declared header
+-- and cookie arguments, the query of a direct call or of the path, and the
+-- headers that its link states. A query argument gives way to the client's
+-- credential: the types name it, so a call may pass a placeholder there.
 ---@param ctx ProjectNameContext
 ---@return table<string, boolean>
 function helpers.own_names(ctx)
   local direct = type(ctx.out) == "table" and ctx.out.direct or {}
   local path = direct.path ~= nil and direct.path or vs.getprop(ctx.point, "orig")
   local own = names_in(type(ctx.ctrl) == "table" and ctx.ctrl.headers or nil, direct.query, path)
+  for name in pairs(names_in(direct.headers, nil, nil)) do
+    own[name] = true
+  end
   for _, where in ipairs({ "header", "cookie" }) do
     for _, arg in ipairs(helpers.carried_args(ctx, where)) do
       if where == "cookie" then

@@ -3,6 +3,10 @@
 local Control = {}
 Control.__index = Control
 
+-- A control's own member, a table that takes what its call was answered: a key
+-- that no caller writes.
+Control.HEARD = setmetatable({}, { __name = "heard" })
+
 
 function Control.new(opts)
   opts = opts or {}
@@ -24,6 +28,15 @@ function Control.new(opts)
   -- Headers for this call alone, over the client's; a false value removes one.
   self.headers = opts.headers
   return self
+end
+
+
+-- What a call failed with, for its features and for what started it.
+function Control.failed(ctrl, err)
+  ctrl.err = err
+  if ctrl.heard ~= nil then
+    ctrl.heard.err = err
+  end
 end
 
 

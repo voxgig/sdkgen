@@ -58,6 +58,7 @@ function Context.new(ctxmap, basectx)
   self.ctrl = Control.new()
   local ctrl_raw = helpers.get_ctx_prop(ctxmap, "ctrl")
   if type(ctrl_raw) == "table" then
+    self.ctrl.heard = ctrl_raw[Control.HEARD]
     if ctrl_raw.throw_err ~= nil then
       self.ctrl.throw_err = ctrl_raw.throw_err
     elseif type(ctrl_raw["throw"]) == "boolean" then

@@ -745,7 +745,8 @@ function SecretsFeature:_transport(ctx, fullurl, fetchdef, inner)
 
   -- A call that passes the client's one credential itself needs nothing
   -- resolved or refreshed for it.
-  local own = helpers.own_names(ctx)
+  local moved = transfer.transfer_of(ctx, fetchdef)
+  local own = moved ~= nil and moved.names or helpers.own_names(ctx)
   local owned = self._target ~= nil and self:_owns(own, self._target)
   if self._initerr == nil and self._lone and owned then
     helpers.register_query(self._rootctx, fullurl)
