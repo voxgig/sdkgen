@@ -170,6 +170,28 @@ describe('guard-model-names', () => {
   })
 
 
+  test('moves each entity that an upload session names, and nothing else it holds', () => {
+    const session = (entity: string) => ({
+      dialect: 'parts',
+      part: { entity, op: 'create', fields: { id: '{number}', kind: '3ds_session' } },
+      complete: { entity, op: 'create', action: '3ds_session', list: '3ds_session', item: '3ds_session' },
+      abort: { entity, op: 'remove' },
+      held: { entity, op: 'list' },
+      size: { part: '3ds_session' },
+      slot: { entity, action: '3ds_session' },
+    })
+    const model = digitModel()
+    const { entity } = model.main[KIT]
+    entity.planet.session = session('3ds_session')
+    entity['3ds_session'].session = { dialect: 'parts', part: { op: 'update' }, slot: { entity: 'planet', action: '' } }
+    guardModelNames(model)
+
+    deepStrictEqual(entity.planet.session, session('n3ds_session'))
+    deepStrictEqual(entity.n3ds_session.session,
+      { dialect: 'parts', part: { op: 'update' }, slot: { entity: 'planet', action: '' } })
+  })
+
+
   test('is a no-op on a clean model', () => {
     const model = makeModel({
       entity: { planet: { name: 'planet' } },
@@ -377,6 +399,21 @@ describe('guard-model-names: names that meet once case is ignored', () => {
       { kind: 'field', via: 'contactsfield_id', entity: '$.main.kit.entity.contactsfield2' },
       { kind: 'segment', entity: '$.main.kit.entity.contacts_field' },
     ]])
+  })
+
+
+  test('moves an upload session\'s entities with it', () => {
+    const model = foldModel()
+    model.main[KIT].entity.planet.session = {
+      dialect: 'parts', part: { entity: 'contactsfield', op: 'create' },
+      complete: { entity: 'contacts_field', op: 'list' }, held: null,
+    }
+    guardModelNames(model)
+
+    deepStrictEqual(model.main[KIT].entity.planet.session, {
+      dialect: 'parts', part: { entity: 'contactsfield2', op: 'create' },
+      complete: { entity: 'contacts_field', op: 'list' }, held: null,
+    })
   })
 
 

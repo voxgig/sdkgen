@@ -12,7 +12,9 @@ import { ReadmeFeatures } from '../dist/cmp/ReadmeFeatures.js'
 import { ReadmeRefSession } from '../dist/cmp/ReadmeFiles.js'
 
 import { bundledLanguage, makeModel } from './generateharness'
-import { CODEC_MODEL, INDIRECT_MODEL, LEDGER_MODEL, LINK_SESSION_MODEL, SESSION_MODEL } from './codeccases'
+import {
+  CODEC_MODEL, INDIRECT_MODEL, LEDGER_MODEL, LINK_SESSION_MODEL, PARTS_SESSION_MODEL, SESSION_MODEL,
+} from './codeccases'
 
 
 const PLUGINS = ['digest', 'fs', 'stream']
@@ -359,6 +361,170 @@ describe('readme files', () => {
     strictEqual(await render(without, () => ReadmeRefSession({
       target: without.main.kit.target.ts, entity: entity(without, 'upload'), lang: RESUMING })), '')
   })
+
+  describe('an upload in parts', () => {
+    const IN_PARTS = ['digest', 'indirect', 'session-parts']
+    const SHAPES = ['batch', 'bundle', 'crate', 'relay', 'tape']
+    const inParts = (plugins = IN_PARTS, extra = '', prepare?: (entity: any) => void) =>
+      makeModel(['ts'], undefined, withPlugins(plugins, PARTS_SESSION_MODEL + extra), ['test', 'log', 'binary'],
+        undefined, undefined, (model: any) => prepare?.(model.main.kit.entity))
+    const section = async (model: any, name: string, lang = RESUMING) => (await render(model, () =>
+      ReadmeRefSession({ target: model.main.kit.target.ts, entity: entity(model, name), lang }))).replace(/\s+/g, ' ')
+    const shown = async (model: any) => {
+      const out: string[] = []
+      for (const name of SHAPES) {
+        if ('' !== await section(model, name)) out.push(name)
+      }
+      return out
+    }
+
+    test('its section says what send() calls, how large a part is, what goes again, and how to give it up', async () => {
+      const model = inParts()
+      const said: Record<string, string[]> = {}
+      for (const name of SHAPES) {
+        const [head, rows, rest] = (await section(model, name))
+          .split(/(?=\| Method \|)|(?<=\| resume-desc \|) (?=SSEND)|(?<=\| sresume-desc \|) /).filter((one) => '' !== one)
+        strictEqual(head, '### Upload session This entity is an upload session: an upload that survives a broken ' +
+          'connection, in numbered parts. Beside its operations it has three methods, which drive the upload through ' +
+          'the API\'s operations, so every pipeline hook and every active feature applies to each call. Each takes its ' +
+          'arguments from the entity\'s record, from what the entity was created or loaded with, and from its match. ')
+        for (const m of ['ssend', 'stoken', 'sresume']) {
+          ok(rows.includes('| `' + m + '-sig` | `R\\|' + m + '` | ' + m + '-desc |'), m + ':\n' + rows)
+        }
+        const [note, example] = rest.split(' Send content, and resume the upload from its token: ')
+        ok(example.startsWith('```zz SESSION-EXAMPLE ```'), name + ': ' + example)
+        said[name] = note.split(/(?<=\.) /)
+      }
+      const every = said.tape.filter((one) => SHAPES.every((name) => said[name].includes(one)))
+      deepStrictEqual(every, [
+        'A part that fails goes again, until as many attempts in a row have failed as the feature\'s ' +
+          '`session.attempts` option allows.',
+        'Where the upload fails for good, pass what STOKEN answers to SRESUME, in this client or another: ' +
+          'its SSEND with the same content sends the rest.',
+        'A resumed session refuses, with `binary_resume_invalid` before any part, content whose size differs from ' +
+          'the session\'s, or whose bytes up to the token\'s offset, where they can be read again, differ from ' +
+          'those the token binds.',
+      ])
+      deepStrictEqual(Object.fromEntries(SHAPES.map((name) => [name, said[name].filter((one) => !every.includes(one))])), {
+        batch: [
+          'SSEND cuts the content into parts and calls `create` of `Slice` for each.',
+          'Once every part is there, it calls `create` (action `complete`), which completes the upload.',
+          'Each part but the last is as large as the feature\'s `session.chunk` option says, within the limits of the API.',
+          'To give the upload up instead, call `create` (action `cancel`).',
+        ],
+        bundle: [
+          'SSEND cuts the content into parts and calls `create` of `Piece` for each, and uploads the part to the ' +
+            'link that it answers with.',
+          'Once every part is there, it calls `create` of `Film`, which completes the upload.',
+          'Each part but the last is as large as the record\'s `part_size` says.',
+          'Where the API refuses to complete the upload, each part that `list` of `Piece` does not name goes again, once.',
+          'To give the upload up instead, call `remove`.',
+        ],
+        crate: [
+          'SSEND cuts the content into parts and calls `update` for each.',
+          'Once every part is there, it calls `create` (action `commit`), which completes the upload.',
+          'Each part but the last is as large as the record\'s `part_size` says.',
+          'Where the API refuses to complete the upload, each part that `list` of `CratePart` does not name goes again, once.',
+          'To give the upload up instead, call `remove`.',
+        ],
+        relay: [
+          'SSEND cuts the content into parts and calls `load` of `Gate` for each, and uploads the part to the ' +
+            'link that it answers with.',
+          'Once every part is there, it calls `create` (action `finish`), which completes the upload.',
+          'Each part but the last is as large as the record\'s `ticket.chunk` says.',
+          'To give the upload up instead, call `remove`.',
+        ],
+        tape: [
+          'SSEND cuts the content into parts and calls `update` for each.',
+          'The last part completes the upload.',
+          'Each part but the last is as large as the feature\'s `session.chunk` option says.',
+        ],
+      })
+      strictEqual(await section(model, 'crate', LANG), '', 'a target that supplies no session rows shows some')
+    })
+
+
+    test('a part of a size that the model fixes has it stated, and a list of parts plays no role without a completion',
+      async () => {
+        const model = inParts(IN_PARTS, '', ({ tape }) => {
+          Object.assign(tape.session, { size: { part: 524288, min: 1024 }, held: { entity: 'crate_part', op: 'list' } })
+        })
+        const text = await section(model, 'tape')
+        ok(text.includes(' Each part but the last has 524288 bytes. '), text)
+        ok(!/API refuses to complete/.test(text), text)
+        ok(/API refuses to complete/.test(await section(model, 'crate')))
+      })
+
+
+    test('its section is there only with each plugin that the upload needs', async () => {
+      const found: Record<string, string[]> = {}
+      for (const plugins of [IN_PARTS, ['digest', 'session-parts'], ['indirect', 'session-parts'], ['digest', 'indirect']]) {
+        found[plugins.join()] = await shown(inParts(plugins))
+      }
+      deepStrictEqual(found, {
+        'digest,indirect,session-parts': SHAPES, 'digest,session-parts': ['batch', 'crate', 'tape'],
+        'indirect,session-parts': ['batch', 'bundle', 'relay', 'tape'], 'digest,indirect': [],
+      })
+      const hashed = async (fields: any, item?: any) => shown(inParts(['indirect', 'session-parts'], '', ({ batch }) => {
+        Object.assign(batch.session.complete, { fields, ...(null == item ? {} : { item }) })
+      }))
+      deepStrictEqual(await shown(inParts(['indirect', 'session-parts'], '', ({ batch }) => {
+        batch.session.part.fields.sum = '{sha1:hex}'
+      })), ['bundle', 'relay', 'tape'])
+      for (const [fields, item] of [[{ md5: '{md5:hex}' }], [{}, '{sha256}'], [{}, { sum: 'sha={sha512}' }]]) {
+        deepStrictEqual(await hashed(fields, item), ['bundle', 'relay', 'tape'], JSON.stringify([fields, item]))
+      }
+      deepStrictEqual(await hashed({ size: '{size}' }, { no: '{number}' }), ['batch', 'bundle', 'relay', 'tape'])
+    })
+
+
+    test('what the model switches off goes from its section, or takes that with it', async () => {
+      const off = (...paths: string[]) =>
+        inParts(IN_PARTS, paths.map((path) => `\nmain: kit: entity: ${path}: active: false`).join(''))
+      const less = off('crate: op: remove', 'piece: op: list')
+      ok(/API refuses to complete/.test(await section(less, 'crate')) && !/give the upload up/.test(await section(less, 'crate')))
+      ok(!/API refuses to complete/.test(await section(less, 'bundle')) && /give the upload up/.test(await section(less, 'bundle')))
+      deepStrictEqual(await shown(less), SHAPES)
+      deepStrictEqual(await shown(off('crate: op: update', 'slice', 'film', 'relay: session')), ['tape'])
+    })
+
+
+    test('it has an example only where the create that a page shows opens it', async () => {
+      const example = async (prepare: (entity: any) => void) =>
+        (await section(inParts(IN_PARTS, '', prepare), 'batch')).includes('SESSION-EXAMPLE')
+      const points = ({ batch }: any) => batch.op.create.points
+      strictEqual(await example(() => {}), true)
+      strictEqual(await example((all) => { points(all).shift() }), false, 'an action opens none')
+      const lone = (all: any) => {
+        const [, complete] = points(all).splice(0, 3)
+        delete complete.q.$action
+        delete all.batch.session.complete.action
+        points(all).push(complete)
+      }
+      strictEqual(await example((all) => { lone(all); delete all.batch.session.complete }), true)
+      strictEqual(await example(lone), false, 'nor does the endpoint that completes it')
+    })
+
+
+    test('its example says what it gives for an entity tag that an operation of the upload requires', async () => {
+      const tagged = async (op: string) => /With `\*` for `if_match`/.test(await section(inParts(IN_PARTS, '', ({ crate, crate_part }) => {
+        const [point] = ({ ...crate.op, list: crate_part.op.list } as any)[op]?.points ?? []
+        point?.g.header?.push({ k: 'header', n: 'if_match', or: 'If-Match', r: true, t: '`$STRING`' })
+      }), 'crate'))
+      deepStrictEqual([await tagged('none'), await tagged('update')], [false, true])
+    })
+
+
+    test('fileMethods holds the entities for a target that sends one, and else nothing of it', () => {
+      const model = inParts()
+      const { ts } = model.main.kit.target
+      strictEqual(fileMethods(model, ts).parts.piece, model.main.kit.entity.piece)
+      strictEqual('parts' in fileMethods(inParts(['digest', 'indirect']), ts), false)
+      const go = makeModel(['go'], undefined, withPlugins(IN_PARTS, PARTS_SESSION_MODEL), ['test', 'log', 'binary'])
+      strictEqual('parts' in fileMethods(go, go.main.kit.target.go), false)
+    })
+  })
+
 
   const LINKING: any = {
     ...LANG, far: 'FAR(url)',

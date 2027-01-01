@@ -520,6 +520,13 @@ test('a required parameter with no example takes the first value its enum allows
   assert.equal(liveEntity({}, quote), quote)
 })
 
+test('a live test holds no mark that is for the examples', () => {
+  const film = (fact?: any) => ({ name: 'film', op: { create: { points: [
+    { ...route('/film', [], [arg('query', 'asset', false)]), ...(null == fact ? {} : { fact }) },
+    { o: '/film/end', ...(null == fact ? {} : { fact }) }] } } })
+  assert.equal(JSON.stringify(liveEntity({}, film({ completes: true }))), JSON.stringify(film()))
+})
+
 test('a live call leaves the client\'s own credential to the client', () => {
   const key = (kind: string) => ({ ...arg(kind, 'my_key', true, 'EX01'), fact: { sent: 'credential' } })
   const asset = arg('query', 'asset', true, 'BTC')

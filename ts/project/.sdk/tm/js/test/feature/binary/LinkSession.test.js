@@ -1,7 +1,7 @@
 const { test, describe, before, after, mock } = require('node:test')
 const { ok, deepStrictEqual, strictEqual } = require('node:assert')
 
-const { createHash } = require('node:crypto')
+const Crypto = require('node:crypto')
 const Fs = require('node:fs')
 const Path = require('node:path')
 
@@ -479,6 +479,34 @@ describe('binary: linked sessions', { skip: lacking('linked sessions', OFF) }, (
     // It ended there, which the client that has the token still cannot know.
     strictEqual(h.token().offset, step())
   }, { each: true })
+
+  add('without SHA-256, as in a browser, a token says how far the session got, and nothing of its bytes', async () => {
+    // The digests are gone once the session has been asked how far it is, and its next append fails.
+    const undigested = async (h, opts) => {
+      let gone
+      cleared()
+      plan = { far: (_req, n) => {
+        if (1 === n) gone = mock.method(Crypto, 'createHash', () => { throw new Error('none here') })
+        return 2 === n ? { status: 500 } : undefined
+      } }
+      const err = await refused(h.put(FILE, opts))
+      gone?.mock.restore()
+      plan = {}
+      deepStrictEqual([err.status, gets.length], [500, 2])
+      return h.token()
+    }
+    const first = await undigested((await opened(once())).h)
+    deepStrictEqual([first.offset, 'sha256' in first], [0, false])
+    cleared()
+    await again(client(base, chunked()), first).put(FILE, { resume: first })
+    deepStrictEqual(gets.map(said), [reading(), ...appends()])
+
+    // The session holds more than the token's digest is of.
+    const { token } = await stopped()
+    holds().bytes = FILE.subarray(0, 2 * step())
+    const later = await undigested(again(once(), token), { resume: token })
+    deepStrictEqual([later.offset, 'sha256' in later], [2 * step(), false])
+  })
 
   add('a resume needs nothing that the operation of its link is called with', async () => {
     if ('action' !== current.kind) return
@@ -1727,7 +1755,7 @@ describe('binary: linked sessions', { skip: lacking('linked sessions', OFF) }, (
     return [size, etag]
   }
   const whole = (file) =>
-    [file.byteLength, '"' + createHash('sha256').update(file).digest('hex').slice(0, 32) + '"']
+    [file.byteLength, '"' + Crypto.createHash('sha256').update(file).digest('hex').slice(0, 32) + '"']
 
   // The methods of the requests that go to a session, the nth of which is lost.
   const watched = (sdk, nth = 0) => {

@@ -9,7 +9,10 @@ import { providedBy, targetFeatures } from './helpers/applicability'
 
 import { serverVariables } from './helpers/serverVars'
 import { pointParts } from './helpers/pointPath'
-import { bodyFieldNames, bodyIfGiven, matchBodyFields, entityRecordIdField } from './helpers/opShape'
+import {
+  MODEL_META, bodyFieldNames, bodyIfGiven, entityRecordIdField, entitySession, isParts, linkedSlotOptions,
+  matchBodyFields,
+} from './helpers/opShape'
 import { configBody, declaresNoBody } from './helpers/media'
 import { ownPointFirst, pointGraphql } from './helpers/graphqlPoint'
 import { pointCredential } from './helpers/quickstart'
@@ -282,8 +285,6 @@ function configReprSetting(model: any): string {
 }
 
 
-const MODEL_META = ['index$', 'key$', 'val$']
-
 const CONFIG_DEFAULT: Record<string, any> = {
   active: true,
   req: false,
@@ -528,8 +529,17 @@ function aloneSchemes(schemes: any[], sets: any[]): any[] {
 }
 
 
+// The upload in parts that an entity is, which a client drives by these facts alone.
+function configSession(entity: any, opts: any): any {
+  const session = entitySession(entity, opts)
+  return null != session && isParts(session) ? session : undefined
+}
+
+
 function configDefinition(model: any, targetname?: string): { def: any, json: string } {
   const entity = getModelPath(model, `main.${KIT}.entity`)
+  const target = null == targetname ? undefined : model.main?.[KIT]?.target?.[targetname]
+  const sends = null == target ? {} : linkedSlotOptions(model, target)
 
   const entityDefs: any = {}
   each(entity, (e: any) => {
@@ -546,6 +556,7 @@ function configDefinition(model: any, targetname?: string): { def: any, json: st
       op,
       relations: e.relations,
       links: linkPaths(op),
+      session: configSession(e, sends),
     }, true)
   })
 

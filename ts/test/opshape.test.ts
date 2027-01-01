@@ -13,12 +13,12 @@ import {
   entitySlots, modelCodecs, codecExcludes, codecSuite, fileContentDigest, activeArgs, opParams, routeDirectPath,
   opTypeShape, opTypeParams, entityOpSpec, canonToSpec, invalidRequest, listMatchArg, matchExampleItems,
   entityMatchItems, applyFacts, seededList, fileCallItems, slotArgsItems, slotMatchItems, sessionMatchItems, slotMedia,
-  fileExampleText, entityPath, routeParams, routeCall, cleanSkips,
+  fileExampleText, entityPath, routeParams, routeCall, cleanSkips, mockExample,
 } from '../dist/sdkgen.js'
 import { fillFileSteps, leftWrites, warnLeftWrites } from '../dist/helpers/flowGuard.js'
 import {
   SESSION_DIALECT, actionUses, carriedUses, entitySession, exampleReach, handlePoints, linkFact, linkedSlotOptions,
-  ownRoute, slotCall, slotPoints
+  ownRoute, slotCall, slotPoints, warnSessionsOff
 } from '../dist/helpers/opShape.js'
 import { targetOrigins, resolvesBundled, resolveSource, BUNDLED } from '../dist/action/resolve.js'
 
@@ -2157,6 +2157,340 @@ describe('the arguments of a call through a binary handle', () => {
     upload.session.active = false
     deepStrictEqual(names(entityMatchItems(upload)), ['id'])
   })
+
+  test('the example of an upload in parts gives what its operations leave open and its create does not take', () => {
+    const entity = (name: string, op: any, more: any = {}): any => ({ Name: name[0].toUpperCase() + name.slice(1), name,
+      id: { field: 'id', name: 'id' }, fields: { id: { n: 'id', t: '`$STRING`' } }, ...more,
+      op: Object.fromEntries(Object.entries<any>(op).map(([key, point]) => [key, { name: key, points: [point] }])) })
+    const upload_id = arg('param', 'upload_id', true)
+    const region = arg('header', 'x_region', true)
+    const parts: any = {
+      upload: entity('upload', {
+        create: { g: { query: [arg('query', 'folder', true)] }, q: { exist: ['folder'] }, bf: ['title'] },
+        update: { g: { params: [id], query: [arg('query', 'folder', true)], header: [region] },
+          q: { exist: ['id', 'folder', 'x_region'] }, bf: ['parts', 'note', 'lang'], br: ['parts', 'note'] },
+        remove: { g: { params: [id], header: [arg('header', 'x_reason', true)] }, q: { exist: ['id', 'x_reason'] } },
+      }, { session: { active: true, dialect: 'parts',
+        part: { entity: 'part', op: 'create', fields: { upload_id: 'id', no: '{number}' } },
+        complete: { op: 'update', list: 'parts' }, abort: { op: 'remove' },
+        held: { entity: 'part', op: 'list', fields: { upload_id: 'id' } } } }),
+      part: entity('part', {
+        create: { g: { params: [upload_id, arg('param', 'no', true)], query: [arg('query', 'dry', false)],
+          header: [arg('header', 'x_trace', true)] }, q: { exist: ['upload_id', 'no', 'x_trace'] }, rb: BIN },
+        list: { g: { params: [upload_id], query: [arg('query', 'view', true)], header: [region] },
+          q: { exist: ['upload_id', 'view', 'x_region'] } },
+      }),
+    }
+    deepStrictEqual(names(sessionMatchItems(parts.upload, { parts })), ['x_trace', 'note', 'x_region', 'view'])
+    deepStrictEqual(sessionMatchItems(parts.upload), [], 'the entity of a target that sends none')
+    parts.part.op.list.active = false
+    deepStrictEqual(names(sessionMatchItems(parts.upload, { parts })), ['x_trace', 'note', 'x_region'])
+  })
+})
+
+
+describe('an upload in parts, for a target that ships its plugin', () => {
+  const arg = (k: string, n: string, r = true, t = '`$STRING`') => ({ k, n, or: n, r, t })
+  const pt = (g: any = {}, more: any = {}) => ({ m: 'POST', g, bf: [], ...more })
+  const id = arg('param', 'id')
+  const RAW = { kind: 'raw', media: 'application/octet-stream', binary: true }
+  const link = (dir: string, more: any = {}) => ({ url: 'url', slot: 'chunk', dir, ...more })
+  const op = (...points: any[]) => ({ points })
+  const field = (n: string, more: any = {}) => ({ n, t: '`$STRING`', ...more })
+
+  // A session that names its own operations, and one that names other entities'.
+  const entities = (): any => ({
+    folder: { name: 'folder', active: true, id: { name: 'id', field: 'id' },
+      fields: { id: field('id'), size: field('size') },
+      session: { dialect: 'parts',
+        part: { op: 'update', fields: { 'content-range': '{range}', length: '{size}', digest: 'sha={sha1}' } },
+        complete: { op: 'create', action: 'commit', fields: { digest: 'sha={sha1}' }, list: 'parts' },
+        abort: { op: 'remove' } },
+      op: {
+        create: op(pt({}, { bf: ['name'] }),
+          pt({ params: [id], header: [arg('header', 'digest'), arg('header', 'if_match', false)] },
+            { q: { $action: 'commit' }, bf: ['parts'] })),
+        load: op(pt({ params: [id] })), remove: op(pt({ params: [id] })),
+        update: op(pt({ params: [id], header: [arg('header', 'content-range'), arg('header', 'digest'),
+          arg('header', 'length'), arg('header', 'x_off', true), arg('header', 'x_region', false)] },
+          { rb: RAW, bn: { max: 900 } })),
+      } },
+    batch: { name: 'batch', active: true, id: { name: 'id', field: 'id' }, fields: { id: field('id') },
+      session: { dialect: 'parts',
+        part: { entity: 'chunk', op: 'create', fields: { batch_id: 'id', id: '{number}', at: '{offset}' }, first: 0 },
+        complete: { entity: 'film', op: 'create', fields: { batch_id: 'id' }, list: 'parts',
+          item: { id: '{number}', tag: 'header:etag' } },
+        held: { entity: 'chunk', op: 'list', fields: { batch_id: 'id' } },
+        size: { part: 'chunk_size', max: 500 }, slot: { entity: 'film', action: 'reel' } },
+      op: { create: op(pt()) } },
+    chunk: { name: 'chunk', active: true, fields: { id: field('id', { t: '`$INTEGER`' }), at: field('at') }, op: {
+      create: op(pt({ params: [id, arg('param', 'batch_id'), arg('param', 'zone')] },
+        { bf: ['at'], bn: { link: [link('read'), link('write')] } })),
+      list: op(pt({ params: [arg('param', 'batch_id')], query: [arg('query', 'page', false, '`$INTEGER`')] })),
+    } },
+    film: { name: 'film', active: true, op: {
+      create: op(pt({ params: [arg('param', 'show_id')] }, { bf: ['title'] }),
+        pt({ params: [arg('param', 'batch_id')] }, { bf: ['parts'] })),
+    } },
+  })
+  const PLUGIN = { 'session-parts': { active: false, def: { zz: {} } } }
+  const model = (entity: any = entities(), plugin: any = PLUGIN, target: any = { zz: { name: 'zz', active: true } }) =>
+    ({ main: { kit: { entity, target, feature: { binary: { name: 'binary', plugin } } } } })
+  const session = (name: string, of: any = model(), target: any = { name: 'zz' }): any =>
+    entitySession(of.main.kit.entity[name], linkedSlotOptions(of, target))
+
+  test('each operation is resolved: its entity, its arguments, and where the bytes go', () => {
+    const own = entities()
+    own.folder.op.update.points[0].g.header[3].a = false
+    deepStrictEqual(session('folder', model(own)), {
+      dialect: 'parts',
+      part: { op: 'update', args: ['id', 'x_region'],
+        fields: { 'content-range': '{range}', length: '{size}', digest: 'sha={sha1}' }, text: ['length'],
+        bytes: { kind: 'raw' } },
+      complete: { op: 'create', action: 'commit', args: ['id', 'if_match'], fields: { digest: 'sha={sha1}' },
+        list: 'parts' },
+      abort: { op: 'remove', args: ['id'] },
+      size: { max: 900 }, loads: true,
+    })
+    deepStrictEqual(session('batch'), {
+      dialect: 'parts',
+      part: { entity: 'chunk', accessor: 'Chunk', op: 'create', args: ['zone'],
+        fields: { batch_id: 'id', id: '{number}', at: '{offset}' }, text: ['id', 'at'], first: 0,
+        bytes: { kind: 'link', slot: 'chunk' } },
+      complete: { entity: 'film', accessor: 'Film', op: 'create', fields: { batch_id: 'id' }, list: 'parts',
+        item: { id: '{number}', tag: 'header:etag' } },
+      held: { entity: 'chunk', accessor: 'Chunk', op: 'list', args: ['page'], fields: { batch_id: 'id' } },
+      size: { part: 'chunk_size', max: 500 }, slot: { entity: 'film', action: 'reel' },
+    })
+  })
+
+  // apidef gives no value to a name that opening the session requires as well.
+  test('what a body requires and nothing gives is the caller\'s, but for its list and its file', () => {
+    const args = (name: string, more: any, given: any = {}) => {
+      const own = entities()
+      const at = 'part' === name ? own.chunk.op.create : own.film.op.create
+      Object.assign(at.points.at(-1), more)
+      Object.assign(own.batch.session[name].fields, given)
+      return session('batch', model(own))[name].args
+    }
+    deepStrictEqual(args('complete', { br: ['parts', 'title', 'batch_id'] }), ['title'])
+    deepStrictEqual(args('complete', { br: ['parts', 'title'] }, { title: 'name' }), undefined)
+    for (const br of [undefined, false, []]) {
+      deepStrictEqual(args('complete', { br }), undefined)
+    }
+    deepStrictEqual(args('part', { br: ['at', 'zone', 'kind'] }), ['zone', 'kind'])
+    deepStrictEqual(args('part', { rb: { kind: 'multipart', media: 'multipart/form-data', fields: [
+      { name: 'data', binary: true, required: true }, { name: 'kind', required: true }, { name: 'note' }] } }),
+    ['zone', 'kind'])
+  })
+
+  test('a number stays one but for an argument or a field that the model types as text', () => {
+    const typed = (t: any, name = 'id') => {
+      const own = entities()
+      const [point] = own.chunk.op.create.points
+      Object.assign('id' === name ? point.g.params[0] : own.chunk.fields.at, { t })
+      return session('batch', model(own)).part.text
+    }
+    deepStrictEqual(typed('`$INTEGER`'), ['at'])
+    deepStrictEqual(typed(['`$ONE`', ['`$NULL`', '`$STRING`']]), ['id', 'at'])
+    deepStrictEqual(typed('`$NUMBER`', 'at'), ['id'])
+    const own = entities()
+    own.chunk.fields.at.op = { create: { type: '`$INTEGER`' } }
+    deepStrictEqual(session('batch', model(own)).part.text, ['id'])
+  })
+
+  test('a part goes in the one file field of a form, and nowhere where nothing takes it', () => {
+    const takes = (more: any) => {
+      const own = entities()
+      own.chunk.op.create = op(pt({ params: [id, arg('param', 'batch_id')] }, { bf: ['at'], ...more }))
+      return session('batch', model(own))?.part.bytes
+    }
+    const form = (...names: string[]) => ({ rb: { kind: 'multipart', media: 'multipart/form-data',
+      fields: [{ name: 'note' }, ...names.map((name) => ({ name, binary: true }))] } })
+    deepStrictEqual(takes(form('data')), { kind: 'form', field: 'data' })
+    for (const more of [{}, form(), form('one', 'two'), { bn: { link: [link('read')] } }, { rb: { ...RAW, binary: false } },
+      { bn: { link: [link('write', { session: 'tus' })] } }]) {
+      strictEqual(takes(more), undefined, JSON.stringify(more))
+    }
+  })
+
+  test('one only where a target ships the plugin: elsewhere the entity is an ordinary one', () => {
+    const own = model()
+    strictEqual(entitySession(own.main.kit.entity.batch), undefined)
+    strictEqual(session('batch', own, { name: 'yy' }), undefined)
+    strictEqual(session('batch', own, { name: 'z2', origname: 'zz' })?.dialect, 'parts')
+    strictEqual(session('batch', model(entities(), {})), undefined)
+    deepStrictEqual(linkedSlotOptions(own, { name: 'zz' }).sessions, [])
+    ok(!('parts' in linkedSlotOptions(own, { name: 'yy' })))
+    own.main.kit.entity.batch.session.active = false
+    strictEqual(session('batch', own), undefined)
+  })
+
+  test('the match takes what the session leaves to the caller, for each of its operations', () => {
+    const own = model()
+    const names = (name: string, target: string) =>
+      entityMatchItems(own.main.kit.entity[name], linkedSlotOptions(own, { name: target })).map((it: any) => it.name)
+    deepStrictEqual(names('batch', 'yy'), ['id'])
+    deepStrictEqual(names('batch', 'zz'), ['id', 'zone', 'page'])
+    deepStrictEqual(names('folder', 'zz'), ['id', 'size', 'x_off', 'x_region', 'if_match'])
+  })
+
+  test('a read takes a part by the link it hands out alone, and never by a body', () => {
+    const takes = (more: any) => {
+      const own = entities()
+      own.chunk.op.load = op(pt({ params: [id, arg('param', 'batch_id')] }, { m: 'GET', ...more }))
+      own.batch.session.part = { entity: 'chunk', op: 'load', fields: { batch_id: 'id', id: '{number}' } }
+      return session('batch', model(own))?.part
+    }
+    deepStrictEqual(takes({ bn: { link: [link('read'), link('write')] } }), { entity: 'chunk', accessor: 'Chunk',
+      op: 'load', fields: { batch_id: 'id', id: '{number}' }, text: ['id'], bytes: { kind: 'link', slot: 'chunk' } })
+    deepStrictEqual(takes({ rb: RAW, bn: { link: [link('write')] } }).bytes, { kind: 'link', slot: 'chunk' })
+    for (const more of [{}, { rb: RAW }, { bn: { link: [link('read')] } }]) {
+      strictEqual(takes(more), undefined, JSON.stringify(more))
+    }
+  })
+
+  // One operation takes the file whole at one path, and a part of it at another.
+  test('a part goes to the endpoint that takes the most of what the session gives', () => {
+    const takes = (fields: any, more: any = {}) => {
+      const own = entities()
+      const form = { kind: 'multipart', media: 'multipart/form-data', fields: [{ name: 'data', binary: true }] }
+      own.folder.session.part = { op: 'update', fields }
+      own.folder.op.update = op(pt({ params: [id] }, { rb: RAW, bn: { max: 5 } }),
+        pt({ params: [id, arg('param', 'part_number')] }, { rb: form, bn: { max: 7 }, ...more }))
+      const { part, size } = session('folder', model(own))
+      return [part.bytes, size.max]
+    }
+    deepStrictEqual(takes({ part_number: '{number}' }), [{ kind: 'form', field: 'data' }, 7])
+    deepStrictEqual(takes({ part_number: '{number}', 'x-other': 'size' }), [{ kind: 'form', field: 'data' }, 7])
+    deepStrictEqual(takes({ part_number: '{number}' }, { a: false }), [{ kind: 'raw' }, 5])
+    deepStrictEqual(takes({}), [{ kind: 'raw' }, 5])
+  })
+
+  describe('what the model has switched off', () => {
+    const off = (adjust: (own: any) => void, target?: any) => {
+      const own = entities()
+      own.folder.session.held = { entity: 'chunk', op: 'list', fields: { batch_id: 'id' } }
+      adjust(own)
+      const of = model(own, PLUGIN, target)
+      const said: any[] = []
+      warnSessionsOff(of, { warn: (entry: any) => said.push(entry) })
+      ok(said.length < 2)
+      const ops = (name: string) => ['part', 'complete', 'abort', 'held'].filter((one) => null != session(name, of)?.[one])
+      return { folder: ops('folder').join(' '), batch: ops('batch').join(' '), said: said[0]?.sessions, note: said[0]?.note }
+    }
+    const WHOLE = { folder: 'part complete abort held', batch: 'part complete held', said: undefined, note: undefined }
+
+    test('a part or a completion makes the entity none, which one warning names', () => {
+      deepStrictEqual(off(() => { }), WHOLE)
+      const part = off((own) => { own.folder.op.update.active = false })
+      deepStrictEqual([part.folder, part.batch, part.said],
+        ['', WHOLE.batch, [{ entity: 'folder', off: ['folder.update'] }]])
+      const complete = off((own) => { own.folder.op.create.points[1].a = false })
+      deepStrictEqual([complete.folder, complete.batch, complete.said],
+        ['', WHOLE.batch, [{ entity: 'folder', off: ['folder.create:commit'] }]])
+      const both = off((own) => { delete own.film; own.folder.op.update.active = false })
+      deepStrictEqual([both.folder, both.batch, both.said],
+        ['', '', [{ entity: 'batch', off: ['film.create'] }, { entity: 'folder', off: ['folder.update'] }]])
+      ok(both.note.includes('batch (film.create); folder (folder.update)'), both.note)
+    })
+
+    test('what gives the upload up, or lists its parts, is left out alone and with no warning', () => {
+      deepStrictEqual(off((own) => { own.folder.op.remove.active = false }), { ...WHOLE, folder: 'part complete held' })
+      deepStrictEqual(off((own) => { delete own.folder.op.remove }), { ...WHOLE, folder: 'part complete held' })
+      deepStrictEqual(off((own) => { own.chunk.op.list.active = false }),
+        { ...WHOLE, folder: 'part complete abort', batch: 'part complete' })
+      deepStrictEqual(off((own) => {
+        own.batch.session.held = { entity: 'film', op: 'list' }
+        own.film.op.list = op(pt())
+        own.chunk.op.list.active = false
+      }), { ...WHOLE, folder: 'part complete abort', batch: 'part complete held' })
+    })
+
+    test('the entity that lists the parts can be off, and the one that takes them cannot', () => {
+      const chunk = off((own) => { own.chunk.active = false })
+      deepStrictEqual([chunk.folder, chunk.batch, chunk.said],
+        ['part complete abort', '', [{ entity: 'batch', off: ['chunk.create'] }]])
+    })
+
+    test('an entity that is off itself, one the guide switched off, and no target that sends parts: no warning', () => {
+      deepStrictEqual(off((own) => { own.folder.active = false; delete own.folder.op }), { ...WHOLE, folder: '' })
+      deepStrictEqual(off((own) => { own.batch.session.active = false }), { ...WHOLE, batch: '' })
+      strictEqual(off((own) => { own.chunk.active = false }, { yy: { name: 'yy', active: true } }).said, undefined)
+    })
+  })
+
+  // The endpoint that completes a batch requires no more of a path than another of a film's.
+  describe('an example of the operation that completes an upload', () => {
+    const at = (o: string, br: string[]) => {
+      const s = o.slice(1).split('/').map((part) => part.startsWith('{') ? { var: part.slice(1, -1) } : { lit: part })
+      return pt({ params: s.flatMap((part) => null == part.var ? [] : [arg('param', part.var)]) }, { o, s, bf: br, br })
+    }
+    const ENDS = at('/batch/{batch_id}/complete', ['parts'])
+    const MAKES = at('/show/{show_id}/film', ['kind', 'title'])
+    const PLAIN = at('/film', ['kind', 'title', 'tone', 'year'])
+    const COPIES = at('/show/{show_id}/film/{id}/copy', ['kind', 'title'])
+
+    const filmed = (points: any[], adjust: (own: any) => void = () => { }) => {
+      const own = entities()
+      own.film.fields = Object.fromEntries(['id', 'kind', 'title', 'tone', 'year'].map((n) => [n, field(n)]))
+      own.film.op.create = { name: 'create', points: points.map((point) => ({ ...point })) }
+      adjust(own)
+      return applyFacts(model(own))
+    }
+    const film = (of: any) => of.main.kit.entity.film
+    const shown = (of: any) => [exampleReach(film(of), 'create').pt.o, requiredItems(film(of), 'create').map((it: any) => it.name)]
+    const off = (own: any) => { own.batch.session.active = false }
+
+    test('shows another endpoint of it, wherever the model lists that', () => {
+      for (const points of [[ENDS, MAKES], [MAKES, ENDS]]) {
+        deepStrictEqual(shown(filmed(points)), ['/show/{show_id}/film', ['show_id', 'kind', 'title']])
+        strictEqual(dataArg(TS, film(filmed(points)), 'create', null), "{ show_id: \"example\", kind: \"example\", title: \"example\" }")
+        deepStrictEqual(requestExampleItems(film(filmed(points)), 'create').map((it: any) => it.name + (it.optional ? '?' : '')),
+          ['show_id', 'kind', 'title'])
+        deepStrictEqual(mockExample(film(filmed(points)), 'create', (it: any) => it.text).call!.map(([name]) => name),
+          ['show_id', 'kind', 'title'])
+        strictEqual(shown(filmed(points, off))[0], points[0].o, 'without a session, the first of the two')
+      }
+    })
+
+    test('chooses among several others as if the operation had those alone', () => {
+      for (const [others, o] of [[[MAKES, COPIES], MAKES.o], [[COPIES, MAKES], MAKES.o], [[COPIES, PLAIN], PLAIN.o]] as const) {
+        for (const points of [[ENDS, ...others], [...others, ENDS]]) {
+          deepStrictEqual(shown(filmed(points)), shown(filmed([...others])))
+          strictEqual(shown(filmed(points))[0], o)
+        }
+      }
+    })
+
+    test('shows its endpoint where the operation has no other', () => {
+      deepStrictEqual(shown(filmed([ENDS])), ['/batch/{batch_id}/complete', ['batch_id', 'parts']])
+      deepStrictEqual(shown(filmed([ENDS])), shown(filmed([ENDS], off)))
+      deepStrictEqual(shown(filmed([ENDS, { ...COPIES, q: { $action: 'copy' } }])),
+        ['/batch/{batch_id}/complete', ['batch_id', 'parts']])
+    })
+
+    test('is no page\'s first where a plain call reaches that endpoint alone', () => {
+      const page = (adjust: (own: any) => void) => {
+        const of = filmed([ENDS, { ...MAKES, rs: { kind: 'raw', media: 'video/mp4', binary: true } }], (own) => {
+          own.gate = { ...own.film, name: 'gate', op: { create: { name: 'create', points: [PLAIN] } } }
+          adjust(own)
+        })
+        return pickExampleEntity({ film: film(of), gate: of.main.kit.entity.gate }).entity.name
+      }
+      deepStrictEqual([page(() => { }), page(off)], ['gate', 'film'])
+    })
+
+    test('leaves the types as they are, and no mark outlives the session', () => {
+      const [on, without] = [filmed([ENDS, MAKES]), filmed([ENDS, MAKES], off)]
+      deepStrictEqual(opTypeShape(film(on), 'create'), opTypeShape(film(without), 'create'))
+      deepStrictEqual(opRequestShape(film(on), 'create'), opRequestShape(film(without), 'create'))
+      const marks = (of: any) => film(of).op.create.points.map((point: any) => point.fact?.completes)
+      deepStrictEqual([marks(on), marks(without)], [[true, undefined], [undefined, undefined]])
+      off(on.main.kit.entity)
+      deepStrictEqual(marks(applyFacts(on)), [undefined, undefined])
+    })
+  })
 })
 
 
@@ -2219,6 +2553,17 @@ describe('modelCodecs and codecExcludes: only what the points of a model use shi
     const answered = session(true)
     answered.main.kit.entity.e.op.load.points = [{ rs: { kind: 'raw', media: 'text/csv' } } as any]
     strictEqual(codecSuite(answered), true)
+  })
+
+  test('nor does the raw body of an upload in parts, where the target sends it', () => {
+    const rb = { kind: 'raw', media: 'application/octet-stream', binary: true }
+    const m: any = { main: { kit: { entity: { e: { name: 'e', active: true,
+      session: { dialect: 'parts', part: { op: 'update' } },
+      op: { update: { name: 'update', points: [{ rb }] } } } } } } }
+    const sent = (opts?: any) => [codecSuite(m, opts),
+      ...SUITES.map((path) => !codecExcludes(m, opts).some((re: RegExp) => re.test(path)))]
+    deepStrictEqual(sent(), [true, ...SUITES.map(() => true)])
+    deepStrictEqual(sent({ parts: m.main.kit.entity }), [false, ...SUITES.map(() => false)])
   })
 
   test('a raw body on a point switched off keeps nothing', () => {

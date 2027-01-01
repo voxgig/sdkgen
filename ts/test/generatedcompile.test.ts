@@ -59,6 +59,7 @@ import {
 } from './mediaprobes'
 import { FOLLOW_CASES, FOLLOW_FEATURES, FOLLOW_MODEL } from './followcases'
 import { LINK_CASES, LINK_SESSION_CASES } from './linkcases'
+import { PARTS_CASES } from './partscases'
 import { ALLOW_OUTCOMES, ALLOW_PROBES, allowOutcomes } from './allowprobes'
 import { TLS_EOF_LUA_PROBE, TLS_EOF_SERVER, TLS_PROBE, TLS_SERVER } from './tlsprobes'
 import { TLS_CASES, TLS_PIN_PROBES, tlsOutcomes } from './tlspinprobes'
@@ -87,7 +88,7 @@ import {
 import { LOAD_LIVE, LOAD_PROBES, loadOutcomes } from './loadprobes'
 import {
   APP_SESSION_MODEL, CODEC_MODEL, DEEP_MODEL, FILE_ALONE_MODEL, INDIRECT_MODEL, KEPT_MODEL, LEDGER_MODEL,
-  LINK_SESSION_MODEL, SESSION_MODEL,
+  LINK_SESSION_MODEL, PARTS_SESSION_MODEL, SESSION_MODEL,
 } from './codeccases'
 import {
   OBSERVE_EXPECT, OBSERVE_MODEL, OBSERVE_PROBES, observeOutcomes, w3cFailures,
@@ -2102,15 +2103,17 @@ pub fn main() void {
   })
 
 
-  for (const [what, dir, extra, unseeded] of [
-    ['a file example whose record is not seeded', 'ts-readme-unseeded-file', matchSlotModel(), unseededFile],
-    ['a mock client that does not seed the record it loads', 'ts-readme-unseeded-mock', soleOp('load', 'STRING'), unseededMock],
-  ] as const) {
+  for (const [what, dir, extra, unseeded, features] of [
+    ['a file example whose record is not seeded', 'ts-readme-unseeded-file', matchSlotModel, unseededFile],
+    ['a mock client that does not seed the record it loads', 'ts-readme-unseeded-mock', () => soleOp('load', 'STRING'), unseededMock],
+    ['an example of an upload in parts whose record is not there', 'ts-readme-unseeded-parts',
+      () => laneModel('ts', lanePlugins('ts')), unseededParts, ['test', 'log', 'binary']],
+  ] as [string, string, () => string, (readme: string) => string, string[]?][]) {
     test('typescript: the README example tests fail ' + what, async () => {
       ok(Fs.existsSync(TSC), 'no local typescript — run `npm install`')
 
       const sdkroot = Path.join(tmp, dir, 'ts')
-      const files = await generateTo('ts', sdkroot, extra, undefined, { top: true })
+      const files = await generateTo('ts', sdkroot, extra(), features, { top: true })
       linkDeps(sdkroot)
       Fs.appendFileSync(Path.join(sdkroot, 'README.md'), unseeded(String(files['README.md'])))
 
@@ -7134,41 +7137,56 @@ describe('the binary corpus section runs from a generated SDK', () => {
 })
 
 
-// The cases of a file that goes by a link, or in a session at one, by their section
-// of the corpus.
-const LINK_SETS: Record<string, any[]> = { link: LINK_CASES, session: LINK_SESSION_CASES }
+// The shared cases of how a file goes, beside the basic section's: each runner of them, by
+// the name of its file, with the sections that it reads.
+const FILE_CORPUS: Record<string, Record<string, any[]>> = {
+  LinkCorpus: { link: LINK_CASES, session: LINK_SESSION_CASES },
+  PartsCorpus: { parts: PARTS_CASES },
+}
 
-// The targets with a runner of those cases, each run by the command of its row.
-const LINK_CORPUS_LANES: CorpusLane[] = [
+// A target with such runners, where each is, and the command that runs one alone.
+type FileCorpusLane = Pick<CorpusLane, 'target' | 'needs' | 'prepare'> & {
+  runners: Record<string, string>,
+  command: (name: string) => ReturnType<CorpusLane['command']>,
+}
+
+const FILE_CORPUS_LANES: FileCorpusLane[] = [
   {
     ...CORPUS_LANES.find((lane) => 'ts' === lane.target)!,
-    runner: 'test/feature/binary/LinkCorpus.test.ts',
-    command: () => Fs.existsSync(TSC) ? {
+    runners: {
+      LinkCorpus: 'test/feature/binary/LinkCorpus.test.ts',
+      PartsCorpus: 'test/feature/binary/PartsCorpus.test.ts',
+    },
+    command: (name) => Fs.existsSync(TSC) ? {
       bin: process.execPath,
-      args: ['--test', '--test-reporter=tap', Path.join('dist-test', 'feature', 'binary', 'LinkCorpus.test.js')],
+      args: ['--test', '--test-reporter=tap', Path.join('dist-test', 'feature', 'binary', name + '.test.js')],
       env: nestedTestEnv(),
     } : null,
   },
   {
     ...CORPUS_LANES.find((lane) => 'js' === lane.target)!,
-    runner: 'test/feature/binary/LinkCorpus.test.js',
-    command: () => ({
+    runners: {
+      LinkCorpus: 'test/feature/binary/LinkCorpus.test.js',
+      PartsCorpus: 'test/feature/binary/PartsCorpus.test.js',
+    },
+    command: (name) => ({
       bin: process.execPath,
-      args: ['--test', '--test-reporter=tap', Path.join('test', 'feature', 'binary', 'LinkCorpus.test.js')],
+      args: ['--test', '--test-reporter=tap', Path.join('test', 'feature', 'binary', name + '.test.js')],
       env: nestedTestEnv(),
     }),
   },
 ]
 
-describe('the link sections of the corpus run from a generated SDK', () => {
+describe('the file sections of the corpus run from a generated SDK', () => {
 
   let tmp = ''
 
   before(() => {
-    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-linkcorpus-'))
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-filecorpus-'))
     const testdir = Path.join(tmp, '.sdk', 'test')
     Fs.mkdirSync(testdir, { recursive: true })
-    const sets = Object.entries({ basic: BINARY_CASES, ...LINK_SETS }).map(([name, set]) => [name, { set }])
+    const sections = Object.assign({ basic: BINARY_CASES }, ...Object.values(FILE_CORPUS))
+    const sets = Object.entries(sections).map(([name, set]) => [name, { set }])
     Fs.writeFileSync(Path.join(testdir, 'test.json'),
       JSON.stringify({ feature: { binary: Object.fromEntries(sets) } }, inKeyOrder, 2))
   })
@@ -7177,32 +7195,36 @@ describe('the link sections of the corpus run from a generated SDK', () => {
     if ('' !== tmp) removeTree(tmp)
   })
 
-  for (const lane of LINK_CORPUS_LANES) {
-    const { target } = lane
-    test(target + ': every case of a link runs against the generated client', async (t) => {
+  for (const { target, needs, prepare, runners, command } of FILE_CORPUS_LANES) {
+    test(target + ': every shared case of a file runs against the generated client', async (t) => {
       const sdkroot = Path.join(tmp, target)
       const files = await generateTo(target, sdkroot,
         SECRETS_MODEL + '\n' + SIGNING_ASIDE + '\n' + laneModel(target), EVERY_FEATURE)
-      ok(null != files[lane.runner], target + ': no runner of the link cases')
-      const cmd = lane.command()
-      if (null == cmd) return t.skip('no usable ' + target + ' toolchain here (' + lane.needs + ')')
-      const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+      const names = Object.keys(runners)
+      deepStrictEqual(names.filter((name) => null == files[runners[name]]), [], target + ': a runner is not generated')
+      if (null == command(names[0])) return t.skip('no usable ' + target + ' toolchain here (' + needs + ')')
+      const notready = null == prepare ? null : prepare(sdkroot)
       ok(null == notready, target + ': ' + notready)
-      const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
-      ok(ran.ok, target + ': the link cases FAILED:\n' + failedTail(ran.out))
-      for (const [name, set] of Object.entries(LINK_SETS)) {
-        const counted = ran.out.match(ranLine('binary\\.' + name))
-        ok(null != counted, target + ': the runner did not run feature.binary.' + name + ':\n' + tail(ran.out))
-        t.diagnostic(target + ': ' + counted![0])
-        strictEqual(Number(counted![1]), set.length, counted![0])
-        strictEqual(Number(counted![2]), set.length, counted![0])
+      for (const name of names) {
+        const cmd = command(name)!
+        const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+        ok(ran.ok, target + ': ' + name + ' FAILED:\n' + failedTail(ran.out))
+        for (const [section, set] of Object.entries(FILE_CORPUS[name])) {
+          const counted = ran.out.match(ranLine('binary\\.' + section))
+          ok(null != counted, target + ': ' + name + ' did not run feature.binary.' + section + ':\n' + tail(ran.out))
+          t.diagnostic(target + ': ' + counted![0])
+          strictEqual(Number(counted![1]), set.length, counted![0])
+          strictEqual(Number(counted![2]), set.length, counted![0])
+        }
       }
 
-      // The runner of the binary section reads its own cases alone.
-      const basic = CORPUS_LANES.find((one) => target === one.target)!.command()!
-      const beside = run(basic.bin, basic.args, sdkroot, basic.env)
-      ok(beside.ok && ranLine('binary').test(beside.out),
-        target + ': the corpus runner fails beside the link cases:\n' + failedTail(beside.out))
+      // The runner of the basic section reads its own cases alone.
+      const basic = CORPUS_LANES.find((one) => target === one.target)?.command()
+      if (null != basic) {
+        const beside = run(basic.bin, basic.args, sdkroot, basic.env)
+        ok(beside.ok && ranLine('binary').test(beside.out),
+          target + ': the corpus runner fails beside the other sections:\n' + failedTail(beside.out))
+      }
     })
   }
 })
@@ -18191,6 +18213,14 @@ function unseededMock(readme: string): string {
 }
 
 
+// An upload in parts of a record that nothing created.
+function unseededParts(): string {
+  return '\n```ts\nconst client = new DemoSDK({ feature: { binary: { active: true } } })\n' +
+    'const crate = client.Crate()\ncrate.match({ id: \'crate_none\' })\n' +
+    'await crate.send(client.binary.bytes(new Uint8Array([1, 2, 3, 4])))\n```\n'
+}
+
+
 // The REFERENCE's call of an action, for one that the entity lacks.
 function unknownAction(reference: string, judged = (code: string) => code): string {
   const [, fence, code] = [...reference.matchAll(/(```[a-z]+\n)([\s\S]*?)```/g)]
@@ -22371,13 +22401,19 @@ const INDIRECT_TARGETS = ['js', 'ts']
 // The plugins of the dialects that only a link's upload session speaks.
 const LINK_SESSION_PLUGINS = ['session-google', 'session-graph']
 
+// An entity whose upload goes in numbered parts, which the same targets send.
+const PARTS_LINE = /binary: uploads in parts ran (\d+) case\(s\), (\d+) failed/
+
+const PARTS_PLUGIN = 'session-parts'
+
 const lanePlugins = (target: string) => [...BINARY_PLUGINS,
   ...(SESSION_TARGETS.includes(target) ? SESSION_PLUGINS : []),
-  ...(INDIRECT_TARGETS.includes(target) ? ['indirect', ...LINK_SESSION_PLUGINS] : [])]
+  ...(INDIRECT_TARGETS.includes(target) ? ['indirect', ...LINK_SESSION_PLUGINS, PARTS_PLUGIN] : [])]
 
 const laneModel = (target: string, plugins = lanePlugins(target)) =>
   binaryModel(plugins, SESSION_TARGETS.includes(target)) +
-  (INDIRECT_TARGETS.includes(target) ? '\n' + INDIRECT_MODEL + '\n' + LINK_SESSION_MODEL : '')
+  (INDIRECT_TARGETS.includes(target) ?
+    '\n' + INDIRECT_MODEL + '\n' + LINK_SESSION_MODEL + '\n' + PARTS_SESSION_MODEL : '')
 
 // Go cannot run the JavaScript probe: the same calls, in Go, against
 // the generated SDK without the feature. GOMODULE is the SDK's module path.
@@ -22977,7 +23013,7 @@ const BINARY_LANES: BinaryLane[] = [
     },
     command: () => Fs.existsSync(TSC) ? {
       bin: process.execPath,
-      args: ['--test', '--test-reporter=tap', ...['Binary', 'Link', 'LinkSession'].map((name) =>
+      args: ['--test', '--test-reporter=tap', ...['Binary', 'Link', 'LinkSession', 'PartsSession'].map((name) =>
         Path.join('dist-test', 'feature', 'binary', name + '.test.js'))],
       env: nestedTestEnv(),
     } : null,
@@ -22996,7 +23032,7 @@ const BINARY_LANES: BinaryLane[] = [
     },
     command: () => ({
       bin: process.execPath,
-      args: ['--test', '--test-reporter=tap', ...['Binary', 'Link', 'LinkSession'].map((name) =>
+      args: ['--test', '--test-reporter=tap', ...['Binary', 'Link', 'LinkSession', 'PartsSession'].map((name) =>
         Path.join('test', 'feature', 'binary', name + '.test.js'))],
       env: nestedTestEnv(),
     }),
@@ -23876,6 +23912,169 @@ describe('a file goes in an upload session to the example app\'s storage', () =>
 })
 
 
+// An entity of the example app, with the parts of its model that a test needs.
+const appEntity = (name: string, fields: string[], op: string, more = ''): string => {
+  const Name = name[0].toUpperCase() + name.slice(1)
+  const each = (of: (field: string) => string) => fields.map(of).join('\n    ')
+  return `
+main: kit: entity: ${name}: {
+  alias: field: {}
+  name: "${name}"
+  id: { field: "id", name: "id" }
+  field: {
+    ${each((n) => `${n}: { name: "${n}", kind: "field", type: "\`$STRING\`" }`)}
+  }
+  fields: {
+    ${each((n) => `"${n}": { h: "${n}", n: "${n}", r: false, t: "\`$STRING\`" }`)}
+  }
+  op: {${op}
+  }${more}
+}
+main: kit: flow: Basic${Name}Flow: { entity: "${name}", kind: "basic", name: "Basic${Name}Flow", step: [] }
+`
+}
+
+// An endpoint whose path holds a multipart upload's own id under a name.
+const appMultipart = (method: string, tail: string, id: string, more = '', part = '') => `
+      {
+        g: { params: [
+          { k: "param", n: "${id}", or: "multipart_id", r: true, t: "\`$STRING\`" }${part}
+        ] }
+        m: "${method}", o: "/api/multipart/{multipart_id}${tail}"
+        s: [{ lit: "api" }, { lit: "multipart" }, { var: "${id}" }${tail.split('/').slice(1).map((one) =>
+          one.startsWith('{') ? ', { var: "id" }' : `, { lit: "${one}" }`).join('')}]
+        q: { exist: [${'' === part ? '' : '"id", '}"${id}"] }
+        t: { req: "\`reqdata\`", res: "\`body\`" }${more}
+      }`
+
+const APP_PART_NUMBER = '\n          { k: "param", n: "id", or: "part_number", r: true, t: "`$INTEGER`" }'
+
+// An upload in parts, as apidef models the example app's: the storage takes each
+// part by a link of its own, and the API joins them into the episode's audio.
+const APP_PARTS_MODEL = appEpisode('', appMultipart('POST', '/complete', 'multipart_id', `
+        bf: ["parts"], br: ["parts"]`), ", 'session-parts': active: true") +
+  appEntity('multipart', ['id', 'show_id', 'episode_id', 'slot', 'type', 'digest', 'size', 'part_size', 'expires_at'], `
+    create: { name: "create", points: [
+      {
+        g: {}, m: "POST", o: "/api/multipart", s: [{ lit: "api" }, { lit: "multipart" }]
+        bf: ["show_id", "episode_id", "slot", "type", "digest", "size"], br: ["show_id", "episode_id", "size"]
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      }
+    ] }
+    load: { name: "load", points: [${appMultipart('GET', '', 'id')}
+    ] }
+    remove: { name: "remove", points: [${appMultipart('DELETE', '', 'id')}
+    ] }`, `
+  session: {
+    active: true, dialect: "parts", append: ""
+    part: { entity: "part", op: "create", fields: { multipart_id: "id", id: "{number}" } }
+    complete: { entity: "episode", op: "create", fields: { multipart_id: "id" }, list: "parts",
+      item: { part_number: "{number}", etag: "header:etag" } }
+    abort: { op: "remove" }
+    held: { entity: "part", op: "list", fields: { multipart_id: "id" } }
+    size: { part: "part_size" }
+  }`) +
+  appEntity('part', ['id', 'part_number', 'etag', 'size', 'upload_url', 'expires_at'], `
+    create: { name: "create", points: [${appMultipart('POST', '/part/{part_number}', 'multipart_id', `
+        bn: { link: [ { url: "upload_url", slot: "", dir: "write", expires: "expires_at" } ] }`, APP_PART_NUMBER)}
+    ] }
+    list: { name: "list", points: [${appMultipart('GET', '/part', 'multipart_id')}
+    ] }`)
+
+
+// The storage takes a file in parts, each by a link of its own, and loses one that
+// it has acknowledged where the app is told to.
+describe('a file goes in parts to the example app\'s storage', () => {
+
+  for (const target of INDIRECT_TARGETS) {
+    test(target + ': an upload in parts at the example app\'s storage takes a file past its faults', async (t) => {
+      const helpers = await exampleApp(t)
+      if (null == helpers) return
+      if ('ts' === target && !Fs.existsSync(TSC)) {
+        return t.skip('no usable ts toolchain here (the local typescript)')
+      }
+      const tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-appparts-'))
+      const part = 100000
+      const app = await helpers.start({ config: { faults: true, limits: { partSize: part } }, second: true })
+      try {
+        const SDK = await sdkClass(target, Path.join(tmp, target), APP_PARTS_MODEL)
+        const size = 2 * part + 500
+        const file = (seed: number) => helpers.wavFile(size, seed)
+        const puts = () => app.second.requests.filter((r: any) => 'PUT' === r.method)
+          .map((r: any) => Number(r.path.split('/').at(-1)))
+
+        // Calls back with the number of each request to the storage before it goes out.
+        const client = (before: (sent: number) => void = () => { }, options?: any) => {
+          let sent = 0
+          return new SDK({
+            base: app.base, headers: { authorization: 'Bearer ' + helpers.TOKEN },
+            system: { fetch: (url: any, def: any) => {
+              if (String(url).startsWith(app.secondBase)) before(++sent)
+              return fetch(url, def)
+            } },
+            feature: { binary: { active: true } }, ...options,
+          })
+        }
+        const opened = async (sdk: any) => {
+          const upload = sdk.Multipart()
+          await upload.create({ show_id: 'studio', episode_id: 'pilot', size })
+          app.second.requests.length = 0
+          return upload
+        }
+        const arrived = async (seed: number) => ok((await pilotAudio(app)).equals(file(seed)), seed + ': the file differs')
+        const armed = (fault: any, at = 2) => (sent: number) => at === sent &&
+          app.faults.arm({ match: { method: 'PUT', origin: 'second' }, ...fault })
+
+        const whole = await opened(client())
+        const episode = await whole.send(file(1))
+        await arrived(1)
+        deepStrictEqual(puts(), [1, 2, 3])
+        deepStrictEqual([episode.data().id, episode.data().audio.size, whole.data().size], ['pilot', size, size])
+
+        await (await opened(client(armed({ fault: 'status', status: 503 })))).send(file(2))
+        await arrived(2)
+        deepStrictEqual(puts(), [1, 2, 2, 3])
+
+        await (await opened(client(armed({ fault: 'partlost' })))).send(file(3))
+        await arrived(3)
+        deepStrictEqual(puts(), [1, 2, 3, 2])
+
+        const stopped = async (seed: number) => {
+          const stop = new AbortController()
+          const upload = await opened(client((sent) => 3 === sent && stop.abort()))
+          await rejects(upload.send(file(seed), undefined, { signal: stop.signal }))
+          return JSON.parse(JSON.stringify(upload.token()))
+        }
+        const token = await stopped(4)
+        deepStrictEqual([token.entity, token.dialect, token.size, token.offset], ['multipart', 'parts', size, 2 * part])
+        await arrived(3)
+        app.second.requests.length = 0
+        await client().Multipart().resume(token).send(file(4))
+        await arrived(4)
+        deepStrictEqual(puts(), [3])
+
+        const left = await stopped(5)
+        await client().Multipart().remove(left.match)
+        strictEqual(app.ctx.multiparts.count(), 0)
+        await rejects(client().Multipart().resume(left).send(file(5)), { code: 'binary_session_expired' })
+        await arrived(4)
+
+        const shown = (clean: boolean) => showsUrl(app, async (options) =>
+          (await opened(client(undefined, { ...options, feature: { binary: { active: true, session: { attempts: 1 } } } })))
+            .send(file(6)), 'binary_link_expired', clean)
+        deepStrictEqual([await shown(true), await shown(false)], [false, true])
+        deepStrictEqual(app.second.requests.filter((r: any) => 'authorization' in r.headers), [])
+        strictEqual(app.third.requests.length, 0)
+      }
+      finally {
+        await app.close()
+        Fs.rmSync(tmp, { recursive: true, force: true })
+      }
+    })
+  }
+})
+
+
 // The real example app, in process, when its dependencies are installed: a
 // generated ts SDK opens an upload session there and sends a file through
 // it, past a failed append the app is armed to answer, and the file the app
@@ -23948,7 +24147,7 @@ const HMAC_INACTIVE = /hmac_inactive|the hmac feature that signs is not active/
 
 
 function indirectVerdict(target: string, ran: Run): void {
-  for (const pattern of [...INDIRECT_LINES, LINK_SESSION_LINE]) {
+  for (const pattern of [...INDIRECT_LINES, LINK_SESSION_LINE, PARTS_LINE]) {
     const line = ran.out.match(pattern)
     ok(null != line, 'the ' + target + ' binary suite printed no ' + pattern + ':\n' + tail(ran.out))
     ok(0 < Number(line![1]), 'the ' + target + ' binary suite ran nothing: ' + line![0])

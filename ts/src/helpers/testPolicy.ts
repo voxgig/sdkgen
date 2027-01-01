@@ -434,9 +434,11 @@ function liveEntity(ctx$: any, entity: any): any {
     op[name] = !Array.isArray(operation?.points) ? operation : {
       ...operation,
       points: operation.points.map((point: any) => {
-        if (null == point?.g) return point
+        const { fact, ...rest } = point ?? {}
+        filled ||= true === fact?.completes
+        if (null == rest.g) return rest
         const facts = pointFacts(ctx$, point)
-        const g = { ...point.g }
+        const g = { ...rest.g }
         for (const kind of ['header', 'cookie'].filter((kind) => Array.isArray(g[kind]))) {
           g[kind] = g[kind].map((arg: any) => {
             if (null == arg?.fact) return arg
@@ -457,7 +459,6 @@ function liveEntity(ctx$: any, entity: any): any {
             return { ...arg, ex }
           })
         }
-        const { fact: _fact, ...rest } = point
         return { ...rest, q: pointSelect(point), g }
       }),
     }

@@ -28,7 +28,9 @@ import {
 } from './generateharness'
 import { PAYCONEX_SECURITY } from './hmacvectors'
 import { supersededPaths } from '../dist/action/doctor.js'
-import { CODEC_MODEL, FILE_ALONE_MODEL, INDIRECT_MODEL, LINK_SESSION_MODEL, SESSION_MODEL } from './codeccases'
+import {
+  CODEC_MODEL, FILE_ALONE_MODEL, INDIRECT_MODEL, LINK_SESSION_MODEL, PARTS_SESSION_MODEL, SESSION_MODEL,
+} from './codeccases'
 import { optionUtility } from './featureharness'
 import { test } from './testpart'
 
@@ -684,6 +686,161 @@ describe('generate', () => {
       const { 'js/src/entity/HaulEntity.js': js } = await generate(['js'], undefined, LINK_SESSION_MODEL, undefined, given)
       ok(js.includes('@param {' + type + '} slot'), 'js: the haul has other slots than ' + type)
     }
+  })
+
+
+  test('an example creates by the endpoint that ends an upload in parts only where no other creates', async () => {
+    const created = async (target: string, extra = '') => {
+      const out = await generate([target], undefined, PARTS_SESSION_MODEL + extra, undefined, ['test', 'log', 'binary'])
+      const calls = opCalls(out, target, 'create', /\bfilm\b/i)
+      ok(1 < calls.length, target + ': no page creates a film')
+      return [...new Set(calls.map((call) => (call.match(/\b(studio_id|genre|title|year|bundle_id|film_id|parts)\b/g) ?? []).join()))]
+    }
+    for (const target of ['ts', 'js', 'go', 'py']) {
+      deepStrictEqual(await created(target), ['studio_id,genre,title,year'], target)
+    }
+    deepStrictEqual(await created('ts', '\nmain: kit: entity: bundle: session: active: false'), ['bundle_id,film_id,parts'])
+  })
+
+
+  describe('an upload in parts', () => {
+    const features = ['test', 'log', 'binary']
+    const plugins = ['digest', 'indirect', 'session-parts']
+    const model = PARTS_SESSION_MODEL +
+      plugins.map((name) => `\nmain: kit: feature: binary: plugin: '${name}': active: true`).join('')
+    const drives = (out: Record<string, string>, target: string) => filesFor(out, target)
+      .flatMap(([path, text]) => /\/entity\/(\w+)Entity\.[jt]s$/.exec(path)?.slice(1)
+        .filter(() => /^ {2}send\(/m.test(text)) ?? []).sort()
+    // Each section of an upload in parts in a reference, by its entity.
+    const sections = (out: Record<string, string>, target: string) => Object.fromEntries(
+      out[target + '/REFERENCE.md'].split(/^## /m).filter((text) => /^connection, in numbered parts\.$/m.test(text))
+        .map((text) => [text.split('Entity\n')[0], text.slice(text.indexOf('### Upload session'))]))
+    const all = ['Batch', 'Bundle', 'Crate', 'Relay', 'Tape']
+
+    test('is one in a target that ships its plugin, and an ordinary entity in every other', async () => {
+      const { def } = makeModel(['ts'], undefined, model, features).main[KIT].feature.binary.plugin['session-parts']
+      const ships = sdkTargets().filter((target) => null != def[target])
+      ok(0 < ships.length && ships.length < sdkTargets().length)
+      const out = await generate(sdkTargets(), undefined, model, undefined, features)
+      for (const target of sdkTargets()) {
+        const said = filesFor(out, target).filter(([path]) => path.endsWith('.md')).map(([, text]) => text).join('\n')
+        deepStrictEqual({
+          source: filesFor(out, target).some(([path]) => path.includes('/session-parts/')),
+          sections: Object.keys(sections(out, target)).sort(), heads: (said.match(/^#+ Upload session$/gm) ?? []).length,
+          words: /session-parts|numbered parts|in parts/.test(said),
+        }, ships.includes(target) ? { source: true, sections: all, heads: all.length, words: true } :
+          { source: false, sections: [], heads: 0, words: false }, target)
+      }
+      // The documents show another create of the film where nothing completes an upload by it.
+      const off = await generate(sdkTargets(), undefined, model + all.map((name) =>
+        `\nmain: kit: entity: ${name.toLowerCase()}: session: active: false`).join(''), undefined, features)
+      const moved = (target: string) => [...new Set([...filesFor(out, target), ...filesFor(off, target)].map(([path]) => path))]
+        .filter((path) => !path.endsWith('.md') && out[path] !== off[path])
+      for (const target of sdkTargets()) {
+        ships.includes(target) ? ok(0 < moved(target).length, target) : deepStrictEqual(moved(target), [], target)
+      }
+    })
+
+
+    test('its send() answers the record that completes it, in the types, the reference and the example', async () => {
+      const out = await generate(['ts', 'js'], undefined, model, undefined, features)
+      const typed = {
+        ts: (name: string) => /^ {2}send\(source: any, opts\?: any, ctrl\?: any\): Promise<(\w+)>/m
+          .exec(out[`ts/src/entity/${name}Entity.ts`])?.[1],
+        js: (name: string) => /@returns \{Promise<(?:import\('\.\/\w+'\)\.)?(\w+)>\}\n {3}\*\/\n {2}send\(/
+          .exec(out[`js/src/entity/${name}Entity.js`])?.[1],
+      }
+      const answers: Record<string, string | undefined> =
+        { ...Object.fromEntries(all.map((name) => [name, name + 'Entity'])), Bundle: 'FilmEntity', Film: undefined, Piece: undefined }
+      for (const target of ['ts', 'js'] as ('ts' | 'js')[]) {
+        const held = sections(out, target)
+        for (const [name, cls] of Object.entries(answers)) {
+          strictEqual(typed[target](name), cls, target + ' ' + name)
+          strictEqual(/^\| `send\(.*?\)` \| `Promise<(\w+)>` \|/m.exec(held[name] ?? '')?.[1], cls, target + ' ' + name)
+        }
+        for (const [name, words] of [
+          ['Bundle', 'Sends a source in parts, completes the upload, and resolves to the `Film` that the completion answered. '],
+          ['Crate', 'completes the upload, and resolves to the entity, which then holds what the completion answered. '],
+          ['Tape', 'Sends a source in parts, and resolves to the entity. '],
+        ]) {
+          ok(held[name].includes(words + 'The control takes the handle\'s `signal` and `progress`, which is told the number ' +
+            'of the `part` in flight as well. |'), target + ' ' + name + ':\n' + held[name])
+          ok(held[name].includes('the offset, the size, and what the upload needs of the parts sent. It is a capability'), name)
+        }
+        const example = (name: string) => held[name].split('```' + target + '\n')[1].split('```')[0]
+        const err = 'ts' === target ? 'err: any' : 'err'
+        const shown = (name: string, own: string, takes: string, given: string) => example(name) ===
+          'const client = new DemoSDK({ feature: { binary: { active: true } } })\n' +
+          'const content = client.binary.bytes(new Uint8Array([1, 2, 3, 4]))\n' +
+          `const ${own} = await client.${name}().create(${given})\n\nlet ${takes}\n` +
+          `try {\n  ${takes} = await ${own}.send(content)\n}\ncatch (${err}) {\n  const token = ${own}.token()\n` +
+          `  ${takes} = await client.${name}().resume(token).send(content)\n}\nconsole.log(${takes}.data())\n`
+        for (const [name, takes, given] of [
+          ['Bundle', 'film', '{ film_id: \'film_id\', size: 4 }'], ['Crate', 'done', '{ size: 4 }'],
+          ['Batch', 'done', '{ bytes: 4, filename: \'filename\' }'], ['Relay', 'done', '{ depot_id: \'depot_id\' }'],
+          ['Tape', 'done', '{}'],
+        ]) {
+          ok(shown(name, name.toLowerCase(), takes, given), target + ' ' + name + ':\n' + example(name))
+        }
+      }
+    })
+
+
+    test('follows its entities where they are renamed', async () => {
+      const renamed = ['piece', 'film'].reduce((text, name) => text
+        .replace(new RegExp('\\b' + name + '\\b', 'g'), '3d_' + name)
+        .replace(new RegExp('Basic' + name[0].toUpperCase() + name.slice(1) + 'Flow', 'g'),
+          'Basic3d' + name[0].toUpperCase() + name.slice(1) + 'Flow'), model)
+      const out = await generate(['ts', 'js'], undefined, renamed, undefined, features)
+      ok(/^ {2}send\(.*\): Promise<N3dFilmEntity>/m.test(out['ts/src/entity/BundleEntity.ts']))
+      ok(/^import type \{ N3dFilmEntity \} from '\.\/N3dFilmEntity'$/m.test(out['ts/src/entity/BundleEntity.ts']))
+      for (const target of ['ts', 'js']) {
+        const { Bundle } = sections(out, target)
+        for (const words of ['calls `create` of `N3dPiece` for each', 'calls `create` of `N3dFilm`, which',
+          '`list` of `N3dPiece` does not name', '`Promise<N3dFilmEntity>`', '\nlet n3d_film\n']) {
+          ok(Bundle.includes(words), target + ': ' + words + '\n' + Bundle)
+        }
+        ok(!/\b3d_|\bPiece\b|\bFilm\b/.test(Bundle), target + ':\n' + Bundle)
+        const config = out[target + '/src/Config.' + target]
+        for (const words of ['N3dPiece', 'n3d_piece', 'N3dFilm', 'n3d_film']) ok(config.includes(words), target + ': ' + words)
+        ok(!/["']3d_(?:piece|film)["']/.test(config), target + ': the config names an entity that is not there')
+      }
+    })
+
+
+    test('its example gives no two things one name', async () => {
+      const taken = [['tape', 'done'], ['film', 'content']].reduce((text, [was, name]) => text
+        .replace(new RegExp('\\b' + was + '\\b', 'g'), name)
+        .replace(new RegExp('Basic' + was[0].toUpperCase() + was.slice(1) + 'Flow', 'g'),
+          'Basic' + name[0].toUpperCase() + name.slice(1) + 'Flow'), model)
+      const out = await generate(['ts', 'js'], undefined, taken, undefined, features)
+      for (const target of ['ts', 'js']) {
+        const { Done, Bundle } = sections(out, target)
+        ok(/^const done = await client\.Done\(\)\.create\(\{\}\)\n\nlet done_\ntry \{\n {2}done_ = await done\.send\(content\)$/m
+          .test(Done), target + ':\n' + Done)
+        ok(/\nlet content_\ntry \{\n {2}content_ = await bundle\.send\(content\)\n/.test(Bundle), target + ':\n' + Bundle)
+      }
+    })
+
+
+    test('is an ordinary entity where the model switches off what takes or completes it, with a warning', async () => {
+      const off = (paths: string[]) => paths.map((path) => `\nmain: kit: entity: ${path}: active: false`).join('')
+      for (const target of ['ts', 'js']) {
+        const warnings: any[] = []
+        const out = await generateWarning([target], undefined,
+          model + off(['crate: op: update', 'slice', 'bundle: op: remove', 'relay: session']), undefined, features,
+          undefined, warnings)
+        deepStrictEqual([drives(out, target), Object.keys(sections(out, target)).sort()],
+          [['Bundle', 'Tape'], ['Bundle', 'Tape']], target)
+        ok(!sections(out, target).Bundle.includes('give the upload up'), target)
+        const named = warnings.map((one) => JSON.stringify(one)).filter((text) => /upload.*parts|in parts/i.test(text))
+        strictEqual(named.length, 1, target + ': ' + named.join('\n'))
+        ok(/crate/.test(named[0]) && /batch/.test(named[0]) && !/bundle|relay|tape/.test(named[0]), named[0])
+      }
+      const plain = await generate(['ts'], undefined, model, undefined, features)
+      deepStrictEqual(drives(plain, 'ts'), all)
+      ok(sections(plain, 'ts').Bundle.includes('give the upload up'))
+    })
   })
 
 

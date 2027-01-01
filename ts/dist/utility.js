@@ -218,7 +218,6 @@ function configReprSetting(model) {
         return 'auto';
     }
 }
-const MODEL_META = ['index$', 'key$', 'val$'];
 const CONFIG_DEFAULT = {
     active: true,
     req: false,
@@ -235,7 +234,7 @@ function clean(o, dropDefaults) {
         if (null != node && 'object' === typeof node) {
             const out = {};
             for (const k of Object.keys(node)) {
-                if (MODEL_META.includes(k))
+                if (opShape_1.MODEL_META.includes(k))
                     continue;
                 if (undefined === node[k])
                     continue;
@@ -281,7 +280,7 @@ function pointServers(pt) {
         .filter((server) => 'string' === typeof server?.url && '' !== server.url)
         .map((server) => {
         const declared = server.variables ?? {};
-        const names = Object.keys(declared).filter((name) => !MODEL_META.includes(name));
+        const names = Object.keys(declared).filter((name) => !opShape_1.MODEL_META.includes(name));
         return {
             url: server.url,
             ...('string' === typeof server.template && '' !== server.template ?
@@ -427,8 +426,15 @@ function aloneSchemes(schemes, sets) {
         .map((set) => set.scheme[0]));
     return schemes.filter((s) => s.primary || alone.has(s.scheme));
 }
+// The upload in parts that an entity is, which a client drives by these facts alone.
+function configSession(entity, opts) {
+    const session = (0, opShape_1.entitySession)(entity, opts);
+    return null != session && (0, opShape_1.isParts)(session) ? session : undefined;
+}
 function configDefinition(model, targetname) {
     const entity = (0, apidef_1.getModelPath)(model, `main.${apidef_1.KIT}.entity`);
+    const target = null == targetname ? undefined : model.main?.[apidef_1.KIT]?.target?.[targetname];
+    const sends = null == target ? {} : (0, opShape_1.linkedSlotOptions)(model, target);
     const entityDefs = {};
     (0, jostraca_1.each)(entity, (e) => {
         const fields = (0, jostraca_1.each)(e.fields || {}).filter((f) => false !== f.a);
@@ -444,6 +450,7 @@ function configDefinition(model, targetname) {
             op,
             relations: e.relations,
             links: linkPaths(op),
+            session: configSession(e, sends),
         }, true);
     });
     const featureDefs = configFeatures(model, targetname);

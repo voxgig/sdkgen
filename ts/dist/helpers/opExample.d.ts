@@ -1,4 +1,4 @@
-import type { BinarySlot, OpShapeItem, SlotWay } from './opShape';
+import type { BinarySlot, OpShapeItem, SlotOptions, SlotWay } from './opShape';
 import type { Language } from './language';
 import type { OptionPairs } from './optionkey';
 import type { IntroExample } from './wording';
@@ -13,7 +13,7 @@ declare function matchExampleItems(ent: any, op: string, idF: string | null): an
 declare function fileCallItems(ent: any, op: string, idF?: string | null): OpShapeItem[];
 declare function slotMatchItems(ent: any, slot: BinarySlot, way: SlotWay): OpShapeItem[];
 declare function slotArgsItems(ent: any, slot: BinarySlot, way: SlotWay): OpShapeItem[];
-declare function sessionMatchItems(ent: any): OpShapeItem[];
+declare function sessionMatchItems(ent: any, opts?: SlotOptions): OpShapeItem[];
 declare function isIfMatch(it: OpShapeItem): boolean;
 declare function fileExampleText(ent: any, it: OpShapeItem): string;
 declare function matchArg(language: Language, ent: any, op: string, idF: string | null, idLit: string): string;

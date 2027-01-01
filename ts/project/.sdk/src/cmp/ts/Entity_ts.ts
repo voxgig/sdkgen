@@ -56,8 +56,14 @@ const Entity = cmp(function Entity(props: any) {
   const ff = Path.normalize(__dirname + '/../../../src/cmp/ts/fragment/')
 
   // The entity's binary slots, by name; '' is its own bytes, reached with no name.
-  const slots = entitySlots(entity, linkedSlotOptions(model, target))
-  const session = entitySession(entity)
+  const slotOptions = linkedSlotOptions(model, target)
+  const slots = entitySlots(entity, slotOptions)
+  const session = entitySession(entity, slotOptions)
+  const parts = 'parts' === session?.dialect
+  // The class of the record that completes an upload in parts, which send() resolves to.
+  const answers = null != session && 'complete' in session ? session.complete : undefined
+  const sentCls = null == answers?.entity ? cls :
+    entityClassName({ name: answers.entity, Name: answers.accessor }, entityColl)
   const slotDefs = Object.fromEntries(slots.map(({ name, ...def }: any) => [name, def]))
   const named = slots.map((slot: any) => slot.name).filter((name: string) => '' !== name)
   const slotParam = 0 === named.length ? '' :
@@ -90,7 +96,8 @@ const Entity = cmp(function Entity(props: any) {
 
           EntyClass: cls,
 
-          '#TypeImports': ({ indent }: any) => Content({ indent }, typeImport),
+          '#TypeImports': ({ indent }: any) => Content({ indent }, typeImport +
+            (cls === sentCls ? '' : `\n\nimport type { ${sentCls} } from './${sentCls}'`)),
 
           '#BinaryImport': ({ indent }: any) => 0 === slots.length ? undefined :
             Content({ indent }, `import { BinaryHandle as ${model.const.Name}BinaryHandle } from '../utility/codec/HandleCodec'
@@ -106,9 +113,12 @@ binary(${slotParam}): ${model.const.Name}BinaryHandle<${cls}> {
 `),
 
           '#SessionDriver': ({ indent }: any) => null == session ? undefined :
-            Content({ indent }, `// An upload session: send() moves a whole source through the entity's own
-// operations, from the offset the server holds.
-send(source: any, opts?: any, ctrl?: any): Promise<${cls}> {
+            Content({ indent }, `${parts ?
+`// An upload in parts: send() moves a whole source in numbered parts, each by an
+// operation of the API, and then completes the upload.` :
+`// An upload session: send() moves a whole source through the entity's own
+// operations, from the offset the server holds.`}
+send(source: any, opts?: any, ctrl?: any): Promise<${sentCls}> {
   return this._binarySession().send(source, opts, ctrl)
 }
 
@@ -127,7 +137,7 @@ _binarySession(): any {
     throw this._entctx.error('binary_feature_inactive', 'Entity "${entity.name}" is an upload ' +
       'session: send(), token() and resume() need the binary feature.')
   }
-  return feature.session(this, ${JSON.stringify(session)})
+  return feature.session(this, ${JSON.stringify(parts ? { dialect: session?.dialect } : session)})
 }
 `),
 
