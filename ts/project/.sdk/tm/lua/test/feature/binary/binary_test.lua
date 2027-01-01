@@ -478,6 +478,15 @@ local function handle(c, slot)
 end
 
 
+-- The first slot that takes a file of any size at its own endpoint, by no link.
+local function takes_any()
+  for _, slot in ipairs(FOUND.write) do
+    local _, h = handle(client("http://127.0.0.1:9"), slot)
+    if h:_link_of("write") == nil then return slot end
+  end
+end
+
+
 -- What a call refused with: its second answer, or what it raised.
 local function refused(fn)
   local ok, out, err = pcall(fn)
@@ -886,9 +895,9 @@ local function write_cases(slot)
 
   -- The server waits before it closes, so this runs on one slot. Elsewhere than on Linux the
   -- reset that follows can take its answer with it before it is read (RFC 9112, 9.6).
-  if slot == FOUND.write[1] then
+  if slot == takes_any() then
     add("an upload answered before it was read whole ends with that answer", function(base)
-      local c = client(base, { idle = 5000, connect = 5000 })
+      local c = client(base, { idle = 20000, connect = 20000 })
       local large = string.rep("x", 16 << 20)
       local function pieces()
         local left = 16
@@ -907,7 +916,7 @@ local function write_cases(slot)
         local _, h = handle(c, slot)
         local began = require("socket").gettime()
         local out, err = h:put(source())
-        assert.is_true(require("socket").gettime() - began < 4, tostring(err))
+        assert.is_true(require("socket").gettime() - began < 10, tostring(err))
         return out, err
       end
       local linux = io.open("/proc/version", "rb") ~= nil

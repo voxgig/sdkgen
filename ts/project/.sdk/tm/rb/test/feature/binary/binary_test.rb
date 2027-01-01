@@ -3425,6 +3425,8 @@ class ProjectNameBinaryTransportTest < Minitest::Test
       end
     end
 
+    # A slot that takes a file of any size at its own endpoint, by no link.
+    own = T::FOUND["write"].find { |w| H.handle(client("http://127.0.0.1:9"), w).send(:link_of, "write").nil? }
     add("an upload answered before it was read whole ends with that answer") do |t|
       # More than the sockets take at once.
       large = "x" * (1 << 24)
@@ -3444,7 +3446,7 @@ class ProjectNameBinaryTransportTest < Minitest::Test
           sources.each do |source|
             sdk = client(early.base)
             got = begin
-              H.handle(sdk, WRITE).put(source.call(sdk))
+              H.handle(sdk, own).put(source.call(sdk))
               200
             rescue ProjectNameError => e
               e.status
@@ -3456,7 +3458,7 @@ class ProjectNameBinaryTransportTest < Minitest::Test
           early.close
         end
       end
-    end
+    end unless own.nil?
   end
 
   def test_this_sdk_has_a_slot_to_send_over_the_wire

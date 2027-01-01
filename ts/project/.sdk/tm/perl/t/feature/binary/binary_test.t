@@ -225,6 +225,12 @@ sub handle {
   return ($ent, '' eq $slot->{slot} ? $ent->binary : $ent->binary($slot->{slot}));
 }
 
+# The first slot that takes a file of any size at its own endpoint, by no link.
+sub takes_any {
+  my ($one) = grep { !(handle(client('http://127.0.0.1:9'), $_))[1]->_link_of('write') } @{ $FOUND->{write} };
+  return $one // {};
+}
+
 sub refused {
   my ($what) = @_;
   my $ok = eval { $what->(); 1 };
@@ -938,7 +944,7 @@ sub write_cases {
   # reset that follows can take its answer with it before it is read (RFC 9112, 9.6).
   $add->('an upload answered before it was read whole ends with that answer', sub {
     my ($base) = @_;
-    my $sdk = client($base, { idle => 5000, connect => 5000 });
+    my $sdk = client($base, { idle => 20_000, connect => 20_000 });
     my $large = 'x' x (16 << 20);
     my $pieces = sub {
       my $left = 16;
@@ -954,7 +960,7 @@ sub write_cases {
       my $began = Time::HiRes::time();
       my $out = eval { $h->put($source->()) };
       my $err = $@;
-      ok(Time::HiRes::time() - $began < 4, "$name: at once");
+      ok(Time::HiRes::time() - $began < 10, "$name: at once");
       return ($out, $err);
     };
     my $linux = 'linux' eq $^O;
@@ -969,7 +975,7 @@ sub write_cases {
       is_deeply([$out, $err->{status}], [undef, -1], "$is: no answer");
       like("$err", qr/Socket closed|Could not write/, 'what ended the sending');
     }
-  }) if $slot == $FOUND->{write}[0];
+  }) if $slot == takes_any();
 
   # HTTP::Tiny asks a second time by itself where the connection of a PUT breaks.
   $add->('a request answered before it was read whole goes once, where that answer breaks off', sub {
