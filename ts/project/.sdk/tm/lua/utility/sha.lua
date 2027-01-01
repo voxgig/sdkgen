@@ -53,34 +53,27 @@ local H512 = {
 local M32 = 0xffffffff
 
 
-local function rotr32(x, n)
-  return ((x >> n) | (x << (32 - n))) & M32
-end
-
-
 local function rotr64(x, n)
   return (x >> n) | (x << (64 - n))
 end
 
 
+-- A word stands in both halves of an integer while it is rotated, so that a
+-- shift is enough. What is left above its bits goes with the last mask.
+local WORDS = ">" .. string.rep("I4", 16)
+
 local function block256(h, msg, at)
-  local w = {}
-  for i = 0, 15 do
-    w[i] = string.unpack(">I4", msg, at + i * 4)
-  end
-  for i = 16, 63 do
-    local s0 = rotr32(w[i - 15], 7) ~ rotr32(w[i - 15], 18) ~ (w[i - 15] >> 3)
-    local s1 = rotr32(w[i - 2], 17) ~ rotr32(w[i - 2], 19) ~ (w[i - 2] >> 10)
-    w[i] = (w[i - 16] + s0 + w[i - 7] + s1) & M32
+  local w = { string.unpack(WORDS, msg, at) }
+  for i = 17, 64 do
+    local x, y = w[i - 15], w[i - 2]
+    local xx, yy = x | x << 32, y | y << 32
+    w[i] = (w[i - 16] + w[i - 7] + (xx >> 7 ~ xx >> 18 ~ x >> 3) + (yy >> 17 ~ yy >> 19 ~ y >> 10)) & M32
   end
   local a, b, c, d, e, f, g, hh = h[1], h[2], h[3], h[4], h[5], h[6], h[7], h[8]
-  for i = 0, 63 do
-    local s1 = rotr32(e, 6) ~ rotr32(e, 11) ~ rotr32(e, 25)
-    local ch = (e & f) ~ (~e & g)
-    local t1 = (hh + s1 + ch + K256[i + 1] + w[i]) & M32
-    local s0 = rotr32(a, 2) ~ rotr32(a, 13) ~ rotr32(a, 22)
-    local maj = (a & b) ~ (a & c) ~ (b & c)
-    local t2 = (s0 + maj) & M32
+  for i = 1, 64 do
+    local aa, ee = a | a << 32, e | e << 32
+    local t1 = hh + (ee >> 6 ~ ee >> 11 ~ ee >> 25) + (e & f ~ ~e & g) + K256[i] + w[i]
+    local t2 = (aa >> 2 ~ aa >> 13 ~ aa >> 22) + (a & b ~ a & c ~ b & c)
     hh, g, f, e, d, c, b, a = g, f, e, (d + t1) & M32, c, b, a, (t1 + t2) & M32
   end
   h[1], h[2], h[3], h[4] = (h[1] + a) & M32, (h[2] + b) & M32, (h[3] + c) & M32, (h[4] + d) & M32
