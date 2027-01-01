@@ -975,7 +975,8 @@ public final class PartsPlugin implements BinaryFeature.Parts {
         : 0 != state.offset % state.part && !state.offset.equals(state.size)) {
       throw invalid.apply("holds an offset that no part ends at");
     }
-    if (parts != null && (!(parts instanceof List) || list(parts).contains(null))) {
+    if (parts != null && (!(parts instanceof List)
+        || list(parts).stream().anyMatch((entry) -> entry == null))) {
       throw invalid.apply("holds parts that are no list of what each was answered");
     }
     long sent = part == null ? 0 : PartsWay.ceilDiv(state.offset, state.part);

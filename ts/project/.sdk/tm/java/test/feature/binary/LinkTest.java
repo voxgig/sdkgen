@@ -75,8 +75,11 @@ import org.junit.jupiter.api.TestFactory;
 import JAVAPACKAGE.core.BinarySource;
 import JAVAPACKAGE.core.BinarySourceBase;
 import JAVAPACKAGE.core.ProjectNameSDK;
+import JAVAPACKAGE.core.Response;
+import JAVAPACKAGE.core.Result;
 import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.core.Utility;
+import JAVAPACKAGE.feature.binary.BinarySession;
 import JAVAPACKAGE.sdktest.FarSite.Let;
 import JAVAPACKAGE.sdktest.FarSite.Source;
 import JAVAPACKAGE.sdktest.LinkFar.Answer;
@@ -137,8 +140,16 @@ public class LinkTest {
           "resume", "digest"),
       new Kase("a link asked for again goes under another key of the feature",
           LinkTest::readKeyed, "idempotency", "again"),
-      new Kase("an operation that goes without a key is asked again without one",
-          LinkTest::readUnkeyed, "again"),
+      new Kase("an operation that goes without a key is asked again without one, and a key of "
+          + "the caller's goes with one request", LinkTest::readUnkeyed, "again"),
+      new Kase("a condition goes with the request for a link, and with none for the file",
+          LinkTest::readConditioned),
+      new Kase("a link that is missing, or empty, is named by where it should have been",
+          LinkTest::readMissing),
+      new Kase("a hook that answers the call itself hands out the link that is used",
+          LinkTest::readAnswered),
+      new Kase("a file that went by a link is counted as such, in all and by its operation",
+          LinkTest::readCounted, "metrics"),
       new Kase("an answer that is a list hands out the link of its first record",
           LinkTest::readListed, "again"),
       new Kase("an action is asked for its link, whatever its entity holds", LinkTest::readAsked,
@@ -181,8 +192,12 @@ public class LinkTest {
           LinkTest::sendFailing, "stream"),
       new Kase("a stream that is not read to its end is let go at each end of its call",
           LinkTest::sendReleased, "stream"),
+      new Kase("a stream given as it is goes from memory, and nothing goes of one given up on",
+          LinkTest::sendBare),
       new Kase("a far end that does not answer, and an answer that is lost, have no status",
           LinkTest::sendUnanswered),
+      new Kase("at the API a file goes with what the client states, and asks for no type",
+          LinkTest::sendAtApi),
       new Kase("the request for a file is tried again only where that stores it once",
           LinkTest::sendRetried, "retry"),
       new Kase("a redirect is followed with the file at the origin of the link alone",
@@ -208,6 +223,8 @@ public class LinkTest {
       new Kase("its URL is the one that a browser reads in the same text", LinkTest::ownText),
       new Kase("its first refusal is final, and its error shows none of it",
           LinkTest::ownRefused),
+      new Kase("a save by it that breaks goes on by the same URL, from the bytes it has",
+          LinkTest::ownSaveOn, "fs", "resume"),
       new Kase("one at a host that Java's client does not reach is refused, and not shown",
           LinkTest::ownUnreached),
       new Kase("what the client allows holds it as it holds direct()", LinkTest::ownAllowed),
@@ -364,6 +381,8 @@ public class LinkTest {
     assertEquals("load".equals(s.ref.kind()), !record.equals(text(h.ent().data())));
     assertEquals(SIZE, num(h.info().get("size")));
     assertEquals("take.bin", h.info().get("name"));
+    reads(s.plan().on(s.client(map("identity", false))));
+    assertNull(s.took().get(0).headers.get("accept-encoding"));
   }
 
   private static void readHuge(LinkSite s) throws Exception {
@@ -423,6 +442,7 @@ public class LinkTest {
     assertEquals(asked + " " + sigs, s.asked().size() + " " + s.sigs());
     assertEquals(attempt, num(last.get("attempt")));
     assertEquals(SIZE, num(last.get("count")));
+    assertFalse(last.containsKey("part"));
   }
 
   // What a save did that went on from a kept part of 1,000 bytes.
@@ -433,9 +453,19 @@ public class LinkTest {
   }
 
   private static void saveOn(LinkSite s) throws Exception {
-    s.far(1, CUT);
+    saves(s, s.asks(), "1", 1);
+    s.plan().far(1, CUT);
     saves(s, s.asks(), "1,1", 2);
-    Req next = s.took().get(1);
+    goesOn(s.took().get(1));
+    if (0 == s.asks()) {
+      // What may not be asked for twice is not, however near the end of its link is.
+      s.states = map("expires", 1);
+      s.plan().far(1, CUT);
+      saves(s, 0, "1,1", 2);
+    }
+  }
+
+  private static void goesOn(Req next) {
     bare(next, "if-range", "range");
     assertEquals("bytes=1000-69999", next.headers.get("range"));
     assertEquals(ETAG, next.headers.get("if-range"));
@@ -469,11 +499,18 @@ public class LinkTest {
     s.far(0, CUT);
     SdkError err = refused(() -> save(s, map("attempts", 1), map("keepPartial", true)),
         "binary_truncated");
-    String token = text(err.resume);
-    assertFalse(token.contains("sig") || token.contains("http"), token);
-    s.plan().on(s.client()).save(s.dir.resolve("own.bin"),
-        map("resume", Json.parseOrNull(token)), null);
+    String shown = text(err.resume);
+    assertFalse(shown.contains("sig") || shown.contains("http"), shown);
+    Map<String, Object> token = (Map<String, Object>) Json.parseOrNull(shown);
+    assertFalse(token.containsValue(null), shown);
+    Path path = s.dir.resolve("own.bin");
+    Moves h = s.plan().on(s.client());
+    refused(() -> h.save(path, map("resume", merged(token, map("url", s.url))), null),
+        "binary_resume_invalid");
+    assertEquals(List.of(0, 0), s.counts());
+    h.save(path, map("resume", token), null);
     wentOn(s);
+    FarSite.spoils(token, (given) -> h.save(path, map("resume", given), null));
   }
 
   private static void streamLeft(LinkSite s) throws Exception {
@@ -487,9 +524,11 @@ public class LinkTest {
   }
 
   private static void readRedirected(LinkSite s) throws Exception {
+    s.states = map("headers", map("Authorization", "Link b5Xq2Rt9Lm4w"));
     s.far(1, say(302, "location", s.far.api + "/files/back"));
     Moves h = s.on(s.client());
     reads(h);
+    bare(s.took().get(0), "authorization");
     assertEquals("/files/back", s.took().get(1).url);
     bare(s.took().get(1));
     String other = s.far.far.replace("127.0.0.1", "0.0.0.0");
@@ -536,13 +575,14 @@ public class LinkTest {
 
   private static void readShown(LinkSite s) throws Exception {
     List<String> shown = new ArrayList<>();
-    s.states = map("headers", map("X-Ref", "ref-k3Vt8QpL"));
+    s.states = map("headers", map("X-Ref", "ref-k3Vt8QpL", "x-none", null));
     Moves h = s.on(hooked(s.client(), (stage, ctx) ->
         shown.add(stage + text(ctx.utility.clean.apply(ctx, ctx)))));
     shown.clear();
     reads(h);
     assertEquals(6, shown.size());
     assertEquals(List.of(), shown.stream().filter((one) -> one.contains("k3Vt8QpL")).toList());
+    bare(s.took().get(0), "x-ref");
   }
 
   private static void readTraced(LinkSite s) throws Exception {
@@ -566,6 +606,20 @@ public class LinkTest {
       reads(h);
     }
     assertTrue(bodies.get(0).closed && bodies.get(1).closed);
+
+    // So is one that comes all the same once the call is given up on.
+    ProjectNameSDK late = s.client();
+    Moves by = s.plan().on(late);
+    List<Let> left = s.bodies(late);
+    wrapped(late, (fetch, ctx, url, def) -> {
+      Object answer = fetch.fetch(ctx, url, def);
+      if (url.startsWith(s.far.far)) {
+        s.giveUp();
+      }
+      return answer;
+    });
+    refused(() -> by.bytes(s.ctrl()), "request_aborted");
+    assertTrue(left.get(0).closed);
   }
 
   private static void readQuoted(LinkSite s) throws Exception {
@@ -615,6 +669,11 @@ public class LinkTest {
         holds(() -> h.save(path, map("resume", token), null), path, stated == file);
       });
     }
+    // What is no digest counts as none, though it is as long as one.
+    LinkSite.on(s.ref, map("digest", "link.digest"), (by) -> {
+      by.states = map("digest", "z".repeat(64));
+      save(by, Map.of(), null);
+    });
   }
 
   private static void holds(BinaryTest.Run save, Path path, boolean fits) throws Exception {
@@ -641,6 +700,84 @@ public class LinkTest {
     s.far(1, say(403));
     reads(s.on(s.client()));
     assertEquals(s.asked().get(0).names, s.asked().get(1).names);
+
+    ProjectNameSDK client = s.client();
+    String name = BinarySession.keyHeader(client.getRootCtx());
+    List<Moves> twice = List.of(s.on(client), s.on(client));
+    s.plan().far(1, say(403)).far(3, say(403));
+    for (Moves h : twice) {
+      h.bytes(map("headers", map(name, "mine")));
+    }
+    List<String> keys = s.asked().stream().map((req) ->
+        req.headers.get(name.toLowerCase(Locale.ROOT))).toList();
+    assertEquals(4, keys.size());
+    assertEquals(List.of("mine", "mine"), List.of(keys.get(0), keys.get(2)));
+    assertEquals(3, keys.stream().distinct().count(), keys.toString());
+  }
+
+  private static void readConditioned(LinkSite s) throws Exception {
+    Moves h = s.on(s.client());
+    for (String name : List.of("ifMatch", "ifNoneMatch")) {
+      BinaryTest.Run read = () -> h.call("bytes", map(name, "\"r1\""), null);
+      s.plan();
+      if (0 == s.asks()) {
+        refused(read, "binary_link_refused");
+        assertEquals(List.of(0, 0), s.counts());
+        continue;
+      }
+      read.run();
+      assertEquals("\"r1\"", s.asked().get(0).headers.get(
+          "ifMatch".equals(name) ? "if-match" : "if-none-match"));
+      bare(s.took().get(0));
+    }
+  }
+
+  private static void readMissing(LinkSite s) throws Exception {
+    for (Object none : Arrays.asList(null, "")) {
+      s.states = map("url", none);
+      SdkError err = refused(s.plan().on(s.client())::bytes, "binary_link_missing");
+      assertTrue(err.getMessage().contains(0 == s.asks() ? "the record that the entity has from "
+          : "the answer to "), err.getMessage());
+      assertEquals(List.of(s.asks(), 0), s.counts());
+    }
+  }
+
+  private static void readAnswered(LinkSite s) throws Exception {
+    boolean[] answers = {false};
+    Map<String, Object> record = merged(map("id", "p1"), BinaryTest.params(s.ref.point()));
+    RunnerSupport.place(record, "link.href", s.far.far + "/files/other", true);
+    Map<String, Object> given = CorpusCase.recorded(s.ref.point(), record, Map.of());
+    Object json = member(given.get("body"), "json");
+    Moves h = s.on(hooked(s.client(), (stage, ctx) -> {
+      if (answers[0] && "PreRequest".equals(stage)) {
+        ctx.spec.url = s.far.api + "/";
+        ctx.result = new Result(map());
+        ctx.response = new Response(map("status", 200, "statusText", "OK", "headers",
+            BinaryTest.mapOf(given, "headers"), "body", text(json),
+            "json", (Supplier<Object>) () -> json));
+        ctx.out.put("request", ctx.response);
+      }
+    }));
+    h.ent().data(merged(h.ent().data(), map("link", map("href", s.url, "until",
+        "2999-01-01T00:00:00Z"))));
+    answers[0] = true;
+    reads(h);
+    assertEquals(List.of("/files/other"), s.took().stream().map((req) -> req.url).toList());
+    assertEquals(0, s.asked().size());
+  }
+
+  private static void readCounted(LinkSite s) throws Exception {
+    List<Object> seen = new ArrayList<>();
+    Moves h = s.on(s.client(Map.of(), map("metrics", map("active", true, "sink",
+        (Consumer<Object>) seen::add)), Map.of()));
+    for (int i = 1; i < 3; i++) {
+      h.bytes();
+      Object last = seen.get(seen.size() - 1);
+      Map<String, Object> went = map("link", (long) i);
+      assertEquals(went, member(member(last, "total"), "via"));
+      assertEquals(List.of(went), merged(member(last, "ops")).values().stream()
+          .map((one) -> member(one, "via")).filter((via) -> via != null).toList());
+    }
   }
 
   private static void readListed(LinkSite s) throws Exception {
@@ -690,12 +827,18 @@ public class LinkTest {
   }
 
   private static void readAtApi(LinkSite s) throws Exception {
-    s.states = map("url", s.far.api + "/files/take?sig=#SIG", "headers", map("X-Canary", "mine"));
-    reads(s.on(s.client(map("hosts", List.of("files.example.test")))));
+    s.states = map("url", s.far.api + "/files/take?sig=#SIG", "headers", map("X-Canary", "mine",
+        "x-stage", "mine"));
+    reads(s.on(s.client(map("hosts", List.of("files.example.test")), Map.of(),
+        map("headers", map("X-Canary", CANARY, "Cookie", "sid=" + CANARY, "X-Stage", "client",
+            "Accept", "audio/x-own")))));
     Req sent = s.took().get(0);
-    assertEquals("mine", sent.headers.get("x-canary"));
     assertEquals("sid=" + CANARY, sent.headers.get("cookie"));
-    assertEquals(1, Collections.frequency(sent.names, "x-canary"));
+    assertEquals("audio/x-own", sent.headers.get("accept"));
+    for (String name : List.of("x-canary", "x-stage")) {
+      assertEquals("mine", sent.headers.get(name));
+      assertEquals(1, Collections.frequency(sent.names, name));
+    }
   }
 
   static boolean authed() {
@@ -1016,6 +1159,40 @@ public class LinkTest {
     }
   }
 
+  private static void sendBare(LinkSite s) throws Exception {
+    Moves h = s.on(s.client());
+    h.put(new Let(file()), null, s.ctrl());
+    Req req = s.took().get(0);
+    assertEquals(SIZE + " " + whole(), req.headers.get("content-length") + " " + req.sum);
+    Moves small = s.on(s.client(Map.of(), Map.of(), map("limit", map("buffer", SIZE - 1))));
+    Let large = new Let(file());
+    s.plan();
+    refused(() -> small.put(large), "binary_too_large");
+    assertEquals(List.of(0, 0), s.counts());
+    assertTrue(large.closed);
+    Let[] half = {null};
+    Callable<Object> gives = () -> {
+      s.giveUp();
+      FarSite.until(() -> half[0].closed);
+      return "take";
+    };
+    half[0] = new Let("take", gives);
+    s.plan();
+    refused(() -> h.put(half[0], null, s.ctrl()), "request_aborted");
+    assertEquals(List.of(0, 0), s.counts());
+    FarSite.until(() -> half[0].closed);
+    assertTrue(half[0].closed);
+  }
+
+  private static void sendAtApi(LinkSite s) throws Exception {
+    s.states = map("url", s.far.api + "/files/take?sig=#SIG");
+    s.on(s.client()).put(file());
+    Req sent = s.took().get(0);
+    assertEquals(whole(), sent.sum);
+    assertEquals("sid=" + CANARY, sent.headers.get("cookie"));
+    assertNull(sent.headers.get("accept"));
+  }
+
   private static void sendUnanswered(LinkSite s) throws Exception {
     ProjectNameSDK client = s.client(map("connect", 500, "idle", 500));
     for (Source one : s.sources(client, file())) {
@@ -1073,7 +1250,7 @@ public class LinkTest {
     }
   }
 
-  // The name and the content of each part of a form.
+  // The name, the content and the type of each part of a form.
   private static List<String[]> form(Req req) {
     String type = req.headers.get("content-type");
     String mark = "--" + type.split("boundary=")[1].replace("\"", "");
@@ -1081,15 +1258,16 @@ public class LinkTest {
     String[] parts = req.text().split(java.util.regex.Pattern.quote(mark));
     for (String part : Arrays.copyOfRange(parts, 1, parts.length - 1)) {
       int at = part.indexOf("\r\n\r\n");
+      String[] media = part.substring(0, at).split("Content-Type: ");
       out.add(new String[] {part.split(" name=\"")[1].split("\"")[0],
-          part.substring(at + 4, part.length() - 2)});
+          part.substring(at + 4, part.length() - 2), media.length < 2 ? "" : media[1]});
     }
     return out;
   }
 
   private static void sendForm(LinkSite s) throws Exception {
     ProjectNameSDK client = s.client();
-    s.states = map("fields", map("key", "take/1", "policy", "cG9saWN5", "size", 7));
+    s.states = map("fields", map("key", "take/1", "none", null, "policy", "cG9saWN5", "size", 7));
     for (Source one : s.sources(client, file())) {
       List<Map<String, Object>> seen = new ArrayList<>();
       Moves h = s.plan().on(client);
@@ -1100,12 +1278,24 @@ public class LinkTest {
           req.method + " " + req.headers.get("content-length"), one.name());
       List<String[]> form = form(req);
       assertEquals(List.of("key=take/1", "policy=cG9saWN5", "size=7"),
-          form.subList(0, 3).stream().map((part) -> String.join("=", part)).toList());
+          form.subList(0, 3).stream().map((part) -> part[0] + "=" + part[1]).toList());
       assertEquals("file", form.get(3)[0]);
       assertEquals(whole(), sum(form.get(3)[1].getBytes(StandardCharsets.ISO_8859_1)));
       assertEquals(SIZE, num(seen.get(seen.size() - 1).get("count")), one.name());
       assertEquals(SIZE, num(h.info().get("size")), one.name());
     }
+    LinkSite.on(s.ref, map("fields", "link.fields", "media", "audio/x-slot"), (by) -> {
+      by.states = map("fields", map("key", "take/1"));
+      ProjectNameSDK typed = by.client();
+      Moves h = by.on(typed);
+      h.put(file());
+      h.put(typed.binary.bytes(file(), map("type", "audio/x-take")));
+      assertEquals(List.of("audio/x-slot", "audio/x-take"),
+          by.took().stream().map((req) -> form(req).get(1)[2]).toList());
+      typed.getRootCtx().utility.codec = Map.of();
+      refused(() -> h.put(file()), "body_codec_missing");
+      assertEquals(2, by.took().size());
+    });
   }
 
   private static void sendGivenUp(LinkSite s) throws Exception {
@@ -1115,20 +1305,23 @@ public class LinkTest {
     refused(() -> h.put(file(), null, s.ctrl()), "request_aborted");
     assertEquals(List.of(s.asks(), 1), s.counts());
     assertTrue(s.far.letGo(1), "its connection is held");
-    if (has("stream")) {
-      s.plan();
-      Callable<Object> gives = () -> {
-        FarSite.until(() -> 1 == s.took().size());
-        s.giveUp();
-        return "take";
-      };
-      refused(() -> h.put(client.binary.stream(new Let("take", gives, "take")), null, s.ctrl()),
-          "request_aborted");
-      assertEquals(List.of(s.asks(), 1), s.counts());
-    }
     s.plan().giveUp();
     refused(() -> h.put(file(), null, s.ctrl()), "request_aborted");
     assertEquals(List.of(0, 0), s.counts());
+    if (has("stream")) {
+      // A source that fails because it is given up on is no failure of its own. Java's client
+      // can hold a request back until its source has given a second piece.
+      for (Object last : List.of("take", new IOException("take"))) {
+        s.plan();
+        Callable<Object> gives = () -> {
+          s.giveUp();
+          return last;
+        };
+        refused(() -> h.put(client.binary.stream(new Let("take", gives, "take")), null, s.ctrl()),
+            "request_aborted");
+        assertTrue(s.counts().get(1) < 2);
+      }
+    }
   }
 
   private static void sendEnd(LinkSite s) throws Exception {
@@ -1264,13 +1457,20 @@ public class LinkTest {
   }
 
   private static void ownEnd(LinkSite s) throws Exception {
+    List<java.util.function.Function<Instant, Object>> forms = List.of((at) -> at, Date::from,
+        (at) -> at.atZone(java.time.ZoneId.of("Asia/Tokyo")), Instant::getEpochSecond,
+        (at) -> (double) at.getEpochSecond(), Instant::toEpochMilli, Instant::toString,
+        (at) -> at.toString().substring(0, 10));
     Instant now = Instant.now();
-    for (Object ends : List.of(3600, now.plusSeconds(3600), Date.from(now.plusSeconds(3600)),
-        now.plusSeconds(3600).atZone(java.time.ZoneId.of("Asia/Tokyo")))) {
-      reads(s.own(s.client(), "expires", ends));
+    for (java.util.function.Function<Instant, Object> form : forms) {
+      // A date alone says no more than its day.
+      long far = form == forms.get(forms.size() - 1) ? 200000 : 3600;
+      Object past = form.apply(now.minusSeconds(far));
+      reads(s.own(s.client(), "expires", form.apply(now.plusSeconds(far))));
+      refused(s.own(s.client(), "expires", past)::bytes, "binary_link_expired");
     }
-    refused(s.own(s.client(), "expires", now.minusSeconds(3600))::bytes, "binary_link_expired");
-    assertEquals(4, s.took().size());
+    reads(s.own(s.client(), "expires", 3600));
+    assertEquals(1 + forms.size(), s.took().size());
   }
 
   private static void ownText(LinkSite s) throws Exception {
@@ -1279,6 +1479,8 @@ public class LinkTest {
     texts.put("HTTPS://Files.example.test:443/a b/\u00e9\\take?sig='\"\u00e9",
         "https://files.example.test/a%20b/%C3%A9/take?sig=%27%22%C3%A9");
     texts.put("https://files.example.test?sig=1", "https://files.example.test/?sig=1");
+    texts.put("https://files.example.test/a/./b/../c/..", "https://files.example.test/a/");
+    texts.put("https://files.example.test/%4z%", "https://files.example.test/%254z%25");
     for (Map.Entry<String, String> one : texts.entrySet()) {
       client.binary.link(one.getKey()).put("take");
       assertEquals("take", new String(client.binary.link(one.getValue()).bytes(),
@@ -1286,6 +1488,9 @@ public class LinkTest {
     }
     assertEquals(404, BinaryTest.refused(() ->
         client.binary.link("https://files.example.test:80/?sig=1").bytes()).status);
+    SdkError err = refused(() ->
+        client.binary.link("https://files.example.test:65536/?sig=1").bytes(), "binary_link_refused");
+    assertTrue(err.getMessage().contains("it is not a URL"), err.getMessage());
   }
 
   private static void ownRefused(LinkSite s) throws Exception {
@@ -1296,6 +1501,15 @@ public class LinkTest {
     assertTrue(err.getMessage().contains("gone: "), err.getMessage());
     String kept = String.join("\n", client.features.stream().map(CorpusCase::text).toList());
     assertFalse((quoted(err) + kept).contains(CorpusWire.STEM), quoted(err) + kept);
+  }
+
+  private static void ownSaveOn(LinkSite s) throws Exception {
+    Path path = s.dir.resolve("own.bin");
+    s.far(1, CUT);
+    s.own(s.client()).save(path);
+    assertEquals(whole(), sumAt(path));
+    assertEquals(s.took().get(0).url, s.took().get(1).url);
+    goesOn(s.took().get(1));
   }
 
   private static void ownUnreached(LinkSite s) throws Exception {

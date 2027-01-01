@@ -44,6 +44,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeSet;
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
@@ -104,6 +105,8 @@ public class LinkSessionTest {
           LinkSessionTest::sendSpent, "stream"),
       new Kase("an append whose answer is lost or late, or that is cut in two, goes on from what "
           + "the session has", LinkSessionTest::sendBroken),
+      new Kase("a transport of the program that fails ends the upload by what it says",
+          LinkSessionTest::sendThrown),
       new Kase("a session that does not answer in time is given up on, by the limit that it ran "
           + "into", LinkSessionTest::sendLate),
       new Kase("a call given up on ends, and leaves what it has to another client",
@@ -121,6 +124,8 @@ public class LinkSessionTest {
       new Kase("an upload that goes on needs no route, and takes no session of another endpoint",
           LinkSessionTest::unrouted),
       new Kase("a token of a slot is none of an entity's own session", LinkSessionTest::resumed),
+      new Kase("a token with something else in the place of a member is refused as a token",
+          LinkSessionTest::spoilt),
       new Kase("a request without a body states that length, once", LinkSessionTest::sendNothing,
           "session-google"),
       new Kase("uploads that one client sends at once do not mix", LinkSessionTest::sendAtOnce),
@@ -303,6 +308,14 @@ public class LinkSessionTest {
       at.length = WHOLE;
       h.put(stream.call());
       arrived(at, "by the session");
+      assertNotNull(h.info().get("status"));
+      assertFalse(h.info().containsKey("answer"));
+      // One that holds some bytes, and does not say of how many.
+      at.length = null;
+      at.afresh();
+      halved(at, client);
+      Moves other = opened(at, client);
+      refused(() -> other.put(stream.call()), "binary_source_refused");
     }
   }
 
@@ -352,6 +365,25 @@ public class LinkSessionTest {
         assertNull(h.token(), one.name() + " " + how);
       }
     }
+    if ("tus".equals(at.dialect)) {
+      // An answer to the last of them that does not say how far it got says nothing.
+      Moves h = opened(at, client);
+      at.afresh().breaks((WHOLE + STEP - 1) / STEP, say(204));
+      refused(() -> h.put(data()), "binary_session_conflict");
+    }
+  }
+
+  private static void sendThrown(LinkSite s, SessionFar at) throws Exception {
+    ProjectNameSDK client = wrapped(s.client(ONCE), (fetch, ctx, url, def) -> {
+      if (Boolean.TRUE.equals(member(def.get("transfer"), "append"))) {
+        throw new IllegalStateException("take-lost");
+      }
+      return fetch.fetch(ctx, url, def);
+    });
+    Moves h = opened(at, client);
+    SdkError err = BinaryTest.refused(() -> h.put(data()));
+    assertTrue(err.getMessage().contains("take-lost"), err.getMessage());
+    assertNotNull(h.token());
   }
 
   private static void sendLate(LinkSite s, SessionFar at) throws Exception {
@@ -384,14 +416,27 @@ public class LinkSessionTest {
     assertNull(other.token());
 
     // As it waits for a session that is busy, and before it begins.
-    Moves h = opened(at, s.client(STEPS));
-    at.afresh().breaks(2, s.signalled(say(503, "retry-after", "15")));
+    ProjectNameSDK client = s.client(STEPS);
+    Moves h = opened(at, client);
+    at.afresh().breaks(2, s.signalled(say(503, "retry-after", "20")));
+    long began = System.nanoTime();
     refused(() -> h.put(data(), null, s.ctrl()), "request_aborted");
+    assertTrue(System.nanoTime() - began < 10_000_000_000L);
     assertNotNull(h.token());
     at.plan();
     s.giveUp();
     refused(() -> h.put(data(), null, s.ctrl()), "request_aborted");
     assertEquals(List.of(0, 0), s.counts());
+    if (has("stream")) {
+      // A source that fails because it is given up on is no failure of its own.
+      at.afresh();
+      Callable<Object> gives = () -> {
+        s.giveUp();
+        throw new IOException("take");
+      };
+      refused(() -> h.put(client.binary.stream(new Let(Arrays.copyOf(data(), 1000), gives),
+          map("size", WHOLE)), null, s.ctrl()), "request_aborted");
+    }
   }
 
   private static void sendLetGo(LinkSite s, SessionFar at) throws Exception {
@@ -478,11 +523,15 @@ public class LinkSessionTest {
 
   private static void aborted(LinkSite s, SessionFar at) throws Exception {
     ProjectNameSDK client = s.client(STEPS);
+    s.states = map("expires", 3600);
     Half half = halved(at, client);
+    assertNotNull(half.token().get("expires"));
     Moves other = opened(at, client);
     at.plan().breaks(1, s.signalled(WAIT));
     refused(() -> other.put(data(), map("resume", half.token()), s.ctrl()), "request_aborted");
-    assertNotNull(other.token());
+    Map<String, Object> later = dumped(other.token());
+    assertEquals(merged(half.token(), map("offset", later.get("offset"), "sha256",
+        later.get("sha256"))), later);
     assertNotNull(half.h().token());
     at.plan();
     client.binary.abort(half.token());
@@ -491,6 +540,10 @@ public class LinkSessionTest {
     bare(s.took().get(0), SENT);
     assertNull(other.token());
     assertNull(half.h().token());
+    for (Map<String, Object> none : List.of(map("entity", "link", "slot", "none"),
+        map("entity", "none", "slot", ""), map("entity", "link", "slot", "", "dialect", "take"))) {
+      refused(() -> client.binary.abort(merged(half.token(), none)), "binary_resume_invalid");
+    }
 
     // One of no slot is ended as direct() asks, where the client allows that.
     ProjectNameSDK held = s.client(Map.of(), Map.of(), map("allow", map("op", List.of("load"))));
@@ -600,12 +653,22 @@ public class LinkSessionTest {
     arrived(at, "");
 
     List<String> others = dialects().stream().filter((one) -> !one.equals(at.dialect)).toList();
-    if (others.isEmpty() || !"action".equals(s.ref.kind())) {
+    if (others.isEmpty()) {
+      return;
+    }
+    // An endpoint that states two kinds of session goes on by that of the token.
+    Object another = merged(s.fact(), map("session", others.get(0)));
+    at.afresh();
+    Map<String, Object> half = halved(at, s.client(STEPS)).token();
+    pointed(s, List.of(merged(point, map("links", List.of(another, s.fact())))), () ->
+        h.put(data(), map("resume", half)));
+    arrived(at, "");
+    if (!"action".equals(s.ref.kind())) {
       return;
     }
     // The session of another endpoint of the operation, which no field of the match names.
-    Map<String, Object> other = merged(point, map("links", List.of(merged(s.fact(),
-        map("session", others.get(0)))), "select", merged(select, map("$action", "other"))));
+    Map<String, Object> other = merged(point, map("links", List.of(another), "select",
+        merged(select, map("$action", "other"))));
     at.plan();
     pointed(s, List.of(point, other), () -> refused(() -> h.put(data(),
         map("resume", merged(token, map("dialect", others.get(0))))), "binary_resume_invalid"));
@@ -624,6 +687,22 @@ public class LinkSessionTest {
       }
     }
     assertEquals(List.of(0, 0), s.counts());
+  }
+
+  private static void spoilt(LinkSite s, SessionFar at) throws Exception {
+    Half half = halved(at, s.client(STEPS));
+    Map<String, Object> token = half.token();
+    List<String> names = new ArrayList<>(List.of("binary$", "entity", "slot", "dialect", "match",
+        "url", "size", "offset", "sha256"));
+    assertEquals(new TreeSet<>(names), new TreeSet<>(half.h().token().keySet()));
+    ProjectNameSDK client = s.client(ONCE);
+    Moves h = opened(at, client);
+    // One of a session that was handed out with bytes in it has no digest of them.
+    refused(() -> h.put(data()), "binary_session_conflict");
+    names.remove("sha256");
+    assertEquals(new TreeSet<>(names), new TreeSet<>(h.token().keySet()));
+    FarSite.spoils(token, (given) -> h.put(data(), map("resume", given)));
+    FarSite.spoils(token, client.binary::abort);
   }
 
   private static void sendNothing(LinkSite s, SessionFar at) throws Exception {

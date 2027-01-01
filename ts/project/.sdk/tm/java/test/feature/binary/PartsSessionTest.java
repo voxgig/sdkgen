@@ -126,6 +126,8 @@ public class PartsSessionTest {
           PartsSessionTest::progress),
       new Kase("a token names its upload, also where no operation takes the key",
           PartsSessionTest::named),
+      new Kase("a token with something else in the place of a member is refused as a token",
+          PartsSessionTest::spoilt),
       new Kase("a call that fails leaves the upload as it was", PartsSessionTest::failed),
       new Kase("an upload that another entity loads goes on with what the path of that load has",
           PartsSessionTest::loaded, "loads"),
@@ -604,6 +606,16 @@ public class PartsSessionTest {
     });
   }
 
+  private static void spoilt(PartsSite s) throws Exception {
+    ProjectNameSDK client = s.client(ONCE, Map.of(), Map.of());
+    Up up = s.opened(client);
+    s.refusing(422, "part", 2, 3);
+    assertStatus(422, () -> up.send(tape()));
+    s.plan();
+    FarSite.spoils(LinkSessionTest.dumped(up.token()), (given) ->
+        s.fresh(client).resume(given).send(tape()));
+  }
+
   private static void failed(PartsSite s) throws Exception {
     Up up = s.opened(s.client());
     s.refusing(422, "part", 2, 3);
@@ -614,7 +626,11 @@ public class PartsSessionTest {
     assertRefuses(s, () -> up.run("create", s.opening), "request_status", "422", List.of("open"));
     assertEquals(token, up.token());
     s.plan();
-    assertSends(s, up, tape(), s.flow(2));
+    // Its parts keep their size, whatever chunk says from here on.
+    BinaryTest.call(up.ent(), "send", new Class<?>[] {Object.class, Map.class, Map.class},
+        tape(), map("chunk", 300), null);
+    assertEquals(s.flow(2), s.roles());
+    assertArrayEquals(tape(), s.parts.last().file());
   }
 
   private static void loaded(PartsSite s) throws Exception {

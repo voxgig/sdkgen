@@ -17,6 +17,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Deque;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -27,6 +28,7 @@ import java.util.function.BiConsumer;
 
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.ProjectNameSDK;
+import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.feature.TestFeature;
 import JAVAPACKAGE.sdktest.LinkFar.Answer;
@@ -180,6 +182,32 @@ abstract class FarSite implements AutoCloseable {
   static void until(Callable<Boolean> is) throws Exception {
     for (int i = 0; i < 2000 && !is.call(); i++) {
       Thread.sleep(10);
+    }
+  }
+
+  /** What a token is given to. */
+  @FunctionalInterface
+  interface Use {
+    void run(Map<String, Object> token) throws Exception;
+  }
+
+  // Gives on a token with something else in the place of each member: what refuses that is
+  // an error of the SDK's.
+  static void spoils(Map<String, Object> token, Use use) throws Exception {
+    for (String name : token.keySet()) {
+      for (Object other : Arrays.asList(null, 7, -1.5, true, "take", List.of(1), map("a", 1))) {
+        Map<String, Object> spoilt = new LinkedHashMap<>(token);
+        spoilt.put(name, other);
+        try {
+          use.run(spoilt);
+        }
+        catch (SdkError err) {
+          assertFalse(err.code.isEmpty(), name + " as " + other + ": " + err.getMessage());
+        }
+        catch (RuntimeException err) {
+          throw new AssertionError(name + " as " + other + ": " + err, err);
+        }
+      }
     }
   }
 
