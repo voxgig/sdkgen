@@ -59,6 +59,7 @@ import {
 } from './mediaprobes'
 import { FOLLOW_CASES, FOLLOW_FEATURES, FOLLOW_MODEL } from './followcases'
 import { LINK_CASES, LINK_SESSION_CASES } from './linkcases'
+import { PARTS_CASES } from './partscases'
 import { ALLOW_OUTCOMES, ALLOW_PROBES, allowOutcomes } from './allowprobes'
 import { TLS_EOF_LUA_PROBE, TLS_EOF_SERVER, TLS_PROBE, TLS_SERVER } from './tlsprobes'
 import { TLS_CASES, TLS_PIN_PROBES, tlsOutcomes } from './tlspinprobes'
@@ -7138,6 +7139,7 @@ describe('the binary corpus section runs from a generated SDK', () => {
 // the name of its file, with the sections that it reads.
 const FILE_CORPUS: Record<string, Record<string, any[]>> = {
   LinkCorpus: { link: LINK_CASES, session: LINK_SESSION_CASES },
+  PartsCorpus: { parts: PARTS_CASES },
 }
 
 // A target with such runners, where each is, and the command that runs one alone.
@@ -7149,7 +7151,10 @@ type FileCorpusLane = Pick<CorpusLane, 'target' | 'needs' | 'prepare'> & {
 const FILE_CORPUS_LANES: FileCorpusLane[] = [
   {
     ...CORPUS_LANES.find((lane) => 'ts' === lane.target)!,
-    runners: { LinkCorpus: 'test/feature/binary/LinkCorpus.test.ts' },
+    runners: {
+      LinkCorpus: 'test/feature/binary/LinkCorpus.test.ts',
+      PartsCorpus: 'test/feature/binary/PartsCorpus.test.ts',
+    },
     command: (name) => Fs.existsSync(TSC) ? {
       bin: process.execPath,
       args: ['--test', '--test-reporter=tap', Path.join('dist-test', 'feature', 'binary', name + '.test.js')],
@@ -7158,7 +7163,10 @@ const FILE_CORPUS_LANES: FileCorpusLane[] = [
   },
   {
     ...CORPUS_LANES.find((lane) => 'js' === lane.target)!,
-    runners: { LinkCorpus: 'test/feature/binary/LinkCorpus.test.js' },
+    runners: {
+      LinkCorpus: 'test/feature/binary/LinkCorpus.test.js',
+      PartsCorpus: 'test/feature/binary/PartsCorpus.test.js',
+    },
     command: (name) => ({
       bin: process.execPath,
       args: ['--test', '--test-reporter=tap', Path.join('test', 'feature', 'binary', name + '.test.js')],
