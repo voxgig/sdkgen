@@ -171,8 +171,9 @@ main: kit: feature: binary: plugin: { stream: active: true, fs: active: true, di
 | `session-parts` | `send()`, `token()`, and `resume()` on an [upload in parts](#send-a-large-file-in-parts) |
 
 The first three ship in every bundled SDK target, and `indirect`,
-`session-graph`, `session-google`, and `session-parts` in `ts` and `js`. A
-target at the `resumable` codec tier has the others too.
+`session-graph`, `session-google`, and `session-parts` in those that
+[move files by a link](../reference/features.md#files-behind-a-link). A target
+at the `resumable` codec tier has the others too.
 
 A plugin left off is not generated, and a method that needs it fails with
 `binary_feature_inactive`, naming the plugin. Then switch the feature on
@@ -388,11 +389,12 @@ every check.
 ## Wait for a file that is not ready
 
 An API that makes a file on request, such as a thumbnail, can answer `202`
-with a `Retry-After` header until the file is there. With the `binary` feature
-on, a `ts` or `js` handle waits as long as the header says and asks again, for
-each way to read a slot. After five requests it gives up, with the code
-`request_status` and an `err.status` of `202`. To let it wait longer, raise
-`attempts`, and `idle`, the longest single wait:
+with a `Retry-After` header until the file is there. In a target that
+[moves files by a link](../reference/features.md#files-behind-a-link), a
+handle waits as long as the header says and asks again, for each way to read a
+slot, once the `binary` feature is on. After five requests it gives up, with
+the code `request_status` and an `err.status` of `202`. To let it wait longer,
+raise `attempts`, and `idle`, the longest single wait:
 
 ```ts
 const client = new MyapiSDK({ feature: { binary: { active: true, attempts: 10, idle: 60000 } } })
@@ -474,8 +476,10 @@ own, which has to end a late request itself
 ## Move a file behind a link
 
 Some APIs answer with a link to a file, such as a signed URL at a storage
-service, in place of the file. In a `ts` or `js` SDK, the `indirect` plugin
-moves such a file for you. Turn it on:
+service, in place of the file. The `indirect` plugin moves such a file for
+you, in
+[the targets that have it](../reference/features.md#files-behind-a-link). Turn
+it on:
 
 ```aontu
 main: kit: feature: binary: plugin: indirect: active: true
@@ -530,7 +534,8 @@ describes. The full rules are in
 ## Send a large file to an upload session at a link
 
 Some APIs, Microsoft Graph and Google's among them, answer with the URL of an
-upload session, where a large file goes in pieces. In a `ts` or `js` SDK,
+upload session, where a large file goes in pieces. In
+[the targets that have the `indirect` plugin](../reference/features.md#files-behind-a-link),
 `put()` sends the pieces for you. Turn on `indirect` and the plugin of the
 session's dialect, here Microsoft Graph's:
 
@@ -576,9 +581,10 @@ can lose. The full rules are in
 ## Send a large file in parts
 
 Some APIs take a large file as numbered parts, and join them when you say that
-all of them are there. In a `ts` or `js` SDK, `send()` does the whole of it.
-Turn on `session-parts`. Add `indirect` where the API hands out a link for
-each part, and `digest` where it asks for a hash:
+all of them are there. In
+[the targets that have the `indirect` plugin](../reference/features.md#files-behind-a-link),
+`send()` does the whole of it. Turn on `session-parts`. Add `indirect` where
+the API hands out a link for each part, and `digest` where it asks for a hash:
 
 ```aontu
 main: kit: feature: binary: plugin: { 'session-parts': active: true, indirect: active: true, digest: active: true }
