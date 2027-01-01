@@ -1544,6 +1544,7 @@ object SdkBinaryTestMain {
             same("read counted", I(5000), prop(prop(metrics.get("total"), "bytes"), "read"))
             same("bytes", I(5000), audit.get("bytes"))
             check(audit.get("streamed") == null, "streamed: " + audit)
+            check(audit.get("via") == null, "via: " + audit)
           }
         }
       }
@@ -2063,7 +2064,9 @@ object SdkBinaryTestMain {
     same("timeout", kind + " " + ms, String.valueOf(prop(e.timeout, "kind")) + " " + prop(e.timeout, "ms"))
   }
 
-  private def transportCases(r: Option[Slot], w: Option[Slot], m: Option[Slot]): Seq[(String, Script => Unit)] = {
+  // `own` takes a file of any size at its own endpoint, by no link.
+  private def transportCases(r: Option[Slot], w: Option[Slot], m: Option[Slot],
+      own: Option[Slot]): Seq[(String, Script => Unit)] = {
     val out = scala.collection.mutable.ArrayBuffer[(String, Script => Unit)]()
     def add(name: String)(run: Script => Unit): Unit = out += ((name, run))
 
@@ -2347,7 +2350,8 @@ object SdkBinaryTestMain {
       filed("H34: a plain operation sending a file as $body follows a 307 or 308 by the upload rule, or fails") { (sdk, src) =>
         call(entity(sdk, w.entity), w.op, merge(params(w.point), select(w.slot), om("$body" -> src)), null)
       }
-
+    }
+    own.foreach { w =>
       def put(sdk: ProjectNameSDK, source: Object, ctrl: JMap[String, Object] = null): Unit =
         call(handle(sdk, w)._2, "put", source, null, ctrl)
 
@@ -2414,8 +2418,10 @@ object SdkBinaryTestMain {
         val file = B8("FILE-CONTENT")
         rawBase(mute) { base =>
           for (on <- Seq(Nil, Seq("timeout"), Seq("retry", "timeout")) if on.forall(featured)) {
+            // A project can have retry on, which would send a stream again.
+            val features = (Seq("retry").filter(featured) ++ on).map(name => name -> om("active" -> B(on.contains(name))))
             val sdk = client(base.replace("http:", "https:"), om("connect" -> I(300), "idle" -> I(20000)),
-              features = om(on.map(_ -> om("active" -> B(true)))*))
+              features = om(features*))
             lapses("connect", 300)(put(sdk, file))
             if (has("stream")) {
               lapses("connect", 300)(put(sdk, sdk.binary.stream(new ByteArrayInputStream(file), file.length.toLong)))
@@ -4750,7 +4756,8 @@ object SdkBinaryTestMain {
     if (hardening.isEmpty && !noSlot) println("FAILED this SDK has a binary slot to harden: none was found")
     lacking("hardening ", any)
     val (hran, hfailed) = try runBlock("binary: hardening ran", hardening) finally removeAll()
-    val transport = transportCases(read.headOption, write.headOption, multipart.headOption)
+    val transport = transportCases(read.headOption, write.headOption, multipart.headOption,
+      write.find(!LinkSupport.linked(_)))
     if (transport.isEmpty && !noSlot) println("FAILED this SDK has a binary slot to send over the wire: none was found")
     lacking("transport ", any)
     val (tran, tfailed) = try runBlock("binary: transport ran", transport) finally removeAll()

@@ -209,7 +209,7 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) with BinaryMock {
 
   private def mintId(): String = {
     val r = ThreadLocalRandom.current()
-    Seq.fill(4)("%04x".format(r.nextInt(0x10000))).mkString
+    "%04x%04x%04x%04x".format(r.nextInt(0x10000), r.nextInt(0x10000), r.nextInt(0x10000), r.nextInt(0x10000))
   }
 
   // What an operation answers, with the links that its point hands out.

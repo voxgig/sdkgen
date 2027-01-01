@@ -41,7 +41,8 @@ main = $(JAVA) $(SCALA_TEST_JVM) -cp "$(CP)"
 # sends and reads every non-JSON body against a local listener, and ships
 # only where the model has such a body. SdkBinaryTestMain moves every binary
 # slot through the binary feature, and ships only with that feature, as do the
-# shared cases of its links and of its uploads in parts.
+# suites of its links, of the upload sessions there and of its uploads in parts,
+# and the shared cases of those.
 test:
 	$(classpath)
 	$(main) OmniSmoke
@@ -59,6 +60,9 @@ ifneq ($(wildcard sdktest/CodecTest.scala),)
 endif
 ifneq ($(wildcard sdktest/feature/binary/BinaryTest.scala),)
 	$(main) SdkBinaryTestMain
+	$(main) SdkLinkTestMain
+	$(main) SdkLinkSessionTestMain
+	$(main) SdkPartsSessionTestMain
 endif
 	$(main) Runner SDKREL/.sdk/test/test.json
 	$(main) PrimaryCorpusMain SDKREL/.sdk/test/test.json

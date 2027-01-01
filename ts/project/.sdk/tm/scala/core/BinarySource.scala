@@ -311,7 +311,7 @@ trait BinarySessionDriver {
   def resume(token: Object): SdkEntity
 }
 
-// Files at a caller's own links, and the end of an upload session.
+// A file at a caller's own link, and the end of an upload session.
 trait BinaryLinks {
   def source(ctx: Context, url: Object, opts: JMap[String, Object]): BinaryFar
   def abort(ctx: Context, token: Object, ctrl: JMap[String, Object]): Unit

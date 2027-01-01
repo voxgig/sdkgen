@@ -1,7 +1,7 @@
 // The uploads in numbered parts that this SDK has, and what a case's requests hold by
 // its model.
 
-import java.util.{LinkedHashMap, Map => JMap}
+import java.util.{LinkedHashMap, Locale, Map => JMap}
 
 import scala.jdk.CollectionConverters.*
 import scala.util.matching.Regex
@@ -147,7 +147,7 @@ object PartsUploads {
     val part = sub(facts, "part")
     val complete = sub(facts, "complete")
     val said: Object = word match {
-      case "API" | "FAR" => ORIGIN.get(word.toLowerCase)
+      case "API" | "FAR" => ORIGIN.get(word.toLowerCase(Locale.ROOT))
       case "NO" => String.valueOf(first(entity) + n)
       case "MADE" => complete.getOrDefault("entity", entity)
       case "PARTOP" => opKey(entity, part)
