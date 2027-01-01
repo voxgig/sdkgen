@@ -2694,7 +2694,7 @@ fn hardening_cases(found: &Found, net: &Net) -> Vec<(String, Box<dyn Fn() -> R>)
 
             let wr = write.clone();
             add("a stream that declares no bytes and gives some sends nothing", Box::new(move || {
-                let (cl, calls) = streamed_via(Value::Noval, |_, _, _| (ok200(), None));
+                let (cl, calls) = streamed_via(Value::Noval, move |_, _, _| (ok200(), None));
                 let source = cl.binary().stream(std::io::Cursor::new(vec![0u8; 3]), Some(0), None, None).map_err(|e| e.msg)?;
                 eq(code(handle(&cl, &wr).put(source, Value::Noval, BinaryCtrl::default())), "binary_source_refused".into(), "the code")?;
                 let out = eq(calls.borrow().len(), 0, "requests");
