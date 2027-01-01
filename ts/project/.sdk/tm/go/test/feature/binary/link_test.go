@@ -1815,6 +1815,14 @@ var ownLinks = []kase{
 		}
 	})},
 
+	{"a client that judges the API's certificate by itself adds nothing to the request either", ownLink(func(t *testing.T, s *linkWorld, url string) {
+		client := ownClient(t, s.api, nil, nil, map[string]any{"tls": map[string]any{"fingerprint": strings.Repeat("ab", 32)}})
+		if _, err := linkTo(t, client, url, nil).Put(bg(), linkFile, nil, nil); nil != err {
+			t.Fatal(err)
+		}
+		bare(t, s.seen(&s.took)[0], fileHeaders...)
+	})},
+
 	{"an error of the program's own fetcher is the cause of its failure", ownLink(func(t *testing.T, s *linkWorld, url string) {
 		broken := errors.New("the wire broke")
 		client := ownClient(t, s.api, nil, nil, map[string]any{"utility": map[string]any{
