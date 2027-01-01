@@ -367,6 +367,8 @@ object Fetcher {
     val refused = getOnlyRefusal(fullurl, method)
     if (refused != null) throw refused
 
+    // Every attempt and every hop: a file can have grown since the last one.
+    Transfer.checkEmpty(ctx, fetchdef)
     var bodyPublisher = HttpRequest.BodyPublishers.noBody()
     fetchdef.get("body") match {
       case b: String if b != "" => bodyPublisher = HttpRequest.BodyPublishers.ofString(b)
@@ -374,7 +376,10 @@ object Fetcher {
       case b: java.io.InputStream =>
         // Sent as it is read; sized when the plan declares its length, else
         // chunked, and a length of 0 is noBody's alone.
-        val stream = HttpRequest.BodyPublishers.ofInputStream(() => b)
+        // Given once: a client that sends a request again by itself would go on
+        // from where the first try stopped.
+        val once = new java.util.concurrent.atomic.AtomicReference[java.io.InputStream](b)
+        val stream = HttpRequest.BodyPublishers.ofInputStream(() => once.getAndSet(null))
         val length = headerLong(fetchdef.get("headers"), "content-length")
         bodyPublisher =
           if (0 == length) HttpRequest.BodyPublishers.noBody()
@@ -638,7 +643,10 @@ object Fetcher {
       case bf: BiFunction[_, _, _] =>
         // Scala checks no exception, and the steps after this one take a runtime one alone.
         val supplied: (String, JMap[String, Object]) => Object = (u, d) =>
-          try bf.asInstanceOf[BiFunction[String, JMap[String, Object], Object]].apply(u, d)
+          try {
+            Transfer.checkEmpty(ctx, d)
+            bf.asInstanceOf[BiFunction[String, JMap[String, Object], Object]].apply(u, d)
+          }
           catch {
             case err: RuntimeException => throw err
             case err: Exception => throw new RuntimeException(err.getMessage, err)

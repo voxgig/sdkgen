@@ -287,9 +287,9 @@ for the TCP and TLS handshake once rather than on every call.
 | `java`, `kotlin`, `scala`, `csharp` | One `HttpClient` per proxy, built once. |
 | `rust` | One `ureq::Agent` per proxy setting. |
 | `py` | The standard library's `http.client`, through a pool of started connections keyed by scheme, host, port and proxy. A connection the server closed while it sat idle is dropped, and a `GET`, `HEAD` or `OPTIONS` is sent once more on a fresh one. It reads the proxy from `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` when no feature sets one, and the package declares no runtime dependency. |
-| `rb` | A pool of started `Net::HTTP` connections keyed by scheme, host, port and proxy. A connection the server closed while it sat idle is dropped and the request is sent once more on a fresh one. |
+| `rb` | A pool of started `Net::HTTP` connections keyed by scheme, host, port and proxy. A connection the server closed while it sat idle is dropped and the request is sent once more on a fresh one, unless its body is read as it is sent. |
 | `php` | One cURL handle, reset between calls so its connection cache survives. |
-| `perl` | One `HTTP::Tiny` per proxy and redirect setting, which keeps its connection alive. |
+| `perl` | One `HTTP::Tiny` per proxy and redirect setting, which keeps its connection alive. An idempotent request whose connection broke is sent once more, unless its body is read as it is sent. |
 | `swift`, `clojure`, `elixir` | `URLSession.shared`, the JVM keep-alive cache and the `:httpc` default profile pool on their own. |
 | `lua` | LuaSocket opens a connection per request; it has no keep-alive to reuse. |
 | `c` | The SDK's own HTTP/1.1 client, which opens a connection per request and keeps none. `https://` binds the platform's OpenSSL in a build made with it, and is refused in one made with `TLS=none`. |
@@ -2163,7 +2163,10 @@ endpoint for a short-lived ACCESS token, and the access token expires. With
 `exchange.active`, the resolved secret is POSTed to the token endpoint, the
 feature holds the access token that comes back and every request carries it,
 and a response in `exchange.statuses` refreshes the access token and retries
-the request once.
+the request once. An upload of bytes, or of a file at a path, then goes out
+whole again. One whose stream can be read only once does not: the access token
+is refreshed for the calls that follow, and the call fails with
+`binary_source_spent`, its cause the refusal.
 
 The token endpoint is `exchange.path`, relative to `base`, so a templated
 server URL's account or tenant segment is already in it. A token server on
@@ -2767,7 +2770,9 @@ A source is built in the caller's code: `client.binary.bytes(data)`, a
 `Blob` or `File`, `client.binary.stream(readable, { size })`, or
 `client.binary.path(file)`. A string is always content and never read as a
 path. A stream source is read once, and sending it again fails with
-`binary_source_spent`; nothing buffers it to make it repeatable.
+`binary_source_spent`; nothing buffers it to make it repeatable. Each piece is
+taken as the stream gives it, so a program may fill one buffer again for the
+next.
 
 The `size` of a stream source is the length of the whole stream. A stream that
 breaks while it is sent, or that gives fewer or more bytes than its `size`,
@@ -2775,8 +2780,7 @@ fails the call with `binary_source_refused`. Its request is then cut short, or
 is not sent, so that a server does not take a part of the stream for the
 whole. To that end, the last of the bytes that `size` states go out when the
 stream has ended, and a call waits for a stream that stays open after them. A
-stream whose `size` is 0 is read before the request, and `idle` does not bound
-that read.
+stream whose `size` is 0 is read before the request.
 
 ### Files behind a link
 
@@ -3415,7 +3419,7 @@ the feature; the HTTP status of an answer the server refused stays on
 | `binary_too_large` | Past `limit.buffer` in memory, or past `size.max` with no declared length. |
 | `binary_exists` | `save` or `saveInto` onto an existing file without `overwrite`, or `saveInto` under a name the server gave. |
 | `binary_path_refused` | A link, directory or special file at the destination, a `saveInto` directory that does not exist, or no usable filename. |
-| `binary_source_spent` | A stream source sent a second time, or a stream body that failed and has no fresh copy to retry with. |
+| `binary_source_spent` | A stream source sent a second time, or a stream body whose request failed, or was refused for its access token, and that has no fresh copy to send again. |
 | `binary_source_refused` | A path that is not a readable file or changed size, or a path source that is no longer the file it named (another file, or not a regular file), a stream that failed while it was sent or gave more or fewer bytes than its `size`, a stream or path source in a form body, a digest asked for over a stream, a size that disagrees with an upload session's, a source that the session's dialect does not take, a file that no size of a [part](#uploads-in-parts) suits, or a stream in parts larger than `limit.buffer`. |
 | `binary_resume_invalid` | A token that does not fit: slot, entity, record, `ETag`, the partial file (a link, a second name, another size or other content), another destination, or an answer that is not its continuation. For an upload session, a token for another entity, slot, record, dialect or origin, or of an upload that was refused, one whose parts do not add up to its offset, or a source that is not the file the session holds. Also a `resume` option for a slot that no session writes. |
 | `binary_changed` | Under `restart: false`, the file changed between attempts of a `save()`, or since a token's partial was kept. |

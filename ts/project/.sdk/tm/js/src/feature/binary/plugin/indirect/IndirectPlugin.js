@@ -601,7 +601,6 @@ class LinkCall {
         headers: { ...link.headers, ...headers } }
       if (writes) {
         plan = this.#load(ctx, link, sent)
-        await plan?.checkEmpty(sent)
       }
       else {
         transfer.attempt = this.#legs

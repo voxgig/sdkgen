@@ -1512,6 +1512,79 @@ public class SecretsFeatureTest
         }
     }
 
+    // A PUT with the keys given, refused once.
+    private static (ProjectNameSDK Client, Wire Wire, string Came, ProjectNameError? Err) SentAgain(
+        Dictionary<string, object?> given)
+    {
+        var w = new Wire { ApiStatus = new List<int> { 401, 200 } };
+        var bodies = new List<string>();
+        Func<string, Dictionary<string, object?>, Dictionary<string, object?>> fetch = (url, sent) =>
+        {
+            if (!url.EndsWith("/" + w.TokenPath, StringComparison.Ordinal))
+            {
+                var body = sent.TryGetValue("body", out var held) ? held : "none";
+                bodies.Add(body is Stream read ? new StreamReader(read).ReadToEnd() : body?.ToString() ?? "null");
+            }
+            return w.Fetch(url, sent);
+        };
+        var client = SecretsClient(w, new Dictionary<string, object?>
+        {
+            ["feature"] = ExchangeOpts(null),
+            ["system"] = new Dictionary<string, object?> { ["fetch"] = fetch },
+        });
+        var utility = client.GetUtility();
+        var ctx = utility.MakeContext(new Dictionary<string, object?> { ["opname"] = "direct" }, client.GetRootCtx());
+        var fetchdef = client.Prepare(new Dictionary<string, object?> { ["path"] = "/thing" });
+        fetchdef.Remove("body");
+        fetchdef["method"] = "PUT";
+        foreach (var kv in given)
+        {
+            fetchdef[kv.Key] = kv.Value;
+        }
+        object? status;
+        ProjectNameError? err = null;
+        try
+        {
+            status = ((Dictionary<string, object?>)utility.Fetcher(ctx, (string)fetchdef["url"]!, fetchdef)!)["status"];
+        }
+        catch (ProjectNameError caught)
+        {
+            (status, err) = (caught.Code, caught);
+        }
+        return (client, w, status + " " + string.Join(",", bodies) + " " + w.Token().Count, err);
+    }
+
+    // A body that is read once goes out again only from a fresh copy; the calls
+    // after it carry the renewed token either way.
+    [Fact]
+    public void ARefusedStreamGoesOutAgainFromAFreshCopyOrNotAtAll()
+    {
+        if (SkippedWithoutAuth()) return;
+
+        Environment.SetEnvironmentVariable(EnvPrefix + "REFRESH_TOKEN", "REFRESH01");
+        try
+        {
+            Func<Stream> stream = () => new MemoryStream(Encoding.UTF8.GetBytes("FILE"));
+
+            var whole = SentAgain(new Dictionary<string, object?> { ["body"] = stream(), ["reopen"] = stream });
+            Assert.Equal("200 FILE,FILE 2", whole.Came);
+            CredentialIs(whole.Wire.Api()[1].Auth, "ACCESS02");
+
+            var once = SentAgain(new Dictionary<string, object?> { ["body"] = stream() });
+            Assert.Equal("binary_source_spent FILE 2", once.Came);
+            Assert.Contains("(status 401)", once.Err!.Message);
+            once.Client.Direct(new Dictionary<string, object?> { ["path"] = "/thing" });
+            Assert.Equal(2, once.Wire.Token().Count);
+            CredentialIs(once.Wire.Api()[1].Auth, "ACCESS02");
+
+            Assert.Equal("200 none,none 2", SentAgain(new Dictionary<string, object?>()).Came);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(EnvPrefix + "REFRESH_TOKEN", null);
+        }
+    }
+
     // A bare request to another origin carries nothing the feature resolves or
     // refreshes, and a refusal from there refreshes nothing.
     [Fact]

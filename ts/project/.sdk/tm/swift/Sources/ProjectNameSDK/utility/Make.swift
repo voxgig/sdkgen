@@ -650,11 +650,6 @@ func makeRequestUtil(_ ctx: Context) throws -> Response {
     if ctx.ctrl.cancelled {
       throw ctx.makeError("request_aborted", "request aborted")
     }
-    if let plan = spec.body.asNative as? BodyPlan,
-      let reader = gp(fetchdef, "body").asNative as? () throws -> Data?
-    {
-      try plan.checkEmpty(ctx, reader, ctx.ctrl.signal)
-    }
     fetched = try utility.fetcher(ctx, url, fetchdef)
   } catch {
     fetchErr = error

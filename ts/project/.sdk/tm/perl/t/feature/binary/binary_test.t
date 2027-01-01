@@ -358,6 +358,7 @@ sub answer {
   print {$log} JSON::PP->new->latin1->canonical->encode({ method => $method, url => $url,
     headers => \%headers, body => $body }) . "\n";
   close $log;
+  return if 'unanswered' eq $fault;
 
   my $send = sub {
     my ($status, $hdrs, $content) = @_;
@@ -2708,6 +2709,19 @@ sub hardening_cases {
           note('H37: this platform makes no FIFO');
         }
       });
+
+      $add->('an empty file that has grown when it is sent again is refused', sub {
+        my $src = tmpdir() . '/grown.bin';
+        spew($src, '');
+        my ($calls, $fetch) = scripted(sub {
+          spew($src, 'late');
+          return reply(307, { location => '/moved' });
+        });
+        my $sdk = via($fetch);
+        my $source = $sdk->binary->path($src);
+        is(code_of(refused(sub { (handle($sdk, $write))[1]->put($source) })), 'binary_source_refused', 'the code');
+        is(scalar @$calls, 1, 'requests');
+      });
     }
 
     if (has('stream')) {
@@ -3009,6 +3023,18 @@ sub transport_cases {
       $redirected->(sub { my ($sdk, $source) = @_;
         $sdk->$accessor()->$op({ %{ params($multi->{point}) }, %select, $field->{name} => $source->($sdk) });
       }, $field->{media} // 'application/octet-stream');
+    });
+  }
+
+  if ($write && has('stream')) {
+    # HTTP::Tiny sends an idempotent request again by itself, with what is left of its body.
+    $add->('an upload whose server closes without an answer is not sent again', sub {
+      set_fault('unanswered');
+      my $sdk = client($BASE);
+      my $gave = 0;
+      my $source = $sdk->binary->stream(sub { $gave++ ? undef : 'FILE' });
+      my $err = refused(sub { (handle($sdk, $write))[1]->put($source) });
+      is_deeply([map { $_->{body} } @{ arrivals() }], ['FILE'], "$err");
     });
   }
 

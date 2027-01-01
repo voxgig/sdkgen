@@ -2958,8 +2958,7 @@
                         signal (oget (oget ctx :ctrl) :signal)
                         aborted #(ctx-error ctx "request_aborted" "request aborted")
                         [fetched fetch-err] (if (cancelled? signal) [nil (aborted)]
-                                                (try (binary/check-empty (oget spec :body) (vs/getprop fetchdef "body"))
-                                                     ((uget ctx :fetcher) ctx url fetchdef)
+                                                (try ((uget ctx :fetcher) ctx url fetchdef)
                                                      ;; A fetch that throws fails the request, as one that answers an error.
                                                      (catch Throwable e
                                                        [nil (or (ex->sdk e)
@@ -3670,6 +3669,44 @@
 (defn- transfer-upload? [transfer fetchdef]
   (or (= "write" (vs/getprop transfer "direction")) (some? (vs/getprop fetchdef "body"))))
 
+;; The fetch definition of another attempt: a stream's body only from its
+;; reopen, never one buffered to make it so, and nil where it has none.
+(defn resend [fetchdef]
+  (let [reopen (vs/getprop fetchdef "reopen")]
+    (cond
+      (not (transfer-streamed? fetchdef)) fetchdef
+      (fn? reopen) (doto (java.util.LinkedHashMap. ^java.util.Map fetchdef) (.put "body" (reopen))))))
+
+;; A request that failed and cannot go again, with its failure as the cause
+;; (in the error's metadata, out of every printer).
+(defn body-spent [ctx res err again]
+  (vary-meta (ctx-error ctx "binary_source_spent"
+                        (str "The request failed ("
+                             (if (some? err) (err-msg err) (str "status " (vs/getprop res "status")))
+                             ") and is not " again ": its body is a stream, which cannot be sent again."))
+             assoc :cause (or err res)))
+
+(declare transfer-timeout-error)
+
+;; Reads a stream that should hold nothing, in a thread of its own, until the
+;; caller's signal or `limit` milliseconds end the wait: nil, or why it ended.
+(defn read-out [ctx ^java.io.InputStream body signal limit]
+  (let [seen (future (try (.read body) nil (catch Throwable e (or (.getCause e) e))))]
+    (loop [waited 0]
+      (let [got (deref seen 20 ::wait)]
+        (cond
+          (not= ::wait got) (when got (source-refusal ctx got))
+          (cancelled? signal) (ctx-error ctx "request_aborted" "request aborted")
+          (and (pos? limit) (>= waited limit)) (transfer-timeout-error ctx "connect" limit)
+          :else (recur (+ waited 20)))))))
+
+;; A request that states no bytes is whole with its headers, so what its body
+;; gives is read before they go: nil, or why the request cannot go.
+(defn- check-empty [ctx fetchdef]
+  (when (and (transfer-streamed? fetchdef) (= "0" (vs/getprop (vs/getprop fetchdef "headers") "content-length")))
+    (read-out ctx (vs/getprop fetchdef "body") (vs/getprop fetchdef "signal")
+              (if (transfer-of ctx fetchdef) (:connect (transfer-limits ctx)) 0))))
+
 ;; A method whose request may be sent again with the same effect, or one the
 ;; idempotency feature keyed.
 (defn transfer-idempotent? [ctx fetchdef]
@@ -4041,8 +4078,11 @@
                                   (Long/parseLong (str (vs/getprop item 1)))))
                      (or (vs/items (vs/getprop fetchdef "headers")) []))]
     (if streamed
-      (let [in (if clock (clocked-input given clock) given)
-            pub (HttpRequest$BodyPublishers/ofInputStream (reify java.util.function.Supplier (get [_] in)))]
+      ;; Given once: a client that sends a request again by itself would go on
+      ;; from where the first try stopped.
+      (let [in (java.util.concurrent.atomic.AtomicReference. (if clock (clocked-input given clock) given))
+            pub (HttpRequest$BodyPublishers/ofInputStream
+                 (reify java.util.function.Supplier (get [_] (.getAndSet in nil))))]
         ;; A length of 0 is noBody's alone.
         (cond
           (nil? length) pub
@@ -4388,7 +4428,9 @@
               ;; and the hop rule decides each redirect, unless the caller set
               ;; one. Asked in a copy: a retry sends the same definition again.
               governed (or (some? (transfer-of ctx fetchdef)) (boolean (seq (oget ctx :sources))))
-              follows (contains? #{nil "follow"} (vs/getprop fetchdef "redirect"))]
+              follows (contains? #{nil "follow"} (vs/getprop fetchdef "redirect"))
+              ;; Every attempt and every hop: a file can have grown since the last one.
+              checked (fn [d send] (if-let [failure (check-empty ctx d)] [nil failure] (send)))]
           (cond
             (nil? sys-fetch) (let [refused (getonly-refusal ctx fullurl (vs/getprop fetchdef "method"))
                                    trust (tls-trust (option ctx (OPTION "tls.fingerprint"))
@@ -4398,11 +4440,12 @@
                                  (string? trust) [nil (ctx-error ctx "fetch_tls" trust)]
                                  :else (follow-redirects ctx fullurl fetchdef
                                                          (fn [u d]
-                                                           (default-http-fetch
-                                                            u d (when (and trust (trust-holds? ctx u fullurl d)) trust) ctx))
+                                                           (checked d #(default-http-fetch
+                                                                        u d (when (and trust (trust-holds? ctx u fullurl d)) trust)
+                                                                        ctx)))
                                                          governed follows)))
             (vs/isfunc sys-fetch)
-            (let [send (fn [u d] (timed-supplied ctx sys-fetch u d))]
+            (let [send (fn [u d] (checked d #(timed-supplied ctx sys-fetch u d)))]
               (if governed (follow-redirects ctx fullurl fetchdef send true follows) (send fullurl fetchdef)))
             :else [nil (ctx-error ctx "fetch_invalid"
                                   (str (:path (OPTION "system.fetch")) " is not a valid function"))]))))))

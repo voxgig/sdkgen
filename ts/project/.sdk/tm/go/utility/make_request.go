@@ -57,13 +57,9 @@ func makeRequestUtil(ctx *core.Context) (*core.Response, error) {
 	url, _ := fetchdef["url"].(string)
 	var fetched any
 	var fetchErr error
-	plan, planned := spec.Body.(*core.BodyPlan)
 	if aborted(ctx) {
 		fetchErr = context.Canceled
-	} else if planned {
-		fetchErr = plan.CheckEmpty(ctx, fetchdef["body"])
-	}
-	if nil == fetchErr {
+	} else {
 		fetched, fetchErr = utility.Fetcher(ctx, url, fetchdef)
 		if nil == fetchErr {
 			registerLocation(ctx, url, fetched)
@@ -93,7 +89,7 @@ func makeRequestUtil(ctx *core.Context) (*core.Response, error) {
 
 	// A source that failed while the transport read it says why; the
 	// transport's own report names only itself.
-	if planned {
+	if plan, ok := spec.Body.(*core.BodyPlan); ok {
 		if failure := plan.Failure(); nil != failure && nil != response.Err && !aborted(ctx) {
 			response.Err = failure
 		}

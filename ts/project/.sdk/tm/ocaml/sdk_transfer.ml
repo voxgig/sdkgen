@@ -56,6 +56,39 @@ let register_location (ctx : ctx) (requested : string) (fetched : value) : unit 
      | _ -> ())
   | _ -> ()
 
+(* The error of a request that failed and cannot go again: what it failed with,
+ * an error's text or else the answer. *)
+let body_spent (res : value) (failure : string option) (again : string) : sdk_error =
+  let failed = match failure, getp res "status" with
+    | Some text, _ -> text
+    | None, Num n -> "status " ^ string_of_int (int_of_float n)
+    | None, _ -> "no response" in
+  mk_error "binary_source_spent"
+    ("The request failed (" ^ failed ^ ") and is not " ^ again
+     ^ ": its body is a stream, which cannot be sent again.")
+
+(* The definition for another attempt: a body that streams is a fresh copy, none
+ * where its sources can be read only once. *)
+let resend (fetchdef : value) : value option =
+  match getp fetchdef "body", getp fetchdef "reopen" with
+  | Func _, (Func _ as reopen) ->
+    let def = empty_map () in
+    List.iter (fun k -> setp def k (getp fetchdef k)) (keysof fetchdef);
+    setp def "body" (call_vfn reopen Noval);
+    Some def
+  | Func _, _ -> None
+  | _ -> Some fetchdef
+
+(* A request that states no bytes is whole with its headers, so what its body
+ * gives is read before they go. *)
+let check_empty (fetchdef : value) : sdk_error option =
+  match getp fetchdef "body", getp (getp fetchdef "headers") "content-length" with
+  | (Func _ as body), Str "0" ->
+    (match call_vfn body Noval with
+     | exception Sdk_error_exc e -> Some e
+     | _ -> None)
+  | _ -> None
+
 let binary_options (ctx : ctx) : value = Sdk_option.feature_options ctx "binary"
 
 (* A file transfer is bounded by a connect and an idle limit, never by a

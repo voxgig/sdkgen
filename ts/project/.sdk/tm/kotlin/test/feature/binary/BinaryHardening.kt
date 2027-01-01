@@ -786,6 +786,21 @@ internal class BinaryHardening(private val t: BinaryTest) {
             println("binary: hardening: no FIFO on this platform, the FIFO half skipped")
           }
         }
+
+        add("an empty file that has grown when it is sent again is refused") {
+          val src = t.tmpdir().resolve("late.bin")
+          Files.write(src, ByteArray(0))
+          val asked = AtomicInteger()
+          val fetch = BiFunction<String, MutableMap<String, Any?>, Any?> { _, _ ->
+            asked.incrementAndGet()
+            Files.write(src, "late".toByteArray())
+            answer(307, map("location", "/moved"), null)
+          }
+          val sdk = at("http://api.test", mapOf(), map("system", map("fetch", fetch)))
+          val source = sdk.binary.path(src.toString())
+          assertEquals("binary_source_refused", t.refused { t.H(sdk, write).put(source) }.code)
+          assertEquals(1, asked.get())
+        }
       }
 
       if (t.has("stream")) {
@@ -830,6 +845,27 @@ internal class BinaryHardening(private val t: BinaryTest) {
             ByteArrayInputStream(ByteArray(2))), map("size", 3))
           assertEquals("binary_source_refused", t.refused { t.H(sdk, write).put(source) }.code)
           assertTrue(got.get() < 3, "${got.get()} of the 3 bytes went")
+        }
+
+        add("a source that fills one buffer again for each piece has every piece sent as it was given") {
+          val refill = sequence {
+            val piece = ByteArray(1000)
+            for (n in 1..3) {
+              piece.fill(n.toByte())
+              yield(piece)
+            }
+            piece.fill(0)
+          }
+          for (opts in listOf(map("size", 3000), map())) {
+            val got = ByteArrayOutputStream()
+            val fetch = BiFunction<String, MutableMap<String, Any?>, Any?> { _, def ->
+              (def["body"] as InputStream).copyTo(got)
+              answer(200, map("content-type", "application/json"), "{}")
+            }
+            val sdk = at("http://api.test", mapOf(), map("system", map("fetch", fetch)))
+            t.H(sdk, write).put(sdk.binary.stream(refill, opts))
+            assertArrayEquals(ByteArray(3000) { (1 + it / 1000).toByte() }, got.toByteArray())
+          }
         }
 
         add("H15: an upload answered early releases its stream source") {

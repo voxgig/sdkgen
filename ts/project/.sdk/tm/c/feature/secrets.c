@@ -1124,6 +1124,13 @@ static voxgig_value* secrets_fetch(Fetcher* self, Context* ctx, const char* url,
     free(used);
 
     answer_body_cancel(out);
+    voxgig_value* again = transfer_resend(fetchdef);
+    if (NULL == again) {
+      free(owned);
+      *err = transfer_body_spent(ctx, out, NULL, "repeated with the new token");
+      return NULL;
+    }
+    fetchdef = again;
     sent = secrets_reauth(f, sent, fetchdef, &owned);
     attempt++;
   }

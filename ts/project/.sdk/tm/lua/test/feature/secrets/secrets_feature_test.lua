@@ -1426,6 +1426,49 @@ describe("secrets", function()
         " token(s) at its endpoint, and construction refused " .. refused .. " url(s)")
     end)
 
+    -- A body that is read once goes out again only from a fresh copy; the calls
+    -- after it carry the renewed token either way.
+    it("a refused stream goes out again from a fresh copy, or not at all", function()
+      local function stream()
+        local left = { "FILE" }
+        return function() return table.remove(left) end
+      end
+
+      local function sent(given)
+        local w, bodies = make_wire({ apistatus = { 401, 200 } }), {}
+        local client = exchange_client({ fetch = function(url, fetchdef)
+          if url:sub(-#"/auth/token") ~= "/auth/token" then
+            local body = fetchdef.body
+            bodies[#bodies + 1] = type(body) == "function" and (body() or "") or body or "none"
+          end
+          return w.fetch(url, fetchdef)
+        end })
+        local utility = client:get_utility()
+        local ctx = utility.make_context({ opname = "direct" }, client:get_root_ctx())
+        local fetchdef = client:prepare({ path = "/thing" })
+        fetchdef.method = "PUT"
+        for k, v in pairs(given) do fetchdef[k] = v end
+        local res, err = utility.fetcher(ctx, fetchdef.url, fetchdef)
+        return client, w, bodies, res, err
+      end
+
+      local _, w, bodies, res, err = sent({ body = stream(), reopen = stream })
+      assert.is_nil(err)
+      assert.are.same({ 200, { "FILE", "FILE" }, 2 }, { res.status, bodies, #w.token() })
+      assert_credential(w.api()[2].auth, "ACCESS02")
+
+      local client
+      client, w, bodies, res, err = sent({ body = stream() })
+      assert.are.same({ "binary_source_spent", { "FILE" }, 2 }, { err and err.code, bodies, #w.token() })
+      assert.is_truthy(tostring(err.msg):find("(status 401)", 1, true), tostring(err.msg))
+      client:direct({ path = "/thing" })
+      assert.are.equal(2, #w.token())
+      assert_credential(w.api()[2].auth, "ACCESS02")
+
+      _, w, bodies, res = sent({})
+      assert.are.same({ 200, { "none", "none" } }, { res.status, bodies })
+    end)
+
     it("a second refusal surfaces rather than spinning", function()
       local w = make_wire({ apistatus = { 401 } })
       local client = exchange_client(w)

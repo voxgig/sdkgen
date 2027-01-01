@@ -936,7 +936,7 @@ public final class BinarySession {
       }
       BodyPlan plan = new BodyPlan(List.of(this.source), null);
       try {
-        plan.checkEmpty(ctx, plan.open(ctx), signal);
+        Transfer.readOut(ctx, plan.open(ctx), signal);
       }
       finally {
         plan.release();

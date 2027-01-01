@@ -1058,6 +1058,73 @@ final class SecretsFeatureTest: XCTestCase {
     credentialIs(w.api()[1].auth, "ACCESS02")
   }
 
+  // A body that is read once goes out again only from a fresh copy; the calls
+  // after it carry the renewed token either way.
+  func testARefusedStreamGoesOutAgainFromAFreshCopyOrNotAtAll() throws {
+    let stream: () -> (() throws -> Data?) = {
+      var left: Data? = Data("FILE".utf8)
+      return {
+        defer { left = nil }
+        return left
+      }
+    }
+
+    // A PUT with the keys given, refused once.
+    func sent(_ given: [String: Value]) throws
+      -> (client: ProjectNameSDK, wire: SecretsWire, came: String, err: ProjectNameError?)
+    {
+      let w = SecretsWire()
+      w.apistatus = [401, 200]
+      var bodies: [String] = []
+      let fetch: SystemFetch = { url, fetchdef in
+        if !url.hasSuffix("/" + w.tokenpath) {
+          var text = nil == fetchdef.entries["body"] ? "none" : ""
+          if let read = gp(fetchdef, "body").asNative as? () throws -> Data? {
+            while let piece = try? read() {
+              text += String(decoding: piece, as: UTF8.self)
+            }
+          }
+          bodies.append(text)
+        }
+        return w.fetch(url, fetchdef)
+      }
+      let client = secretsClient(w, [
+        ("feature", chainOpts(working("REFRESH01"), [exchangeOn()])),
+        ("system", .map(vm(("fetch", .nat(fetch))))),
+      ])
+      let utility = client.getUtility()
+      let ctx = utility.makeContext(["opname": "direct"], client.getRootCtx())
+      let fetchdef = try client.prepare(vm(("path", .string("/thing"))))
+      fetchdef.entries["body"] = nil
+      fetchdef.entries["method"] = .string("PUT")
+      for (k, v) in given {
+        fetchdef.entries[k] = v
+      }
+      var status = ""
+      var failed: ProjectNameError?
+      do {
+        let res = try utility.fetcher(ctx, gp(fetchdef, "url").asString ?? "", fetchdef)
+        status = stringify(gp(res, "status"))
+      } catch let err as ProjectNameError {
+        (status, failed) = (err.code, err)
+      }
+      return (client, w, "\(status) \(bodies.joined(separator: ",")) \(w.token().count)", failed)
+    }
+
+    let whole = try sent(["body": .nat(stream()), "reopen": .nat(stream)])
+    XCTAssertEqual("200 FILE,FILE 2", whole.came)
+    credentialIs(whole.wire.api()[1].auth, "ACCESS02")
+
+    let once = try sent(["body": .nat(stream())])
+    XCTAssertEqual("binary_source_spent FILE 2", once.came)
+    XCTAssertTrue(messageOf(once.err).contains("(status 401)"), messageOf(once.err))
+    _ = once.client.direct(vm(("path", .string("/thing"))))
+    XCTAssertEqual(2, once.wire.token().count)
+    credentialIs(once.wire.api()[1].auth, "ACCESS02")
+
+    XCTAssertEqual("200 none,none 2", try sent([:]).came)
+  }
+
   // A bare request to another origin carries nothing the feature resolves or
   // refreshes, and a refusal from there refreshes nothing.
   func testARefusalFromAnotherOriginRefreshesNoTokenAndCarriesNone() throws {

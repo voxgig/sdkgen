@@ -212,16 +212,6 @@ class BodyPlan:
         size = self.size
         return SizedPlanBody(body, size) if size else body
 
-    # A request that declares no bytes is whole with its headers, so what its
-    # sources give is seen before they go.
-    def check_empty(self, body: PlanBody) -> BaseException | None:
-        if self.size == 0:
-            try:
-                body.read(1)
-            except Exception:
-                return self.failure
-        return None
-
     # Once a request ends, every body opened for it is closed, and a source
     # no body reached is let go: a caller's stream is closed, read or not.
     def release(self) -> None:

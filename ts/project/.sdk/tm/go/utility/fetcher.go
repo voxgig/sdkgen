@@ -428,7 +428,7 @@ func followRedirects(ctx *core.Context, fetch func(string, map[string]any) (any,
 			}
 			spent := false
 			if nil != body {
-				body, spent = resendBody(def)
+				body, spent = ResendBody(def)
 			}
 			why := hopRefusal(ctx, transfer, def, from, next)
 			if "" == why && spent {
@@ -490,9 +490,9 @@ func followRedirects(ctx *core.Context, fetch func(string, map[string]any) (any,
 	}
 }
 
-// The body for another attempt: a stream only from its reopen, never a
-// stream read twice and never one buffered to make it re-sendable.
-func resendBody(def map[string]any) (any, bool) {
+// ResendBody is the body for another attempt: a stream only from its reopen,
+// never a stream read twice and never one buffered to make it re-sendable.
+func ResendBody(def map[string]any) (any, bool) {
 	if _, streamed := def["body"].(io.Reader); !streamed {
 		return def["body"], false
 	}
@@ -876,6 +876,10 @@ func fetcherUtil(ctx *core.Context, fullurl string, fetchdef map[string]any) (an
 	follows := governed(ctx, fetchdef) && ("" == redirect || "follow" == redirect)
 	send := func(ctx *core.Context, def map[string]any) (any, error) {
 		fetch := func(target string, def map[string]any) (any, error) {
+			// Every attempt and every hop: a file can have grown since the last one.
+			if err := checkEmpty(def); nil != err {
+				return nil, err
+			}
 			if sysFetch == nil {
 				return defaultHTTPFetch(ctx, fullurl, target, def)
 			}

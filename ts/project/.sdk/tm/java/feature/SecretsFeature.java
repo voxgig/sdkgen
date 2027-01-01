@@ -27,6 +27,7 @@ import JAVAPACKAGE.utility.Media;
 import JAVAPACKAGE.utility.Option;
 import JAVAPACKAGE.utility.Origin;
 import JAVAPACKAGE.utility.PrepareHeaders;
+import JAVAPACKAGE.utility.Transfer;
 import JAVAPACKAGE.utility.struct.Struct;
 import JAVAPACKAGE.feature.secrets.plugin.Definition;
 import JAVAPACKAGE.feature.secrets.sekreto.Json;
@@ -759,6 +760,15 @@ public class SecretsFeature extends BaseFeature {
       }
 
       Fetcher.release(res);
+      // The token is renewed for the calls after this one even where its stream is spent.
+      Object[] body = Transfer.resendBody(fetchdef);
+      if (body == null) {
+        throw Transfer.bodySpent(ctx, res, null, "repeated with the new token");
+      }
+      if (body[0] != null) {
+        fetchdef = new LinkedHashMap<>(fetchdef);
+        fetchdef.put("body", body[0]);
+      }
       url = reauth(url, fetchdef, token);
       used = token;
 

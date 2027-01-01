@@ -2306,6 +2306,26 @@ fn hH37() !void {
     std.debug.print("binary: H37: no FIFO is made here (std.Io makes none), its half is not run\n", .{});
 }
 
+const Grown = struct {
+    var path: []const u8 = "";
+
+    fn take(_: *Script, _: []const u8, _: Value) Value {
+        writeFile(path, "late");
+        return answer(307, "x", hdrs(&.{.{ "location", "/moved" }}));
+    }
+};
+
+fn hGrown() !void {
+    Grown.path = join(tmpdir(), "late.bin");
+    writeFile(Grown.path, "");
+    const s = scriptWith(Grown.take);
+    const cl = via(s.fetch(), h.vnull(), h.vnull());
+    const src = try okOf(cl.Binary().path(Grown.path, null, null));
+    const e = try ent(cl, hw.?);
+    try expectCode(e.xput.?(e.ptr, hw.?.slot, src, h.vnull(), .{}), "binary_source_refused", "the code");
+    try eqNum(s.calls(), 1, "requests");
+}
+
 fn early413(_: *Script, _: []const u8, def: Value) Value {
     const b = h.getp(def, "body");
     if (b == .function) {
@@ -2564,6 +2584,7 @@ test "binary: hardening" {
         if (has("fs")) {
             add(&all, "H8: a path source removed after it was made fails naming no path", hH8Source);
             add(&all, "H37: a path source replaced by another file is refused", hH37);
+            add(&all, "an empty file that has grown when it is sent again is refused", hGrown);
         }
         if (has("stream")) {
             add(&all, "a stream source declaring more bytes than it yields, or fewer, is refused", hStreamSize);

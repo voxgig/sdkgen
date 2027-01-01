@@ -1900,11 +1900,13 @@ defmodule ProjectName.BinaryHardeningTest do
               do: ["H22 B10: a progress callback that raises never changes a put; info() has the bytes sent"] ++
                 if("fs" in @plugins,
                   do: ["H8: a path source removed after it was made fails naming no path",
-                    "H37: a path source replaced by a FIFO or another file is refused, without blocking"],
+                    "H37: a path source replaced by a FIFO or another file is refused, without blocking",
+                    "an empty file that has grown when it is sent again is refused"],
                   else: []) ++
                 if("stream" in @plugins,
                   do: ["a stream source declaring more bytes than it yields, or fewer, is refused",
                     "a stream that declares no bytes and gives some sends nothing",
+                    "a call given up on as its stream stalls ends at once",
                     "a stream longer than it declares gives no request the whole of that length",
                     "H8: a stream source that fails mid-send is named by its class, never quoted",
                     "H15: an upload answered early releases its stream source",
@@ -3129,6 +3131,23 @@ defmodule ProjectName.BinaryHardeningTest do
     end
   end
 
+  defp run("an empty file that has grown when it is sent again is refused", _base) do
+    src = Path.join(tmpdir(), "late.bin")
+    File.write!(src, "")
+    {:ok, asked} = Agent.start_link(fn -> 0 end)
+
+    sdk =
+      via(fn _url, _fetchdef ->
+        Agent.update(asked, &(&1 + 1))
+        File.write!(src, "late")
+        {answer(307, [{"location", "/moved"}]), nil}
+      end)
+
+    err = refused(fn -> BinaryHandle.put(h(sdk, @w), Binary.path(sdk, src)) end)
+    assert err.code == "binary_source_refused", err.msg
+    assert Agent.get(asked, & &1) == 1
+  end
+
   defp run("a stream source declaring more bytes than it yields, or fewer, is refused", _base) do
     for size <- [10, 3] do
       {f, _} = scripted(&ok_json/3)
@@ -3143,6 +3162,24 @@ defmodule ProjectName.BinaryHardeningTest do
     sdk = via(f)
     err = refused(fn -> BinaryHandle.put(h(sdk, @w), Binary.stream(sdk, ["abc"], size: 0)) end)
     assert err.code == "binary_source_refused", err.msg
+    assert calls(seen) == []
+  end
+
+  defp run("a call given up on as its stream stalls ends at once", _base) do
+    {f, seen} = scripted(&ok_json/3)
+    sdk = via(f)
+    {on, stop} = flag()
+    stalled = Stream.map([1], fn _ -> Process.sleep(30_000) end)
+    spawn(fn -> Process.sleep(30); stop.() end)
+    began = System.monotonic_time(:millisecond)
+
+    err =
+      refused(fn ->
+        BinaryHandle.put(h(sdk, @w), Binary.stream(sdk, stalled, size: 0), nil, signal: fn -> up?(on) end)
+      end)
+
+    assert err.code == "request_aborted", err.msg
+    assert System.monotonic_time(:millisecond) - began < 5000, "the call waited for its stream"
     assert calls(seen) == []
   end
 
@@ -3317,7 +3354,8 @@ defmodule ProjectName.BinaryTransportTest do
                 if(@found.netsim, do: ["H38: a simulated body fault touches a transfer and nothing else"], else: []),
             else: []) ++
             if(@m != nil, do: ["H34: a multipart create answered 307 or 308 follows by the upload rule, or fails"], else: []) ++
-            if(@w != nil, do: ["H34: a plain operation sending a file as $body follows a 307 or 308 by the upload rule, or fails"], else: []))
+            if(@w != nil, do: ["H34: a plain operation sending a file as $body follows a 307 or 308 by the upload rule, or fails"], else: []) ++
+            if(@w != nil and "stream" in @plugins, do: ["an upload whose kept connection drops is never finished on another"], else: []))
 
   if @cases == [] do
     @moduletag skip: "this SDK declares no binary slot"
@@ -3619,6 +3657,76 @@ defmodule ProjectName.BinaryTransportTest do
         assert err.code == "binary_redirect_refused", "#{status} #{inspect(location)}"
         assert length(calls(fc)) == 1
       end
+    end
+  end
+
+  # httpc starts a request again by itself where a kept connection is gone.
+  defp run("an upload whose kept connection drops is never finished on another", _base) do
+    {:ok, listen} = :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
+    {:ok, port} = :inet.port(listen)
+    {:ok, took} = Agent.start(fn -> [] end)
+    spawn(fn -> drops(listen, took) end)
+
+    for given <- [[], [size: 48 * 65536]] do
+      sdk = client("http://127.0.0.1:#{port}")
+      BinaryHandle.put(h(sdk, @w), Binary.bytes("warm"))
+      pieces = Stream.map(1..48, fn n -> Process.sleep(2); :binary.copy(<<n>>, 65536) end)
+      refused(fn -> BinaryHandle.put(h(sdk, @w), Binary.stream(sdk, pieces, given)) end)
+    end
+
+    :gen_tcp.close(listen)
+    whole = Agent.get(took, & &1) |> Enum.reject(&(&1 == :cut))
+    Agent.stop(took)
+    assert whole == [4, :dropped, 4, :dropped]
+  end
+
+  # Answers a connection's first request and keeps it, then drops the second
+  # partway. `took` has the size of each request that came whole.
+  defp drops(listen, took) do
+    case :gen_tcp.accept(listen) do
+      {:ok, sock} ->
+        pid = spawn(fn -> receive(do: (:go -> dropping(sock, took))) end)
+        :gen_tcp.controlling_process(sock, pid)
+        send(pid, :go)
+        drops(listen, took)
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp dropping(sock, took) do
+    [head, rest] = :binary.split(read_head(sock, "") <> "\r\n\r\n", "\r\n\r\n")
+
+    size =
+      case Regex.run(~r/\r\ncontent-length: *(\d+)/i, head) do
+        [_, n] -> String.to_integer(n)
+        _ -> nil
+      end
+
+    came = read_while(sock, rest, &if(size, do: byte_size(&1) < size, else: not String.ends_with?(&1, "\r\n0\r\n\r\n")))
+    Agent.update(took, &(&1 ++ [if(came == :cut, do: :cut, else: size || byte_size(rest))]))
+
+    if came != :cut do
+      :gen_tcp.send(sock, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}")
+
+      if read_while(sock, "", &(byte_size(&1) < 5000)) != :cut do
+        Agent.update(took, &(&1 ++ [:dropped]))
+        :inet.setopts(sock, linger: {true, 0})
+      end
+    end
+
+    :gen_tcp.close(sock)
+  end
+
+  defp read_while(sock, got, more) do
+    if more.(got) do
+      case :gen_tcp.recv(sock, 0, 5000) do
+        {:ok, data} -> read_while(sock, got <> data, more)
+        _ -> :cut
+      end
+    else
+      got
     end
   end
 
@@ -4165,6 +4273,7 @@ defmodule ProjectName.BinarySessionTest do
     "H32: an append the server takes no bytes of is a failure",
     "H32: an empty source completes the session the dialect's way",
     "a stream that declares no bytes and gives some is refused by send()",
+    "a send given up on as its stream stalls ends at once",
     "H32: the IETF upload ends only when the server says it is complete",
     "H32: an IETF append answered with Upload-Complete alone took all it was sent",
     "H32: an IETF upload whose target refuses it is over",
@@ -4724,6 +4833,26 @@ defmodule ProjectName.BinarySessionTest do
       {sdk, ent, mod} = scripted_open(ref, fetch, [], 0)
       err = refused(fn -> mod.send(ent, Binary.stream(sdk, ["abc"], size: 0)) end)
       assert err.code == "binary_source_refused", err.msg
+      assert seen(agent).patches == 0
+    end
+  end
+
+  defp run("a send given up on as its stream stalls ends at once", ref, _env) do
+    if has("stream") do
+      {fetch, agent} = scripted(ref)
+      {sdk, ent, mod} = scripted_open(ref, fetch, [], 0)
+      on = :atomics.new(1, [])
+      stalled = Stream.map([1], fn _ -> Process.sleep(30_000) end)
+      spawn(fn -> Process.sleep(30); :atomics.put(on, 1, 1) end)
+      began = System.monotonic_time(:millisecond)
+
+      err =
+        refused(fn ->
+          mod.send(ent, Binary.stream(sdk, stalled, size: 0), nil, signal: fn -> :atomics.get(on, 1) == 1 end)
+        end)
+
+      assert err.code == "request_aborted", err.msg
+      assert System.monotonic_time(:millisecond) - began < 5000, "the call waited for its stream"
       assert seen(agent).patches == 0
     end
   end

@@ -5,13 +5,6 @@ open Sdk_types
 open Sdk_helpers
 open Sdk_transfer
 
-(* A request that declares no bytes is whole with its headers, so what its
- * sources give is seen before they go. *)
-let check_empty (spec : spec) (fetchdef : value) : unit =
-  match spec.sp_plan with
-  | Some plan when plan_size plan = Some 0 -> ignore (call_vfn (getp fetchdef "body") Noval)
-  | _ -> ()
-
 let make_request_util (ctx : ctx) : (response option * sdk_error option) =
   match Hashtbl.find_opt ctx.c_out "request" with
   | Some (OErr e) -> (None, Some e)
@@ -54,7 +47,7 @@ let make_request_util (ctx : ctx) : (response option * sdk_error option) =
             if cancelled () then (Noval, Some (aborted ()))
             else
               Fun.protect ~finally:release (fun () ->
-                  try check_empty spec fetchdef; u.u_fetcher ctx url fetchdef
+                  try u.u_fetcher ctx url fetchdef
                   with e -> (match failure () with Some f -> (Noval, Some f) | None -> raise e)) in
           let fetch_err = match fetch_err, failure () with
             | Some _, Some f -> Some f

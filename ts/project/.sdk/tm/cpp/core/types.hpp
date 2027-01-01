@@ -652,11 +652,6 @@ public:
   void begin(const CtxPtr& ctx);
   // The next chunk, empty at the end; a source's failure is kept and thrown.
   std::string read();
-  // A request that declares no bytes is whole with its headers, so what its
-  // sources give is seen before they go.
-  void checkEmpty() {
-    if (0 == size()) read();
-  }
   // Closes the reader an attempt left open: a request answered before its
   // body was read lets its source go.
   void release() {

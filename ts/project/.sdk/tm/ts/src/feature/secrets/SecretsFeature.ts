@@ -3,7 +3,7 @@ import type { Context, FeatureOptions } from '../../types'
 import { BaseFeature } from '../base/BaseFeature'
 import { fetcher, getOnlyRefusal } from '../../utility/FetcherUtility'
 import { partUrl } from '../../utility/PlainUtility'
-import { cancelBody, transferOf } from '../../utility/TransferUtility'
+import { bodySpent, cancelBody, resendBody, transferOf } from '../../utility/TransferUtility'
 import {
   OPTION, configOption, declaredSet, featurePath, heldOption, option, slotId,
 } from '../../utility/OptionUtility'
@@ -625,6 +625,14 @@ class SecretsFeature extends BaseFeature {
       }
 
       await cancelBody(res)
+      // The token is renewed for the calls after this one even where its stream is spent.
+      const { body, spent } = resendBody(fetchdef)
+      if (spent) {
+        return bodySpent(ctx, res, 'repeated with the new token')
+      }
+      if (null != body) {
+        fetchdef = { ...fetchdef, body }
+      }
       url = this._reauth(url, fetchdef, token)
 
       attempt++

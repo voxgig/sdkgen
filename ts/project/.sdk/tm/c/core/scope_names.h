@@ -268,8 +268,6 @@
 #define fetcher_getonly_refusal scoped_fetcher_getonly_refusal
 #undef body_plan_open
 #define body_plan_open scoped_body_plan_open
-#undef body_plan_check_empty
-#define body_plan_check_empty scoped_body_plan_check_empty
 #undef result_too_large
 #define result_too_large scoped_result_too_large
 #undef binary_lift_sources
@@ -286,8 +284,12 @@
 #define transfer_timeout_error scoped_transfer_timeout_error
 #undef request_timeout_error
 #define request_timeout_error scoped_request_timeout_error
+#undef transfer_body_spent
+#define transfer_body_spent scoped_transfer_body_spent
 #undef transfer_redirect_refused
 #define transfer_redirect_refused scoped_transfer_redirect_refused
+#undef transfer_resend
+#define transfer_resend scoped_transfer_resend
 #undef make_point_util
 #define make_point_util scoped_make_point_util
 #undef make_spec_util

@@ -246,24 +246,6 @@ public sealed class BodyPlan
         }
     }
 
-    // A request that declares no bytes is whole with its headers, so what its
-    // sources give is seen before they go.
-    public void CheckEmpty(Context ctx, System.IO.Stream body, CancellationToken signal)
-    {
-        if (0 != Size)
-        {
-            return;
-        }
-        try
-        {
-            Task.Run(body.ReadByte).WaitAsync(signal).GetAwaiter().GetResult();
-        }
-        catch (OperationCanceledException) when (signal.IsCancellationRequested)
-        {
-            throw ctx.MakeError("request_aborted", "request aborted");
-        }
-    }
-
     // Every reader the plan opened, then every source it holds.
     public void Release()
     {

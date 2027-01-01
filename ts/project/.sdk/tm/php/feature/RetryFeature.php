@@ -81,7 +81,7 @@ class ProjectNameRetryFeature extends ProjectNameBaseFeature
             }
             if ($streamed && !is_callable($fetchdef['reopen'] ?? null)) {
                 ProjectNameTransfer::cancelBody($res);
-                return [null, $this->_spent($ctx, $res, $err)];
+                return [null, ProjectNameTransfer::bodySpent($ctx, $res, $err, 'retried')];
             }
 
             $wait = $this->_backoff($res, $attempt, $min_delay, $max_delay, $factor);
@@ -95,16 +95,6 @@ class ProjectNameRetryFeature extends ProjectNameBaseFeature
             }
             $attempt++;
         }
-    }
-
-    private function _spent(ProjectNameContext $ctx, mixed $res, mixed $err): ProjectNameError
-    {
-        $failed = null !== $err ? ($err instanceof \Throwable ? $err->getMessage() : (string)$err) :
-            'status ' . (is_array($res) ? ($res['status'] ?? 'none') : 'none');
-        $spent = $ctx->make_error('binary_source_spent', "The request failed ({$failed}) and is not " .
-            'retried: its body is a stream, which cannot be sent again.');
-        $spent->cause = $err ?? $res;
-        return $spent;
     }
 
     // The SDK's own refusals: another attempt would be refused the same way.

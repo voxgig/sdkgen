@@ -255,6 +255,100 @@ defmodule ProjectName.Transfer do
 
   def streamed?(body), do: body != nil and not is_binary(body) and Enumerable.impl_for(body) != nil
 
+  # The fetch definition of another attempt: a stream's body only from its
+  # reopen, never one buffered to make it so, and nil where it has none.
+  def resend(fetchdef) do
+    reopen = S.getprop(fetchdef, "reopen")
+
+    cond do
+      not streamed?(S.getprop(fetchdef, "body")) ->
+        fetchdef
+
+      is_function(reopen, 0) ->
+        again = S.jm([])
+        Enum.each(H.entries(fetchdef), fn {key, value} -> S.setprop(again, key, value) end)
+        S.setprop(again, "body", reopen.())
+        again
+
+      true ->
+        nil
+    end
+  end
+
+  # A request that failed and cannot go again, with its failure as the cause.
+  def body_spent(ctx, res, failure, again) do
+    failed =
+      cond do
+        failure == nil -> "status #{S.getprop(res, "status")}"
+        match?(%ProjectName.Error{}, failure) -> failure.msg
+        is_exception(failure) -> Exception.message(failure)
+        is_binary(failure) -> failure
+        true -> S.stringify(failure)
+      end
+
+    err =
+      Context.make_error(ctx, "binary_source_spent", "The request failed (" <> to_string(failed) <>
+        ") and is not " <> again <> ": its body is a stream, which cannot be sent again.")
+
+    %{err | cause: failure || res}
+  end
+
+  # A request that states no bytes is whole with its headers, so what its body
+  # gives is read before they go: nil, or why the request cannot go.
+  def check_empty(ctx, fetchdef) do
+    body = S.getprop(fetchdef, "body")
+
+    if is_struct(body, ProjectName.BodyStream) and
+         header_integer(S.getprop(fetchdef, "headers"), "content-length") == 0 do
+      S.setprop(fetchdef, "body", %{body | inner: []})
+      read_out(ctx, body, S.getprop(fetchdef, "signal"), if(of(ctx, fetchdef) == nil, do: 0, else: limits(ctx).connect))
+    end
+  end
+
+  # Reads a stream to its end in a process of its own, which the caller's
+  # signal or `limit` milliseconds end: nil, or why it ended.
+  def read_out(ctx, stream, signal, limit) do
+    token = S.scope_token()
+
+    task =
+      Task.async(fn ->
+        try do
+          S.scope_join(token, fn -> Stream.run(stream) end)
+          nil
+        rescue
+          e -> e
+        catch
+          kind, value -> %RuntimeError{message: "source #{kind}: #{inspect(value)}"}
+        end
+      end)
+
+    read_until(ctx, task, signal, limit, 0)
+  end
+
+  defp read_until(ctx, task, signal, limit, waited) do
+    case Task.yield(task, 50) do
+      {:ok, failure} ->
+        failure
+
+      {:exit, reason} ->
+        %RuntimeError{message: "source exit: #{inspect(reason)}"}
+
+      nil ->
+        cond do
+          ProjectName.Feature.cancelled?(signal) ->
+            Task.shutdown(task, :brutal_kill)
+            Context.make_error(ctx, "request_aborted", "request aborted")
+
+          limit > 0 and waited >= limit ->
+            Task.shutdown(task, :brutal_kill)
+            timeout_error(ctx, "connect", limit)
+
+          true ->
+            read_until(ctx, task, signal, limit, waited + 50)
+        end
+    end
+  end
+
   def upload?(transfer, fetchdef),
     do: S.getprop(transfer, "direction") == "write" or S.getprop(fetchdef, "body") != nil
 

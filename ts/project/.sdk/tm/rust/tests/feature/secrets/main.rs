@@ -2,12 +2,13 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use RUSTCRATE::core::context::CtxSpec;
+use RUSTCRATE::core::context::{Context, CtxSpec};
 use RUSTCRATE::core::helpers::{
     call_vfn, get_str, getp, getpath, ja, jo, json_thunk, to_int, vfn,
 };
 use RUSTCRATE::core::spec::Spec;
-use RUSTCRATE::{ProjectNameSDK, Value};
+use RUSTCRATE::utility::binary::{BinarySource, BodyPlan, PlanPart, SourceContent};
+use RUSTCRATE::{ProjectNameError, ProjectNameSDK, Value};
 
 #[path = "../../common/mod.rs"]
 mod common;
@@ -1586,6 +1587,74 @@ fn an_expiry_refreshes_another_token_and_retries_the_same_request() {
         Value::Bool(true),
         "the caller sees the successful retry"
     );
+}
+
+// A body that is read once goes out again only from a fresh copy; the calls
+// after it carry the renewed token either way.
+#[test]
+fn a_refused_stream_goes_out_again_from_a_fresh_copy_or_not_at_all() {
+    if skipped_without_auth() {
+        return;
+    }
+
+    struct Stream {
+        replays: bool,
+        opened: std::cell::Cell<bool>,
+    }
+    impl SourceContent for Stream {
+        fn kind(&self) -> &'static str {
+            "stream"
+        }
+        fn size(&self) -> Option<u64> {
+            None
+        }
+        fn replayable(&self) -> bool {
+            self.replays
+        }
+        fn open(&self, _ctx: &Context) -> Result<Box<dyn std::io::Read>, ProjectNameError> {
+            let read = self.opened.replace(true) && !self.replays;
+            Ok(Box::new(std::io::Cursor::new(if read { "" } else { "FILE" })))
+        }
+    }
+
+    // A PUT refused once: of a stream that can be read again or not, or of no body.
+    let sent = |replays: Option<bool>| {
+        let wire = Wire::new().apistatus(&[401, 200]);
+        let client = exchange_sdk(&wire, vec![exchange(vec![])]);
+        let utility = client.get_utility();
+        let ctx = utility.make_context(
+            CtxSpec { opname: Some("direct".to_string()), ..Default::default() },
+            Some(&client.get_root_ctx()),
+        );
+        *ctx.plan.borrow_mut() = replays.map(|replays| {
+            let stream = Stream { replays, opened: std::cell::Cell::new(false) };
+            let source = BinarySource::from_content(Rc::new(stream), None, None);
+            Rc::new(BodyPlan::new(vec![PlanPart::Source(source)], None))
+        });
+        let fetchdef = client.prepare(jo(vec![("path", Value::str("/thing"))])).expect("prepare");
+        RUSTCRATE::core::helpers::setp(&fetchdef, "method", Value::str("PUT"));
+        let out = utility.fetch(&ctx, &get_str(&fetchdef, "url").expect("a url"), &fetchdef);
+        let bodies: Vec<String> =
+            wire.api().into_iter().map(|call| call.body.unwrap_or("none".to_string())).collect();
+        let (came, failed) = match out {
+            Ok(res) => (to_int(&getp(&res, "status")).to_string(), String::new()),
+            Err(e) => (e.code.clone(), e.msg),
+        };
+        (format!("{} {} {}", came, bodies.join(","), wire.token().len()), wire, client, failed)
+    };
+
+    let (whole, wire, _, _) = sent(Some(true));
+    assert_eq!(whole, "200 FILE,FILE 2");
+    credential_is(call_auth(&wire.api(), 1), "ACCESS02");
+
+    let (once, wire, client, failed) = sent(Some(false));
+    assert_eq!(once, "binary_source_spent FILE 2");
+    assert!(failed.contains("(status 401)"), "{}", failed);
+    client.direct(jo(vec![("path", Value::str("/thing"))])).expect("direct");
+    assert_eq!(wire.token().len(), 2, "the next call buys no token");
+    credential_is(call_auth(&wire.api(), 1), "ACCESS02");
+
+    assert_eq!(sent(None).0, "200 none,none 2");
 }
 
 #[test]
