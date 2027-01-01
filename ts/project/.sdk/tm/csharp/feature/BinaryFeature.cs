@@ -42,6 +42,12 @@ public interface IBinaryHasher
     string Digest();
 }
 
+// One that is read as often as an upload in parts states it.
+internal interface IBinaryChecksum : IBinaryHasher
+{
+    string Digest(bool hex);
+}
+
 // The plugins, reached through the generated feature-plugin table only, so a
 // trimmed plugin leaves nothing behind.
 public interface IBinaryStreamPlugin
@@ -74,13 +80,16 @@ public interface IBinaryFsPlugin
 public interface IBinaryDigestPlugin
 {
     IBinaryHasher Hasher(string algorithm);
+
+    // The hashes that an API asks for, by their names in the model.
+    internal IBinaryChecksum Checksum(string name) => throw new NotSupportedException();
 }
 
 // The resume plugin: the token check and the loop of a Save() that survives a
 // broken body.
 public interface IBinaryResumePlugin
 {
-    Dictionary<string, object?> Check(Context ctx, object? token, string entity, object? match, string slot);
+    Dictionary<string, object?> Check(Context ctx, object? token, BinaryCall call);
     void Receive(BinaryResumeEnv env, Context ctx, Response response, Dictionary<string, object?> transfer,
         BinaryExpect expect, IBinaryPartSink out_);
 }
@@ -104,6 +113,88 @@ public interface IBinarySessionDialect
     bool? CompleteOf(Dictionary<string, object?> headers);
 }
 
+// A request of an upload session at a link's URL.
+internal sealed record BinaryAsked(string Method, Dictionary<string, string> Headers);
+
+// The answer to one: its `Record` is the JSON that a Bodied dialect speaks.
+internal sealed record BinaryAnswer(string Phase, int Status, Dictionary<string, object?> Headers, object? Record,
+    long? Size);
+
+// What an answer says of a session: an offset and a size as a dialect states
+// them, `Complete` null where nothing is said, and when the session ends.
+internal sealed record BinaryTold((long? Value, bool Fits) Offset, (long? Value, bool Fits) Size, long? Limit = null,
+    bool? Complete = null, object? Expires = null)
+{
+    public static readonly (long? Value, bool Fits) Absent = (null, true);
+    public static readonly BinaryTold Nothing = new(Absent, Absent);
+}
+
+// An upload session dialect spoken at a URL that an answer hands out.
+internal interface IBinaryLinkDialect : ISessionFar
+{
+    string Name { get; }
+    string Dialect { get; }
+    string Revision { get; }
+
+    BinaryAsked Offset(long? size);
+    BinaryAsked Append(long offset, long length, long? size, bool last);
+    BinaryAsked Abandon();
+    BinaryTold Told(BinaryAnswer answer);
+
+    // Each append but the last is a multiple of this, and none is over Most.
+    long Grain => 1;
+    long Most => long.MaxValue;
+
+    // False where it takes no empty file.
+    bool Empty => true;
+
+    // Whether each of its requests states the size of the file.
+    bool Sized => false;
+
+    bool Bodied => false;
+
+    // Whether a status outside 2xx says that a part of the file is held.
+    bool Partial(int status) => false;
+}
+
+// The indirect plugin: files at links, and the upload sessions that links open.
+internal interface IBinaryIndirectPlugin : IBinaryLinks
+{
+    void Read(BinaryFeature feature, BinaryCall call, Dictionary<string, object?>? opts,
+        Dictionary<string, object?>? ctrl, Dictionary<string, object?> transfer);
+
+    void Write(BinaryFeature feature, BinaryCall call, object? source, Dictionary<string, object?>? opts,
+        Dictionary<string, object?>? ctrl, Dictionary<string, object?> transfer);
+
+    // The link as data, in the transfer's `stated`; no byte moves.
+    void Show(BinaryFeature feature, BinaryCall call, Dictionary<string, object?>? opts,
+        Dictionary<string, object?>? ctrl, Dictionary<string, object?> transfer);
+}
+
+// One Send() of an upload in parts.
+internal sealed record BinarySending(BinaryFeature Feature, ProjectNameEntityBase Entity, BinarySessionState State,
+    BinarySourceBase Source, Dictionary<string, object?> Transfer, Dictionary<string, object?>? Ctrl);
+
+// The plugin of uploads in parts, which counts for itself.
+internal interface IBinaryPartsPlugin
+{
+    IBinarySessionWay Way(BinarySending to);
+
+    // The state of an entity after a create or a load of its record.
+    BinarySessionState Found(Context ctx, BinarySessionState state);
+
+    // The state of the record that an entity stands for now.
+    BinarySessionState Counted(ProjectNameEntityBase entity, BinarySessionState state);
+
+    // What a token holds beside the names of its entity and dialect, and the record's key.
+    (Dictionary<string, object?> Token, object? Key) Token(ProjectNameEntityBase entity, BinarySessionState state);
+
+    (ProjectNameEntityBase Next, BinarySessionState State, object? Key) Resume(ProjectNameEntityBase entity,
+        Dictionary<string, object?> token, Func<string, ProjectNameError> invalid);
+
+    IPartsFar Far { get; }
+}
+
 // What a body must add up to: its declared length, else a bound named by the
 // option that sets it; the digest to verify; whether it is coded.
 public sealed record BinaryExpect(long? Length, long? Cap, string CapName, string? Algorithm, string? Value,
@@ -120,6 +211,7 @@ public sealed record BinaryResumeEnv(
     Func<Context, Response, IEnumerable<byte[]>> BodyChunks,
     Action<Response> CancelBody,
     string Entity,
+    string? Url,
     object? Match,
     Action<Dictionary<string, object?>> KeepToken,
     Action<string> DropToken);
@@ -146,11 +238,27 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
     private IBinaryFsPlugin? _fs;
     private IBinaryDigestPlugin? _digest;
     private IBinaryResumePlugin? _resume;
+    private IBinaryIndirectPlugin? _indirect;
+    private IBinaryPartsPlugin? _parts;
     private readonly Dictionary<string, IBinarySessionDialect> _dialects = new();
+    private readonly Dictionary<string, IBinaryLinkDialect> _linked = new();
     private readonly BinarySessions _sessions;
     private readonly ConditionalWeakTable<Dictionary<string, object?>, object> _mine = new();
     private readonly ConditionalWeakTable<object, Dictionary<string, Dictionary<string, object?>>> _info = new();
-    private readonly ConditionalWeakTable<object, Dictionary<string, Dictionary<string, object?>>> _tokens = new();
+
+    // Also the lock of what is open.
+    private readonly ConditionalWeakTable<object, Dictionary<string, SlotToken>> _tokens = new();
+    private readonly Dictionary<string, WeakReference<Kept>> _open = new();
+
+    // A token, in a holder that each slot which keeps the same upload session
+    // shares: what ends the session empties it.
+    private sealed class Kept
+    {
+        public Dictionary<string, object?>? Token;
+    }
+
+    // The token of a slot: `Own` is what of it is this slot's, whoever filled the holder.
+    private sealed record SlotToken(Kept Kept, Dictionary<string, object?> Own);
 
     public BinaryFeature()
     {
@@ -170,9 +278,15 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
             _fs = plugin as IBinaryFsPlugin ?? _fs;
             _digest = plugin as IBinaryDigestPlugin ?? _digest;
             _resume = plugin as IBinaryResumePlugin ?? _resume;
+            _indirect = plugin as IBinaryIndirectPlugin ?? _indirect;
+            _parts = plugin as IBinaryPartsPlugin ?? _parts;
             if (plugin is IBinarySessionDialect dialect)
             {
                 _dialects[dialect.Name] = dialect;
+            }
+            if (plugin is IBinaryLinkDialect linked)
+            {
+                _linked[linked.Name] = linked;
             }
         }
         if (Active && ctx.Client != null)
@@ -189,7 +303,9 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
             "fs" => _fs != null,
             "digest" => _digest != null,
             "resume" => _resume != null,
-            _ => _dialects.ContainsKey(plugin),
+            "indirect" => _indirect != null,
+            "session-parts" => _parts != null,
+            _ => _dialects.ContainsKey(plugin) || _linked.ContainsKey(plugin),
         };
     }
 
@@ -217,26 +333,23 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
         }
     }
 
-    // A session's offset read or append: its headers ride on the transfer.
-    internal Dictionary<string, object?> SessionTransfer(string dialect, string phase,
-        Dictionary<string, string> headers)
-    {
-        var transfer = new Dictionary<string, object?>
-        {
-            ["slot"] = "",
-            ["direction"] = "write",
-            ["count"] = 0L,
-            ["attempt"] = 0L,
-            ["session"] = new Dictionary<string, object?>
-            {
-                ["dialect"] = dialect,
-                ["phase"] = phase,
-                ["headers"] = headers,
-            },
-        };
-        _mine.AddOrUpdate(transfer, true);
-        return transfer;
-    }
+    internal IBinaryLinkDialect? LinkDialect(object? dialect) =>
+        BinarySessions.Plugin(dialect) is { } name ? _linked.GetValueOrDefault(name) : null;
+
+    internal IBinaryPartsPlugin? PartsPlugin => _parts;
+
+    internal IBinaryStreamPlugin? StreamPlugin => _stream;
+
+    internal IBinaryDigestPlugin? DigestPlugin => _digest;
+
+    // The driver of this client's upload sessions.
+    internal BinarySessions Sessions => _sessions;
+
+    IBinaryLinks? IBinaryTransfers.Links => _indirect;
+
+    ISessionFar? IBinaryTransfers.Spoken(object? dialect) => LinkDialect(dialect);
+
+    IPartsFar? IBinaryTransfers.PartsFar => _parts?.Far;
 
     public Dictionary<string, object?>? Info(object entity, string slot)
     {
@@ -252,37 +365,82 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
 
     public Dictionary<string, object?>? Token(object entity, string slot)
     {
-        if (!_tokens.TryGetValue(entity, out var slots))
+        lock (_open)
         {
-            return null;
-        }
-        lock (slots)
-        {
-            return slots.TryGetValue(slot, out var token) ? StructUtils.Clone(token) as Dictionary<string, object?> : null;
+            if (!_tokens.TryGetValue(entity, out var slots) || !slots.TryGetValue(slot, out var held) ||
+                held.Kept.Token == null)
+            {
+                return null;
+            }
+            var token = new Dictionary<string, object?>(held.Kept.Token);
+            foreach (var kv in held.Own)
+            {
+                token[kv.Key] = kv.Value;
+            }
+            foreach (var name in token.Keys.Where(name => token[name] == null).ToList())
+            {
+                token.Remove(name);
+            }
+            return StructUtils.Clone(token) as Dictionary<string, object?>;
         }
     }
 
     // The slot's last kept partial, a convenience: the call that kept it also
     // has it on its error.
-    private void KeepToken(object entity, string slot, Dictionary<string, object?> token)
+    private void KeepToken(object entity, string slot, Dictionary<string, object?> token, Kept? kept = null,
+        Dictionary<string, object?>? own = null)
     {
-        var slots = _tokens.GetValue(entity, _ => new Dictionary<string, Dictionary<string, object?>>());
-        lock (slots)
+        lock (_open)
         {
-            slots[slot] = token;
+            kept ??= new Kept();
+            kept.Token = token;
+            _tokens.GetValue(entity, _ => new Dictionary<string, SlotToken>())[slot] =
+                new SlotToken(kept, own ?? new Dictionary<string, object?>());
+        }
+    }
+
+    // An upload session's token, which its URL alone finds again. One that is
+    // `begun`, so of bytes that this call has not sent, gives way to any that is
+    // there, which may hold their digest. A holder that no slot has any more is
+    // let go as the next session opens.
+    internal void KeepSession(object entity, string slot, Dictionary<string, object?> token, bool begun)
+    {
+        lock (_open)
+        {
+            var url = (string)token["url"]!;
+            if (!_open.TryGetValue(url, out var found) || !found.TryGetTarget(out var kept))
+            {
+                foreach (var gone in _open.Where(held => !held.Value.TryGetTarget(out _)).Select(held => held.Key).ToList())
+                {
+                    _open.Remove(gone);
+                }
+                kept = new Kept();
+                _open[url] = new WeakReference<Kept>(kept);
+            }
+            var own = new[] { "entity", "slot", "match", "completes" }.ToDictionary(name => name,
+                name => token.GetValueOrDefault(name));
+            KeepToken(entity, slot, begun && kept.Token != null ? kept.Token : token, kept, own);
+        }
+    }
+
+    internal void DropSession(string url)
+    {
+        lock (_open)
+        {
+            if (_open.Remove(url, out var found) && found.TryGetTarget(out var kept))
+            {
+                kept.Token = null;
+            }
         }
     }
 
     // A call forgets the slot's token only when it is that call's own partial.
     private void DropToken(object entity, string slot, string part)
     {
-        if (!_tokens.TryGetValue(entity, out var slots))
+        lock (_open)
         {
-            return;
-        }
-        lock (slots)
-        {
-            if (slots.TryGetValue(slot, out var token) && Equals(token.GetValueOrDefault("part"), part))
+            if (_tokens.TryGetValue(entity, out var slots) && slots.TryGetValue(slot, out var held) &&
+                held.Kept.Token is { } token && Equals(token.GetValueOrDefault("part"), part))
             {
                 slots.Remove(slot);
             }
@@ -290,7 +448,8 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
     }
 
     // A plain operation that moves bytes is held to the switches too; a
-    // transfer of this feature's also gets its headers.
+    // transfer of this feature's also gets its headers. By a link, those of the
+    // file are the leg's, and this request is only the one that asks for it.
     public override void PreRequest(Context ctx)
     {
         var way = Moves(ctx);
@@ -325,19 +484,15 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
             }
         }
 
-        if ("read".Equals(transfer.GetValueOrDefault("direction")))
+        if ("link".Equals(transfer.GetValueOrDefault("via")))
         {
-            if (transfer.GetValueOrDefault("range") is Dictionary<string, object?> range)
+            ((Action<Context>)transfer["before"]!)(ctx);
+        }
+        else if ("read".Equals(transfer.GetValueOrDefault("direction")))
+        {
+            foreach (var kv in FileHeaders(transfer))
             {
-                Set("range", RangeHeader(range));
-            }
-            if (!Equals(Opt(_options, "identity"), false))
-            {
-                Set("accept-encoding", "identity");
-            }
-            if (transfer.GetValueOrDefault("ifRange") is string ifRange)
-            {
-                Set("if-range", ifRange);
+                Set(kv.Key, kv.Value);
             }
         }
         else if (transfer.GetValueOrDefault("reprDigest") is string repr)
@@ -355,30 +510,64 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
         }
     }
 
-    // What an upload's answer says of the stored version.
+    // What a request for a file asks of it: a part, unchanged, uncoded.
+    internal Dictionary<string, string> FileHeaders(Dictionary<string, object?> transfer)
+    {
+        var headers = new Dictionary<string, string>();
+        if (transfer.GetValueOrDefault("range") is Dictionary<string, object?> range)
+        {
+            headers["range"] = RangeHeader(range);
+        }
+        if (!Equals(Opt(_options, "identity"), false))
+        {
+            headers["accept-encoding"] = "identity";
+        }
+        if (transfer.GetValueOrDefault("ifRange") is string ifRange)
+        {
+            headers["if-range"] = ifRange;
+        }
+        return headers;
+    }
+
     public override void PreDone(Context ctx)
     {
         var transfer = ctx.Transfer;
         BinarySessions.SessionAnswer(transfer, ctx.Result?.Headers);
         _sessions.Done(ctx);
         if (transfer == null || !_mine.TryGetValue(transfer, out _) ||
-            !"write".Equals(transfer.GetValueOrDefault("direction")))
+            !"write".Equals(transfer.GetValueOrDefault("direction")) ||
+            "link".Equals(transfer.GetValueOrDefault("via")))
         {
             return;
         }
         Sent(transfer);
+        Stored(transfer, ctx.Result?.Status, ctx.Result?.Headers);
+    }
+
+    // What an upload's answer says of the stored version.
+    internal static void Stored(Dictionary<string, object?> transfer, int? status, object? headers)
+    {
         var info = new Dictionary<string, object?>
         {
-            ["status"] = ctx.Result?.Status,
+            ["status"] = status,
             ["size"] = transfer.GetValueOrDefault("count"),
         };
-        var etag = Response.HeaderValue(ctx.Result?.Headers, "etag");
+        var etag = Response.HeaderValue(headers, "etag");
         if ("" != etag)
         {
             info["etag"] = etag;
         }
-        transfer["status"] = info["status"];
+        transfer["status"] = status;
         transfer["info"] = info;
+    }
+
+    public Dictionary<string, object?> Link(BinaryCall call, Dictionary<string, object?>? opts,
+        Dictionary<string, object?>? ctrl)
+    {
+        Allowed(call);
+        var transfer = NewTransfer(call.Slot, call.Direction, opts, ctrl);
+        _indirect!.Show(this, call, opts, ctrl, transfer);
+        return (Dictionary<string, object?>)transfer["stated"]!;
     }
 
     public byte[] Bytes(BinaryCall call, Dictionary<string, object?>? opts, Dictionary<string, object?>? ctrl)
@@ -443,7 +632,7 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
             return null;
         }
         var plugin = Plugin(call, _resume, "resume", "Save() with a resume token");
-        return plugin.Check(call.Ctx, given, call.Entity.GetName(), call.Entity.Match(), call.Slot);
+        return plugin.Check(call.Ctx, given, call);
     }
 
     public void SaveInto(BinaryCall call, string? dir, Dictionary<string, object?>? opts,
@@ -488,7 +677,13 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
         Dictionary<string, object?>? ctrl)
     {
         Allowed(call);
-        var transfer = NewTransfer(call, opts, ctrl);
+        var transfer = NewTransfer(call.Slot, call.Direction, opts, ctrl);
+        if (call.Filed != null)
+        {
+            _indirect!.Write(this, call, source, opts, ctrl, transfer);
+            Finish(call, transfer);
+            return;
+        }
         transfer["total"] = source switch
         {
             BinarySourceBase src => src.Size,
@@ -525,7 +720,7 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
         return null;
     }
 
-    private static ProjectNameError Denied(Context ctx, string way)
+    internal static ProjectNameError Denied(Context ctx, string way)
     {
         return ctx.MakeError("binary_denied", "This SDK's binary feature is set not to " +
             ("read" == way ? "download" : "upload") + " bytes (option " + way + ": false).");
@@ -539,7 +734,8 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
         }
     }
 
-    private static T Plugin<T>(BinaryCall call, T? plugin, string name, string what) where T : class
+    // An active plugin, or the refusal of what needs it.
+    internal static T Plugin<T>(BinaryCall call, T? plugin, string name, string what) where T : class
     {
         return plugin ?? throw call.Ctx.MakeError("binary_feature_inactive", what + " needs the binary " +
             "feature's " + name + " plugin, which this SDK does not have active.");
@@ -560,13 +756,14 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
         return merged;
     }
 
-    private Dictionary<string, object?> NewTransfer(BinaryCall call, Dictionary<string, object?>? opts,
-        Dictionary<string, object?>? ctrl)
+    // A transfer record of this feature's.
+    internal Dictionary<string, object?> NewTransfer(string slot, string direction,
+        Dictionary<string, object?>? opts, Dictionary<string, object?>? ctrl)
     {
         var transfer = new Dictionary<string, object?>
         {
-            ["slot"] = call.Slot,
-            ["direction"] = call.Direction,
+            ["slot"] = slot,
+            ["direction"] = direction,
             ["count"] = 0L,
             ["attempt"] = 0L,
         };
@@ -576,6 +773,11 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
             {
                 transfer[key] = given;
             }
+        }
+        if ("read" == direction)
+        {
+            transfer["ready"] = (Func<Context, string, Func<object?>, object?>)((ctx, method, ask) =>
+                Ready(ctx, transfer, method, ask));
         }
         long last = 0;
         var progress = ctrl?.GetValueOrDefault("progress") as Action<Dictionary<string, object?>>;
@@ -599,6 +801,10 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
                 ["restarted"] = transfer.GetValueOrDefault("restarted") is bool restarted
                     ? restarted : 1 < Long(transfer, "attempt"),
             };
+            if (transfer.GetValueOrDefault("part") is { } part)
+            {
+                state["part"] = part;
+            }
             return () =>
             {
                 // A report to the caller never changes the transfer it reports on.
@@ -617,6 +823,40 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
         return transfer;
     }
 
+    // The API answers for a file that is still to be made with status 202 and a
+    // time to wait. A GET is then sent again, after `idle` at the latest, and in
+    // one call fewer times than `attempts`.
+    internal object? Ready(Context ctx, Dictionary<string, object?> transfer, string method, Func<object?> ask)
+    {
+        var attempts = Util.SdkUtility.NumericOption(Opt(_options, "attempts"), BinarySessions.Attempts, 1);
+        while (true)
+        {
+            var answer = ask();
+            var wait = (202, true) != FresStatus(answer) || "GET" != method.ToUpperInvariant() ? -1
+                : Util.SdkUtility.RetryAfterMs(FresHeader(answer, "retry-after").val,
+                    DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            var waits = 1 + Long(transfer, "waits");
+            if (wait < 0 || attempts <= waits)
+            {
+                return answer;
+            }
+            transfer["waits"] = waits;
+            Util.SdkUtility.Release(answer);
+            Pause(ctx, wait, ctx.Ctrl.Signal ?? CancellationToken.None);
+        }
+    }
+
+    // Waits as long as an answer asks, after `idle` at the latest.
+    internal void Pause(Context ctx, long wait, CancellationToken signal)
+    {
+        var idle = Util.SdkUtility.TransferLimits(ctx).Idle;
+        var ms = (int)Math.Min(0 < idle ? Math.Min(wait, idle) : wait, int.MaxValue);
+        if (FWait(null, new Dictionary<string, object?> { ["signal"] = signal }, ms))
+        {
+            throw Util.SdkUtility.AbortError(ctx);
+        }
+    }
+
     private Dictionary<string, object?> Read(BinaryCall call, Dictionary<string, object?>? opts,
         Dictionary<string, object?>? ctrl, Func<Context, Dictionary<string, object?>, IBinarySink>? sink,
         string mode, Dictionary<string, object?>? resuming = null)
@@ -628,7 +868,7 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
             throw call.Ctx.MakeError("binary_range_invalid", "A range is { start, length } or " +
                 "{ last }, in whole bytes, with length and last at least 1.");
         }
-        var transfer = NewTransfer(call, opts, ctrl);
+        var transfer = NewTransfer(call.Slot, call.Direction, opts, ctrl);
         if (range is Dictionary<string, object?> asked)
         {
             transfer["range"] = new Dictionary<string, object?>(asked);
@@ -646,7 +886,14 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
         transfer["receive"] = (Action<Context, Response>)((ctx, response) =>
             Receive(ctx, response, transfer, sink, mode));
 
-        call.Run(call.Select, WithTransfer(ctrl, transfer));
+        if (call.Filed != null)
+        {
+            _indirect!.Read(this, call, opts, ctrl, transfer);
+        }
+        else
+        {
+            call.Run(call.Select, WithTransfer(ctrl, transfer));
+        }
 
         if ("defer" != mode)
         {
@@ -676,7 +923,7 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
     {
         if (transfer.GetValueOrDefault("info") is Dictionary<string, object?> info)
         {
-            var slots = _info.GetValue(call.Entity, _ => new Dictionary<string, Dictionary<string, object?>>());
+            var slots = _info.GetValue(call.Owner, _ => new Dictionary<string, Dictionary<string, object?>>());
             lock (slots)
             {
                 slots[call.Slot] = info;
@@ -752,16 +999,18 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
     private BinaryResumeEnv ResumeEnv(Context ctx, Dictionary<string, object?> transfer)
     {
         var digest = _digest;
-        object entity = ctx.Entity!;
+        var far = transfer.GetValueOrDefault("owner") as IBinaryFar;
+        var owner = (object?)far ?? ctx.Entity!;
         var slot = transfer.GetValueOrDefault("slot") as string ?? "";
         return new BinaryResumeEnv(_options,
             digest == null ? null : digest.Hasher,
             (c, response, t) => ExpectOf(c, response, t, "sink"),
             OfferedDigest, BodyChunks, CancelBody,
-            ctx.Entity?.GetName() ?? "",
-            StructUtils.Clone(ctx.Entity?.Match()),
-            token => KeepToken(entity, slot, token),
-            part => DropToken(entity, slot, part));
+            far != null ? "link" : ctx.Entity?.GetName() ?? "",
+            far?.Url,
+            StructUtils.Clone(far != null ? new Dictionary<string, object?>() : ctx.Entity?.Match()),
+            token => KeepToken(owner, slot, token),
+            part => DropToken(owner, slot, part));
     }
 
     // A coded error raised while the caller reads a stream() carries the
@@ -826,7 +1075,8 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
             throw ctx.MakeError("request_status", "request: " + status + ": " + response.StatusText);
         }
 
-        var type = Util.SdkUtility.AnsweredFile(ctx, headers, !Equals(Opt(_options, "identity"), false));
+        var type = Util.SdkUtility.AnsweredFile(ctx, headers, !Equals(Opt(_options, "identity"), false),
+            transfer.GetValueOrDefault("media") as string);
         var encoded = "" != Util.SdkUtility.ContentCoding(headers);
         info["type"] = type;
 
@@ -897,8 +1147,12 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
                 " bytes exceeds " + Util.SdkOption.Path("limit.buffer") + " (" + max + " bytes)");
         }
 
-        var named = OfferedDigest(Response.HeaderValue(headers, "content-digest")) ??
-            (206 == status ? null : OfferedDigest(Response.HeaderValue(headers, "repr-digest")));
+        // Of the whole file: what its link states, and a Repr-Digest.
+        var whole = 200 == status;
+        var named = (whole ? transfer.GetValueOrDefault("digest") as (string Algorithm, string Value, bool Invalid)?
+                : null) ??
+            OfferedDigest(Response.HeaderValue(headers, "content-digest")) ??
+            (whole ? OfferedDigest(Response.HeaderValue(headers, "repr-digest")) : null);
         // Both digest fields cover the coded bytes (RFC 9530), and a coded
         // answer is read as the transport decoded it: neither can be compared.
         var digest = encoded ? null : named;
@@ -1048,6 +1302,8 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
                 {
                     signal.ThrowIfCancellationRequested();
                     n = stream.Read(buf, 0, buf.Length);
+                    // A body that the signal closed may end as if it were whole.
+                    signal.ThrowIfCancellationRequested();
                 }
                 catch (Exception) when (signal.IsCancellationRequested)
                 {

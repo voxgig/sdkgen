@@ -1,10 +1,11 @@
-// ProjectName SDK binary feature: upload sessions - Send() is a loop over the
-// entity's own operations, reading the offset and appending from it in
-// chunks, each one run of the pipeline; the dialect's plugin says what goes
-// on the wire.
+// ProjectName SDK binary feature: upload sessions - Send() is a loop that reads
+// the offset and appends from it in chunks, whichever way the session is
+// reached. An entity's own operations reach one, each request one run of the
+// pipeline; the dialect's plugin says what goes on the wire.
 
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 
@@ -25,24 +26,89 @@ internal sealed class BinarySessionState
     public string? Sha256;
     public bool Resumed;
     public int? Refused;
+
+    // Of an upload in parts: its record's key, the arguments that found the record, and
+    // what of the body that opened it another operation requires as well.
+    public string? Of;
+    public Dictionary<string, object?>? Given;
+    public Dictionary<string, object?>? Sent;
+
+    // The size of each part but the last, and what the completion lists of each.
+    public long? Part;
+    public List<Dictionary<string, object?>>? Parts;
+
+    // What Send() resolved to, once the upload is complete.
+    public ProjectNameEntityBase? Answer;
+}
+
+// Where a session says it is. An offset is `Own` where the SDK counted it,
+// which says nothing of a lost answer.
+internal sealed record BinaryRead(long Offset, long? Size = null, long? Limit = null, bool? Complete = null,
+    bool Own = false);
+
+// What an append's answer says of the session: its offset, as a dialect reads
+// it; its refusal as `Err`, and as `After` the time that the refusal asks to wait.
+internal sealed record BinarySaid((long? Value, bool Fits) Offset, bool? Complete = null, Exception? Err = null,
+    string? After = null);
+
+// How the loop reaches a session.
+internal interface IBinarySessionWay
+{
+    Context Ctx { get; }
+
+    // The call that the loop runs for, as its messages name it.
+    string Call { get; }
+
+    // Whether the dialect says when an upload is complete.
+    bool Signals { get; }
+
+    // Each append but the last is a multiple of this, and none is over Most.
+    long Grain => 1;
+    long Most => long.MaxValue;
+
+    // False where the dialect has no empty append.
+    bool Empty => true;
+
+    // The size of each append but the last, or null where the way has no say in it.
+    long? Cut(long size, long chunk) => null;
+
+    BinaryRead Offset();
+
+    BinarySaid Append(SourceCursor cursor, long offset, long length, bool last);
+
+    // Told of each offset that the loop goes on from.
+    void Keep(BinarySessionState state)
+    {
+    }
 }
 
 internal sealed class BinarySessions
 {
     private const long Chunk = 8388608;
-    private const long Attempts = 5;
-    private const long ProgressInterval = 100;
-    private const string TokenKind = "session";
+    internal const long Attempts = 5;
+    internal const string TokenKind = "session";
+
+    // The dialect of an upload whose session is an entity of numbered parts.
+    internal const string PartsDialect = "parts";
+    private const string PartsPlugin = "session-parts";
+
+    // What the path of a value holds before a name, where the value is a header's.
+    private const string Header = "header:";
 
     // The least a server may hold an append to while more than that is left.
     private const long AppendFloor = 1024;
 
-    private static readonly Regex DigestForm = new("^[A-Za-z0-9+/]{43}=$");
+    internal static readonly Regex DigestForm = new("^[A-Za-z0-9+/]{43}=$");
 
-    private static readonly Dictionary<string, string> Plugin = new()
+    // The codes of what the SDK itself refuses, which no second try mends.
+    private static readonly Regex RefusalCode = new("^(?:binary|cost|fetch|hmac|spec|url)_");
+
+    private static readonly Dictionary<string, string> Plugins = new()
     {
         ["tus"] = "session-tus",
         ["ietf"] = "session-rufh",
+        ["graph"] = "session-graph",
+        ["google"] = "session-google",
     };
 
     private readonly BinaryFeature _feature;
@@ -53,7 +119,31 @@ internal sealed class BinarySessions
         _feature = feature;
     }
 
+    // The plugin that speaks a dialect, null for one that this SDK does not know.
+    internal static string? Plugin(object? dialect) =>
+        dialect is string name ? Plugins.GetValueOrDefault(name) : null;
+
     public BinarySessionState State(object entity) => _state.GetValue(entity, _ => new BinarySessionState());
+
+    private BinarySessionState Keep(object entity, BinarySessionState state)
+    {
+        _state.AddOrUpdate(entity, state);
+        return state;
+    }
+
+    // An upload in parts counts for itself, and its plugin says of which record.
+    private BinarySessionState StateOf(ProjectNameEntityBase entity, BinarySessionDef def, string what)
+    {
+        var state = State(entity);
+        return PartsDialect != def.Dialect ? state : Keep(entity, Parts(entity, what).Counted(entity, state));
+    }
+
+    private static ProjectNameError Inactive(ProjectNameEntityBase entity, string what, string? name) =>
+        entity.SessionContext().MakeError("binary_feature_inactive", what + " needs the binary feature's " +
+            (name ?? "session") + " plugin, which this SDK does not have active.");
+
+    private IBinaryPartsPlugin Parts(ProjectNameEntityBase entity, string what) =>
+        _feature.PartsPlugin ?? throw Inactive(entity, what, PartsPlugin);
 
     // Built per call: it holds the entity only as long as the call does.
     public IBinarySessionDriver Driver(ProjectNameEntityBase entity, BinarySessionDef def) =>
@@ -80,33 +170,97 @@ internal sealed class BinarySessions
         public IEntity Resume(object? token) => _sessions.Resume(_entity, _def, token);
     }
 
-    // A create of a session entity says where the session is.
+    // The value at a path of an answer: in its record, or among its headers.
+    internal static object? ValueAt(object? path, object? record, object? headers)
+    {
+        if (path is not string text || "" == text)
+        {
+            return null;
+        }
+        if (text.StartsWith(Header, StringComparison.Ordinal))
+        {
+            var value = Response.HeaderValue(headers, text.Substring(Header.Length));
+            return "" == value ? null : value;
+        }
+        return text.Split('.').Aggregate(record, (at, name) => StructUtils.GetProp(at, name));
+    }
+
+    internal static string KeyHeader(Context ctx) =>
+        SdkOption.FeatureOption(ctx, "idempotency", "header") is string { Length: > 0 } name ? name : "Idempotency-Key";
+
+    // What the caller's control says to a call that the SDK makes for another one:
+    // all but what is that one's own, such as its idempotency key.
+    internal static Dictionary<string, object?> InnerCtrl(Context ctx, Dictionary<string, object?>? ctrl)
+    {
+        var passed = ctrl == null ? new Dictionary<string, object?>() : new Dictionary<string, object?>(ctrl);
+        foreach (var own in new[] { "accept", "explain", "progress", "transfer", "heard" })
+        {
+            passed.Remove(own);
+        }
+        if (SdkUtility.HeaderMap(passed.GetValueOrDefault("headers")) is { } named)
+        {
+            var headers = new Dictionary<string, object?>(named);
+            SdkUtility.DropHeaders(headers, new List<string> { KeyHeader(ctx) });
+            passed["headers"] = headers;
+        }
+        return passed;
+    }
+
+    // An instance with an entity's record and match, which a call changes in its place.
+    internal static ProjectNameEntityBase CopyOf(ProjectNameEntityBase entity)
+    {
+        var copy = (ProjectNameEntityBase)entity.Make();
+        IEntity from = entity;
+        ((IEntity)copy).Hold(StructUtils.Clone(from.HeldData()), StructUtils.Clone(from.HeldMatch()));
+        return copy;
+    }
+
+    // Whether an error is a refusal of the SDK's own.
+    internal static bool Refusal(Exception err) => err is ProjectNameError sdk && RefusalCode.IsMatch(sdk.Code);
+
+    // A call that is one of a loop's says what it was answered, and a create of a
+    // session entity where the session is.
     public void Done(Context ctx)
     {
-        if ("create" != ctx.Op?.Name || ctx.Entity is not IBinarySession || ctx.Result == null ||
-            !ctx.Result.Ok)
+        if (ctx.Ctrl?.Heard is { } heard)
+        {
+            heard.Sent = ctx.Out.GetValueOrDefault("fetchdef") != null;
+            heard.Status = ctx.Result?.Status ?? -1;
+            heard.Record = ctx.Result?.Resdata;
+            heard.Headers = ctx.Response?.Headers;
+        }
+        if (ctx.Entity is not IBinarySession || ctx.Result == null || !ctx.Result.Ok)
+        {
+            return;
+        }
+        if (PartsDialect.Equals(StructUtils.GetPath(ctx.Config,
+            new List<object?> { "entity", ctx.Entity.GetName(), "session", "dialect" })))
+        {
+            if (_feature.PartsPlugin is { } parts)
+            {
+                Keep(ctx.Entity, parts.Found(ctx, State(ctx.Entity)));
+            }
+            return;
+        }
+        if ("create" != ctx.Op?.Name || SdkUtility.ReadUrl(null, ctx.Spec?.Url) is not { } from)
         {
             return;
         }
         var state = State(ctx.Entity);
-        var url = ctx.Spec?.Url ?? "";
+        state.Origin = SdkUtility.OriginOf(from.AbsoluteUri);
         var location = Response.HeaderValue(ctx.Result.Headers, "location");
-        if (Uri.TryCreate(url, UriKind.Absolute, out var from))
+        if ("" != location && SdkUtility.ReadUrl(from, location) is { } to)
         {
-            state.Origin = OriginOf(from);
-            if ("" != location && Uri.TryCreate(from, location, out var to))
+            state.Location = to.AbsoluteUri;
+            // The session keeps this URL, so its mask outlives the call that met it.
+            if (!SdkUtility.SameOrigin(from, to))
             {
-                state.Location = to.AbsoluteUri;
-                // The session keeps this URL, so its mask outlives the call that met it.
-                if (OriginOf(to) != state.Origin)
-                {
-                    Capability(ctx, new() { ["url"] = state.Location });
-                }
+                Capability(ctx, new() { ["url"] = state.Location });
             }
         }
     }
 
-    private static bool Whole(object? n, out long value)
+    internal static bool Whole(object? n, out long value)
     {
         value = n switch
         {
@@ -120,11 +274,9 @@ internal sealed class BinarySessions
         return 0 <= value && value <= SdkUtility.MaxSafeInteger && n is int or long or double or decimal;
     }
 
-    private static long? WholeOf(object? n) => Whole(n, out var v) ? v : null;
+    internal static long? WholeOf(object? n) => Whole(n, out var v) ? v : null;
 
     private static bool Scalar(object? val) => val is null or IConvertible;
-
-    private static string OriginOf(Uri url) => url.Scheme + "://" + url.Authority;
 
     // The URL is on an origin the entity's operations go to: the client's base,
     // or a server that one of them declares.
@@ -142,15 +294,7 @@ internal sealed class BinarySessions
     }
 
     // The API's own origin, or a host the hosts option names.
-    private static bool Reachable(Context ctx, bool own, Uri url)
-    {
-        if (own)
-        {
-            return true;
-        }
-        var hosts = SdkUtility.TransferHosts(ctx);
-        return hosts.Contains(url.Host.ToLowerInvariant()) || hosts.Contains(url.Authority.ToLowerInvariant());
-    }
+    private static bool Reachable(Context ctx, bool own, Uri url) => own || SdkUtility.HostListed(ctx, url);
 
     private static ProjectNameError Coded(Context ctx, string code, string message, int status)
     {
@@ -159,13 +303,15 @@ internal sealed class BinarySessions
         return err;
     }
 
-    private static ProjectNameError Gone(Context ctx, int status) => Coded(ctx, "binary_session_expired",
-        "The upload session is gone (HTTP " + status + "): it expired or was abandoned; open a new one.", status);
+    // `sent` says that the file's last bytes went to the session before.
+    private static ProjectNameError Gone(Context ctx, int status, bool sent) => Coded(ctx, "binary_session_expired",
+        "The upload session is gone (HTTP " + status + "): it expired or was abandoned; open a new one." +
+        (!sent ? "" : " The last bytes of the file had been sent to it, so the file may have arrived."), status);
 
-    private static ProjectNameError Unfit(Context ctx) => Coded(ctx, "binary_session_conflict",
-        "The session answered an offset or a length that does not fit a safe integer.", 409);
+    internal static ProjectNameError Unfit(Context ctx) => Conflict(ctx, "answered no offset that can be read, " +
+        "or an offset or a length that does not fit a safe integer");
 
-    private static ProjectNameError Conflict(Context ctx, string why) =>
+    internal static ProjectNameError Conflict(Context ctx, string why) =>
         Coded(ctx, "binary_session_conflict", "The session " + why + ".", 409);
 
     internal static ProjectNameError Spent(Context ctx) => ctx.MakeError("binary_source_spent",
@@ -176,13 +322,23 @@ internal sealed class BinarySessions
 
     private static string? CodeOf(Exception err) => (err as ProjectNameError)?.Code;
 
-    // An answer with the whole size and no Upload-Complete is taken as
-    // complete, as an answer of ?1 is.
-    private static bool CompletesLast(bool signals, bool? confirms) => !signals || false != confirms;
+    private static CancellationToken SignalOf(Dictionary<string, object?>? ctrl) =>
+        ctrl?.GetValueOrDefault("signal") as CancellationToken? ?? CancellationToken.None;
 
     public Dictionary<string, object?> Token(ProjectNameEntityBase entity, BinarySessionDef def)
     {
-        var state = State(entity);
+        var state = StateOf(entity, def, "Token()");
+        if (PartsDialect == def.Dialect)
+        {
+            var (kept, key) = Parts(entity, "Token()").Token(entity, state);
+            RegisterKey(entity.SessionContext(), key);
+            return new Dictionary<string, object?>(kept)
+            {
+                ["binary$"] = TokenKind,
+                ["entity"] = entity.GetName(),
+                ["dialect"] = PartsDialect,
+            };
+        }
         var record = entity.Data() as Dictionary<string, object?> ?? new Dictionary<string, object?>();
         var match = new Dictionary<string, object?>();
         if (record.GetValueOrDefault("id") is { } id)
@@ -235,6 +391,10 @@ internal sealed class BinarySessions
         {
             throw Invalid("is not an upload session's");
         }
+        if (token.ContainsKey("slot"))
+        {
+            throw Invalid("is a binary slot's: give it to the slot's Put() as its resume option");
+        }
         if (!entity.GetName().Equals(token.GetValueOrDefault("entity")) ||
             !def.Dialect.Equals(token.GetValueOrDefault("dialect")))
         {
@@ -264,11 +424,18 @@ internal sealed class BinarySessions
         {
             throw Invalid("is of an upload that was refused: open a new one");
         }
+        if (PartsDialect == def.Dialect)
+        {
+            var found = Parts(entity, "Resume()").Resume(entity, token, Invalid);
+            RegisterKey(ctx, found.Key);
+            Keep(found.Next, found.State);
+            return found.Next;
+        }
         Uri? url = null;
         if (token.GetValueOrDefault("url") is { } rawUrl)
         {
-            if (rawUrl is not string urlText || !Uri.TryCreate(urlText, UriKind.Absolute, out url) ||
-                ("http" != url.Scheme && "https" != url.Scheme))
+            url = SdkUtility.ReadUrl(null, rawUrl as string);
+            if (url == null || ("http" != url.Scheme && "https" != url.Scheme))
             {
                 throw Invalid("holds a session URL that is not http or https");
             }
@@ -292,7 +459,7 @@ internal sealed class BinarySessions
         state.Size = size;
         state.Sha256 = sha as string;
         state.Location = url?.AbsoluteUri;
-        state.Origin = url == null ? null : OriginOf(url);
+        state.Origin = url == null ? null : SdkUtility.OriginOf(url.AbsoluteUri);
         state.Resumed = true;
         return next;
     }
@@ -301,35 +468,44 @@ internal sealed class BinarySessions
         Dictionary<string, object?>? opts, Dictionary<string, object?>? ctrl)
     {
         var ctx = entity.SessionContext();
-        var name = Plugin.GetValueOrDefault(def.Dialect);
+        var parts = PartsDialect == def.Dialect ? Parts(entity, "Send()") : null;
+        var name = Plugin(def.Dialect);
         var dialect = name == null ? null : _feature.Dialect(name);
-        if (dialect == null)
+        if (parts == null && dialect == null)
         {
-            throw ctx.MakeError("binary_feature_inactive", "Send() needs the binary feature's " +
-                (name ?? "session") + " plugin, which this SDK does not have active.");
+            throw Inactive(entity, "Send()", name);
         }
         _feature.AllowedWrite(ctx);
 
-        var state = State(entity);
+        var state = StateOf(entity, def, "Send()");
         Origins(ctx, state);
 
-        var src = source switch
-        {
-            BinarySourceBase given => given,
-            byte[] bytes => BinarySource.Bytes(bytes),
-            ReadOnlyMemory<byte> memory => BinarySource.Bytes(memory),
-            string text => BinarySource.Bytes(text),
-            _ => null,
-        };
+        var src = source as BinarySourceBase ?? SdkUtility.AsSource(source);
         if (src == null)
         {
             throw ctx.MakeError("binary_source_refused", "Send() takes bytes, a string or a source built " +
                 "by BinarySource.");
         }
-        var cursor = new SourceCursor(src);
+        if (state.Answer != null)
+        {
+            new SourceCursor(src).Release();
+            return state.Answer;
+        }
+        var transfer = _feature.NewTransfer("", "write", null, ctrl);
+        Drive(parts != null ? parts.Way(new BinarySending(_feature, entity, state, src, transfer, ctrl))
+            : new EntityWay(_feature, entity, def, dialect!, ctrl), state, src, transfer, opts, ctrl);
+        (transfer["tick"] as Action<bool>)!(true);
+        return state.Answer ?? entity;
+    }
+
+    // Sends a source to a session, however it is reached, and lets the source go.
+    internal void Drive(IBinarySessionWay way, BinarySessionState state, BinarySourceBase source,
+        Dictionary<string, object?> transfer, Dictionary<string, object?>? opts, Dictionary<string, object?>? ctrl)
+    {
+        var cursor = new SourceCursor(source);
         try
         {
-            return Loop(entity, def, dialect, state, cursor, opts, ctrl);
+            Loop(way, state, cursor, transfer, opts, ctrl);
         }
         finally
         {
@@ -337,11 +513,13 @@ internal sealed class BinarySessions
         }
     }
 
-    private IEntity Loop(ProjectNameEntityBase entity, BinarySessionDef def, IBinarySessionDialect dialect,
-        BinarySessionState state, SourceCursor cursor, Dictionary<string, object?>? opts,
-        Dictionary<string, object?>? ctrl)
+    // The offset it holds, the furthest it sent, the furthest the server
+    // acknowledged, and the failures and rewinds counted. The transfer is the whole
+    // upload's: what it has moved is what was acknowledged.
+    private void Loop(IBinarySessionWay way, BinarySessionState state, SourceCursor cursor,
+        Dictionary<string, object?> transfer, Dictionary<string, object?>? opts, Dictionary<string, object?>? ctrl)
     {
-        var ctx = entity.SessionContext();
+        var ctx = way.Ctx;
         if (state.Refused != null)
         {
             throw Conflict(ctx, "ended with HTTP " + state.Refused + " and takes no more bytes: open a new one");
@@ -350,42 +528,29 @@ internal sealed class BinarySessions
         var attempts = SdkUtility.NumericOption(options?.GetValueOrDefault("attempts"), Attempts, 1);
         var chunk = SdkUtility.NumericOption(opts?.GetValueOrDefault("chunk"),
             SdkUtility.NumericOption(options?.GetValueOrDefault("chunk"), Chunk, 1), 1);
-        var signals = dialect.Signals;
+        var signals = way.Signals;
+        var signal = SignalOf(ctrl);
+        // Whether the session may hold the file's last bytes: they were sent to it.
+        var tail = 1 <= state.Size && state.Size == state.Offset;
 
-        var progress = ctrl?.GetValueOrDefault("progress") as Action<Dictionary<string, object?>>;
-        long last = 0;
-        long attempt = 1;
-        void Report(long offset, long size, bool final = false)
+        BinaryRead ReadOffset()
         {
-            var now = Environment.TickCount64;
-            if (progress != null && (final || ProgressInterval <= now - last))
+            try
             {
-                last = now;
-                // A report to the caller never changes the upload it reports on.
-                try
-                {
-                    progress(new Dictionary<string, object?>
-                    {
-                        ["slot"] = "",
-                        ["direction"] = "write",
-                        ["count"] = offset,
-                        ["total"] = size,
-                        ["attempt"] = attempt,
-                        ["restarted"] = 1 < attempt,
-                    });
-                }
-                catch (Exception)
-                {
-                }
+                return way.Offset();
+            }
+            catch (Exception err) when (StatusOf(err) is 404 or 410)
+            {
+                throw Gone(ctx, StatusOf(err), tail);
             }
         }
 
-        var first = ReadOffset(entity, def, dialect, ctrl);
+        var first = ReadOffset();
         var known = new[] { WholeOf(opts?.GetValueOrDefault("size")), cursor.Source.Size, state.Size, first.Size }
             .Where(n => n != null && 0 <= n).Select(n => n!.Value).ToList();
         if (0 == known.Count)
         {
-            throw ctx.MakeError("binary_source_refused", "Send() needs the size of what it sends: give a " +
+            throw ctx.MakeError("binary_source_refused", way.Call + " needs the size of what it sends: give a " +
                 "source that knows it, or the size option.");
         }
         var size = known[0];
@@ -410,14 +575,18 @@ internal sealed class BinarySessions
             }
             chunk = Math.Min(chunk, limit);
         }
+        chunk = Math.Min(chunk, way.Most);
+        chunk = way.Cut(size, chunk) ?? Math.Max(way.Grain, chunk - chunk % way.Grain);
         state.Size = size;
 
         Verify(ctx, state, cursor, first.Offset);
-        cursor.CheckEmpty(ctx, ctrl?.GetValueOrDefault("signal") as CancellationToken? ?? CancellationToken.None);
+        cursor.CheckEmpty(ctx, signal);
+        way.Keep(state);
 
         var offset = first.Offset;
         var acked = offset;
         var sent = offset;
+        long attempt = 1;
         long failures = 0;
         long rewinds = 0;
         var complete = false;
@@ -458,74 +627,119 @@ internal sealed class BinarySessions
         }
         void Settle(long at)
         {
+            var digest = cursor.Settled(ctx, at);
             offset = at;
             state.Offset = at;
-            state.Sha256 = cursor.Prefix != null && cursor.Prefix.Settle(ctx, cursor, at) ? cursor.Prefix.Digest() : null;
-            if (state.Sha256 == null)
-            {
-                cursor.Prefix = null;
-            }
+            state.Sha256 = digest;
+            way.Keep(state);
         }
         void Reread()
         {
-            var read = ReadOffset(entity, def, dialect, ctrl);
+            var read = ReadOffset();
             Settle(Stated((read.Offset, true)));
             Judge(read.Complete);
+            tail = offset == size || (read.Own && tail);
         }
-        Judge(signals ? first.Complete : null);
+        void Confirmed()
+        {
+            Reread();
+            if (!complete)
+            {
+                throw Conflict(ctx, "did not confirm the upload complete");
+            }
+        }
+        // The time that a refusal names passes before the session is asked again, by
+        // a request that fails at once where the call was given up on.
+        void Pause(int status, string? after)
+        {
+            var ms = status is 429 or 503
+                ? SdkUtility.RetryAfterMs(after ?? "", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) : -1;
+            if (ms < 0)
+            {
+                return;
+            }
+            try
+            {
+                _feature.Pause(ctx, ms, signal);
+            }
+            catch (ProjectNameError)
+            {
+                // The request that comes next says so.
+            }
+        }
+        // After a refused append: the error it ends with, or the offset is read
+        // again and what is left goes on from there. Returns the server's refusal,
+        // null for a failure of another kind.
+        Exception? Refused(Exception err, BinarySaid said, bool before)
+        {
+            if ("request_aborted" == CodeOf(err) || signal.IsCancellationRequested)
+            {
+                ExceptionDispatchInfo.Throw(err);
+            }
+            var status = StatusOf(err);
+            // The upload is whole, and what it was for refused it: no append changes that.
+            if (400 <= status && true == said.Complete)
+            {
+                state.Refused = status;
+                ExceptionDispatchInfo.Throw(err);
+            }
+            if (404 == status || 410 == status)
+            {
+                throw Gone(ctx, status, before);
+            }
+            if (!cursor.Again(offset))
+            {
+                cursor.Failed = true;
+                if ("binary_source_spent" == CodeOf(err))
+                {
+                    ExceptionDispatchInfo.Throw(err);
+                }
+                throw Spent(ctx);
+            }
+            failures++;
+            attempt++;
+            if (attempts <= failures)
+            {
+                ExceptionDispatchInfo.Throw(err);
+            }
+            Pause(status, said.After);
+            Reread();
+            return 400 <= status ? err : null;
+        }
+        void Counted()
+        {
+            transfer["count"] = offset;
+            transfer["total"] = size;
+            transfer["attempt"] = attempt;
+        }
+        Judge(first.Complete);
 
+        Exception? refusal = null;
         while (!complete)
         {
             var length = Math.Min(chunk, size - offset);
+            if (0 == length && !way.Empty)
+            {
+                if (refusal != null)
+                {
+                    ExceptionDispatchInfo.Throw(refusal);
+                }
+                throw Conflict(ctx, "holds the whole file and has not completed it");
+            }
             var end = offset + length;
             var final = end == size;
+            var before = tail;
+            tail = tail || final;
             sent = Math.Max(sent, end);
-            var transfer = _feature.SessionTransfer(dialect.Dialect, "append",
-                dialect.AppendHeaders(offset, length, final));
-            try
+            var said = way.Append(cursor, offset, length, final);
+            if (said.Err != null)
             {
-                Append(entity, def, transfer, cursor, offset, length, ctrl);
-            }
-            catch (Exception err)
-            {
-                if ("request_aborted" == CodeOf(err) ||
-                    (ctrl?.GetValueOrDefault("signal") is CancellationToken signal && signal.IsCancellationRequested))
-                {
-                    throw;
-                }
-                var status = StatusOf(err);
-                // The upload is whole, and what it was for refused it: no append changes that.
-                if (400 <= status && signals && true == dialect.CompleteOf(Answer(transfer)))
-                {
-                    state.Refused = status;
-                    throw;
-                }
-                if (404 == status || 410 == status)
-                {
-                    throw Gone(ctx, status);
-                }
-                if (!cursor.Replayable)
-                {
-                    cursor.Failed = true;
-                    if ("binary_source_spent" == CodeOf(err))
-                    {
-                        throw;
-                    }
-                    throw Spent(ctx);
-                }
-                failures++;
-                attempt++;
-                if (attempts <= failures)
-                {
-                    throw;
-                }
-                Reread();
+                refusal = Refused(said.Err, said, before);
                 continue;
             }
 
-            var answer = Answer(transfer);
-            var moved = dialect.OffsetOf(answer);
-            var confirms = signals ? dialect.CompleteOf(answer) : null;
+            var moved = said.Offset;
+            var confirms = said.Complete;
             // An answer that says only whether the upload is complete took the whole append.
             if (moved.Fits && moved.Value == null && !final && confirms != null)
             {
@@ -539,11 +753,7 @@ internal sealed class BinarySessions
                 }
                 if (true != confirms)
                 {
-                    Reread();
-                    if (!complete)
-                    {
-                        throw Conflict(ctx, "did not confirm the upload complete");
-                    }
+                    Confirmed();
                     break;
                 }
                 moved = (size, true);
@@ -556,17 +766,13 @@ internal sealed class BinarySessions
             }
             if (final && offset == size)
             {
-                if (CompletesLast(signals, confirms))
+                if (!signals || false != confirms)
                 {
                     complete = true;
                 }
                 else
                 {
-                    Reread();
-                    if (!complete)
-                    {
-                        throw Conflict(ctx, "did not confirm the upload complete");
-                    }
+                    Confirmed();
                 }
             }
             else if (offset <= was)
@@ -583,11 +789,10 @@ internal sealed class BinarySessions
             {
                 failures = 0;
             }
-            Report(offset, size);
+            Counted();
+            (transfer["tick"] as Action<bool>)!(false);
         }
-
-        Report(offset, size, true);
-        return entity;
+        Counted();
     }
 
     // A source that can be read from its start must begin with the bytes the
@@ -603,28 +808,30 @@ internal sealed class BinarySessions
                     "its first " + kept + " bytes differ.");
             }
         }
+        var digest = cursor.Settled(ctx, offset);
         state.Offset = offset;
-        state.Sha256 = cursor.Prefix.Settle(ctx, cursor, offset) ? cursor.Prefix.Digest() : null;
-        if (state.Sha256 == null)
-        {
-            cursor.Prefix = null;
-        }
+        state.Sha256 = digest;
     }
 
     // A session URL is a capability and no request follows it. One on another
     // origin refuses the session unless the hosts option names its host.
     private static void Origins(Context ctx, BinarySessionState state)
     {
-        if (state.Location == null || !Uri.TryCreate(state.Location, UriKind.Absolute, out var url))
+        if (state.Location == null || SdkUtility.ReadUrl(null, state.Location) is not { } url)
         {
             return;
         }
-        if (!Reachable(ctx, OriginOf(url) == state.Origin, url))
+        if (!Reachable(ctx, SdkUtility.OriginOf(url.AbsoluteUri) == state.Origin, url))
         {
             throw ctx.MakeError("binary_redirect_refused", "The upload session is on another origin, which no " +
                 "append reaches unless the binary feature's hosts option names it.");
         }
     }
+
+    private static void RegisterKey(Context ctx, object? key) => Capability(ctx, new()
+    {
+        ["match"] = new Dictionary<string, object?> { ["key"] = key },
+    });
 
     private static void Capability(Context ctx, Dictionary<string, object?> token)
     {
@@ -634,7 +841,7 @@ internal sealed class BinarySessions
         }
         if (token.GetValueOrDefault("url") is string url)
         {
-            SdkUtility.CapabilityForms(ctx, new Uri(url)).ForEach(form => add(ctx, form));
+            SdkUtility.CapabilityForms(ctx, SdkUtility.ReadUrl(null, url)!).ForEach(form => add(ctx, form));
         }
         if (token.GetValueOrDefault("match") is IDictionary<string, object?> match)
         {
@@ -645,56 +852,98 @@ internal sealed class BinarySessions
         }
     }
 
-    private sealed record Read_(long Offset, long? Size, long? Limit, bool? Complete);
-
-    private static Dictionary<string, object?> Ctrl(Dictionary<string, object?>? ctrl,
-        Dictionary<string, object?> transfer)
+    // A session reached by its entity's own operations, each request one run of
+    // the pipeline; the dialect's plugin says what goes on the wire.
+    private sealed class EntityWay : IBinarySessionWay
     {
-        var merged = ctrl == null ? new Dictionary<string, object?>() : new Dictionary<string, object?>(ctrl);
-        merged.Remove("progress");
-        merged["transfer"] = transfer;
-        return merged;
+        private readonly BinaryFeature _feature;
+        private readonly ProjectNameEntityBase _entity;
+        private readonly BinarySessionDef _def;
+        private readonly IBinarySessionDialect _dialect;
+        private readonly Dictionary<string, object?>? _ctrl;
+
+        public EntityWay(BinaryFeature feature, ProjectNameEntityBase entity, BinarySessionDef def,
+            IBinarySessionDialect dialect, Dictionary<string, object?>? ctrl)
+        {
+            _feature = feature;
+            _entity = entity;
+            _def = def;
+            _dialect = dialect;
+            _ctrl = ctrl;
+        }
+
+        public Context Ctx => _entity.SessionContext();
+
+        public string Call => "Send()";
+
+        public bool Signals => _dialect.Signals;
+
+        public BinaryRead Offset()
+        {
+            var transfer = Transfer("offset", _dialect.OffsetHeaders());
+            Run(_entity, _def.Offset, new Dictionary<string, object?>(), Passed(transfer));
+            var answer = AnswerOf(transfer);
+            var record = _entity.Data() as Dictionary<string, object?> ?? new Dictionary<string, object?>();
+            var told = _dialect.OffsetOf(answer);
+            var stated = _dialect.SizeOf(answer);
+            if (!told.Fits || !stated.Fits)
+            {
+                throw Unfit(Ctx);
+            }
+            return new BinaryRead(told.Value ?? WholeOf(record.GetValueOrDefault("offset")) ?? 0L,
+                stated.Value ?? WholeOf(record.GetValueOrDefault("size")),
+                _dialect.LimitOf(answer), _dialect.CompleteOf(answer));
+        }
+
+        public BinarySaid Append(SourceCursor cursor, long offset, long length, bool last)
+        {
+            var transfer = Transfer("append", _dialect.AppendHeaders(offset, length, last));
+            transfer["total"] = length;
+            Exception? failed = null;
+            try
+            {
+                Run(_entity, _def.Append, new Dictionary<string, object?>
+                {
+                    [SdkUtility.RawBody] = new SliceSource(cursor, offset, length),
+                }, Passed(transfer));
+            }
+            catch (Exception err)
+            {
+                failed = err;
+            }
+            var answer = AnswerOf(transfer);
+            return new BinarySaid(_dialect.OffsetOf(answer), _dialect.CompleteOf(answer), failed,
+                answer.GetValueOrDefault("retry-after") as string);
+        }
+
+        // The caller's control for one run of an operation, less its progress,
+        // which only Send() reports to.
+        private Dictionary<string, object?> Passed(Dictionary<string, object?> transfer)
+        {
+            var passed = _ctrl == null ? new Dictionary<string, object?>() : new Dictionary<string, object?>(_ctrl);
+            passed.Remove("progress");
+            passed["transfer"] = transfer;
+            return passed;
+        }
+
+        private Dictionary<string, object?> Transfer(string phase, Dictionary<string, string> headers)
+        {
+            var transfer = _feature.NewTransfer("", "write", null, null);
+            transfer["session"] = new Dictionary<string, object?>
+            {
+                ["dialect"] = _dialect.Dialect,
+                ["phase"] = phase,
+                ["headers"] = headers,
+            };
+            return transfer;
+        }
+
+        private static Dictionary<string, object?> AnswerOf(Dictionary<string, object?> transfer) =>
+            (transfer.GetValueOrDefault("session") as Dictionary<string, object?>)?.GetValueOrDefault("answer")
+                as Dictionary<string, object?> ?? new Dictionary<string, object?>();
     }
 
-    private static Dictionary<string, object?> Answer(Dictionary<string, object?> transfer) =>
-        (transfer.GetValueOrDefault("session") as Dictionary<string, object?>)?.GetValueOrDefault("answer")
-            as Dictionary<string, object?> ?? new Dictionary<string, object?>();
-
-    private Read_ ReadOffset(ProjectNameEntityBase entity, BinarySessionDef def, IBinarySessionDialect dialect,
-        Dictionary<string, object?>? ctrl)
-    {
-        var transfer = _feature.SessionTransfer(dialect.Dialect, "offset", dialect.OffsetHeaders());
-        try
-        {
-            Run(entity, def.Offset, new Dictionary<string, object?>(), Ctrl(ctrl, transfer));
-        }
-        catch (Exception err) when (StatusOf(err) is 404 or 410)
-        {
-            throw Gone(entity.SessionContext(), StatusOf(err));
-        }
-        var answer = Answer(transfer);
-        var record = entity.Data() as Dictionary<string, object?> ?? new Dictionary<string, object?>();
-        var told = dialect.OffsetOf(answer);
-        var stated = dialect.SizeOf(answer);
-        if (!told.Fits || !stated.Fits)
-        {
-            throw Unfit(entity.SessionContext());
-        }
-        return new Read_(told.Value ?? WholeOf(record.GetValueOrDefault("offset")) ?? 0L,
-            stated.Value ?? WholeOf(record.GetValueOrDefault("size")),
-            dialect.LimitOf(answer), dialect.CompleteOf(answer));
-    }
-
-    private static void Append(ProjectNameEntityBase entity, BinarySessionDef def,
-        Dictionary<string, object?> transfer, SourceCursor cursor, long offset, long length,
-        Dictionary<string, object?>? ctrl)
-    {
-        transfer["total"] = length;
-        var body = new SliceSource(cursor, offset, length);
-        Run(entity, def.Append, new Dictionary<string, object?> { ["$body"] = body }, Ctrl(ctrl, transfer));
-    }
-
-    private static object? Run(ProjectNameEntityBase entity, string op, Dictionary<string, object?> args,
+    internal static object? Run(ProjectNameEntityBase entity, string op, Dictionary<string, object?> args,
         Dictionary<string, object?> ctrl) => op switch
     {
         "load" => entity.Load(args, ctrl),
@@ -797,12 +1046,18 @@ internal sealed class Prefix
 internal sealed class SourceCursor
 {
     public readonly BinarySourceBase Source;
+
+    // Each takes every byte once and in order, however often it is read.
+    public readonly List<IBinaryHasher> Taps = new();
     public Prefix? Prefix;
     public bool Failed;
     private readonly object _lock = new();
     private IEnumerator<byte[]>? _reader;
     private byte[]? _pending;
     private long _at;
+    private long _tapped;
+    private byte[]? _held;
+    private long _heldAt;
 
     public SourceCursor(BinarySourceBase source)
     {
@@ -811,7 +1066,57 @@ internal sealed class SourceCursor
 
     public bool Replayable => Source.Replayable;
 
-    public IEnumerable<byte[]> Read(Context ctx, long start, long length)
+    // The bytes of one append, which are kept until those of another are asked for.
+    public byte[] Hold(Context ctx, long start, long length)
+    {
+        if (_held == null || start != _heldAt || length != _held.LongLength)
+        {
+            _held = null;
+            var bytes = new byte[length];
+            long at = 0;
+            foreach (var chunk in Read(ctx, start, length, true))
+            {
+                chunk.CopyTo(bytes, at);
+                at += chunk.LongLength;
+            }
+            _held = bytes;
+            _heldAt = start;
+        }
+        return _held;
+    }
+
+    // Whether an append from this offset can be made again.
+    public bool Again(long at) => Replayable || (_held != null && (at == _heldAt || at == _heldAt + _held.LongLength));
+
+    // The digest of the bytes before an offset, for as long as one can be kept.
+    public string? Settled(Context ctx, long at)
+    {
+        // Held bytes may be sent again, so they count once they are acknowledged.
+        if (_held != null && _heldAt <= at && at <= _heldAt + _held.LongLength)
+        {
+            Prefix?.Feed(_heldAt, _held.AsSpan(0, (int)(at - _heldAt)).ToArray());
+        }
+        if (Prefix != null && !Prefix.Settle(ctx, this, at))
+        {
+            Prefix = null;
+        }
+        return Prefix?.Digest();
+    }
+
+    private void Feed(long at, byte[] chunk)
+    {
+        lock (Taps)
+        {
+            if (at <= _tapped && _tapped < at + chunk.LongLength)
+            {
+                var fresh = _tapped == at ? chunk : chunk.AsSpan((int)(_tapped - at)).ToArray();
+                Taps.ForEach(tap => tap.Update(fresh));
+                _tapped = at + chunk.LongLength;
+            }
+        }
+    }
+
+    public IEnumerable<byte[]> Read(Context ctx, long start, long length, bool held = false)
     {
         var left = length;
         if (Replayable)
@@ -824,6 +1129,7 @@ internal sealed class SourceCursor
                 }
                 var part = chunk.LongLength > left ? chunk.AsSpan(0, (int)left).ToArray() : chunk;
                 Prefix?.Feed(start + length - left, part);
+                Feed(start + length - left, part);
                 left -= part.LongLength;
                 yield return part;
             }
@@ -857,7 +1163,11 @@ internal sealed class SourceCursor
                             _pending = chunk.AsSpan((int)left).ToArray();
                             chunk = chunk.AsSpan(0, (int)left).ToArray();
                         }
-                        Prefix?.Feed(_at, chunk);
+                        if (!held)
+                        {
+                            Prefix?.Feed(_at, chunk);
+                        }
+                        Feed(_at, chunk);
                         _at += chunk.LongLength;
                     }
                 }

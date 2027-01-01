@@ -536,6 +536,8 @@ public interface IBinaryFar
     IBinaryFar SaveInto(string dir, Dictionary<string, object?>? opts = null, Dictionary<string, object?>? ctrl = null);
     Dictionary<string, object?>? Info();
     Dictionary<string, object?>? Token();
+
+    internal string? Url => null;
 }
 
 // What the model says of an upload session entity: its dialect, and the

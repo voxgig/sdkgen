@@ -89,7 +89,8 @@ public class TimeoutFeature : BaseFeature
         var landed = Task.WhenAny(task, Task.Delay(TimeSpan.FromMilliseconds(remaining), waiting.Token))
             .GetAwaiter().GetResult();
         waiting.Cancel();
-        if (task != landed && signal.IsCancellationRequested)
+        // The signal ends the body too, whose text may then look whole.
+        if (signal.IsCancellationRequested)
         {
             Abandon(task, lapse);
             throw ctx.MakeError("request_aborted", "request aborted");

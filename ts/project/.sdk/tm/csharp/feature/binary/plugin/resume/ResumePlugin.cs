@@ -63,22 +63,42 @@ public sealed class BinaryResumePlugin : IBinaryResumePlugin
     private static ProjectNameError Invalid(Context ctx, string why) =>
         ctx.MakeError("binary_resume_invalid", "The resume token does not fit this download: " + why + ".");
 
+    // A link signed anew names its file by another query. The token an error
+    // carries holds the masked text of its URL.
+    private static bool SameLink(Context ctx, object? held, string? url)
+    {
+        if (held == null || url == null)
+        {
+            return held == null && url == null;
+        }
+        if (held.Equals(url) || held.Equals(ctx.Utility!.Clean(ctx, url)))
+        {
+            return true;
+        }
+        return SdkUtility.ReadUrl(null, held as string) is { } a && SdkUtility.ReadUrl(null, url) is { } b &&
+            SdkUtility.SameOrigin(a, b) && a.AbsolutePath == b.AbsolutePath;
+    }
+
     // A token the caller kept, checked against the call that would use it.
-    public Dictionary<string, object?> Check(Context ctx, object? given, string entity, object? match, string slot)
+    public Dictionary<string, object?> Check(Context ctx, object? given, BinaryCall call)
     {
         if (given is not Dictionary<string, object?> token || !"resume".Equals(token.GetValueOrDefault("binary$")))
         {
             throw Invalid(ctx, "it is not a resume token");
         }
-        if (!entity.Equals(token.GetValueOrDefault("entity")) || !slot.Equals(token.GetValueOrDefault("slot")))
+        if (!call.Name.Equals(token.GetValueOrDefault("entity")) ||
+            !call.Slot.Equals(token.GetValueOrDefault("slot")))
         {
             throw Invalid(ctx, "it is for another entity or slot");
         }
         var theirs = token.GetValueOrDefault("match") ?? new Dictionary<string, object?>();
-        var mine = match ?? new Dictionary<string, object?>();
-        if (!SdkUtility.SameMatch(ctx, theirs, mine))
+        if (!SdkUtility.SameMatch(ctx, theirs, call.Match))
         {
             throw Invalid(ctx, "it is for another record");
+        }
+        if (!SameLink(ctx, token.GetValueOrDefault("url"), call.Far?.Url))
+        {
+            throw Invalid(ctx, "it is for a file at another link");
         }
         if (!Strong(token.GetValueOrDefault("etag")))
         {
@@ -199,6 +219,12 @@ public sealed class BinaryResumePlugin : IBinaryResumePlugin
                     ["etag"] = _etag,
                     ["sha256"] = _out.Sha256(),
                 };
+                if (_env.Url is { } url)
+                {
+                    token["url"] = url;
+                    SdkUtility.CapabilityForms(_ctx, SdkUtility.ReadUrl(null, url)!)
+                        .ForEach(form => _ctx.Utility!.CleanAdd(_ctx, form));
+                }
                 _env.KeepToken(token);
                 err.Resume = Voxgig.Struct.StructUtils.Clone(token) as Dictionary<string, object?>;
             }
@@ -248,7 +274,8 @@ public sealed class BinaryResumePlugin : IBinaryResumePlugin
             {
                 _offset = fo;
                 _total = fs;
-                var digest = _expect.Coded ? null : _env.OfferedDigest(Header(_res, "repr-digest"));
+                var digest = _expect.Coded ? null : _transfer.GetValueOrDefault("digest") as (string Algorithm,
+                    string Value, bool Invalid)? ?? _env.OfferedDigest(Header(_res, "repr-digest"));
                 if (digest is { Invalid: true } bad)
                 {
                     throw Fail(NotBase64(bad.Algorithm));
@@ -345,11 +372,23 @@ public sealed class BinaryResumePlugin : IBinaryResumePlugin
             err != null && (_shorts.TryGetValue(err, out _) || Code(err) is not { } code || !Final.Contains(code)) &&
             !Cancelled();
 
-        // The rest of the file asked again, from what is verified so far,
-        // through the transport seam: retry, timeout, netsim and the test mock
-        // all apply.
+        // The rest of the file asked again, from what is verified so far: by its
+        // link where it has one, else through the transport seam, where retry,
+        // timeout, netsim and the test mock all apply.
         private object? Again()
         {
+            var range = "bytes=" + _offset + "-" + (_total == null ? "" : (_total - 1).ToString());
+            if (_transfer.GetValueOrDefault("again") is Func<Context, Dictionary<string, string>, Response> linked)
+            {
+                try
+                {
+                    return linked(_ctx, new Dictionary<string, string> { ["range"] = range, ["if-range"] = _etag });
+                }
+                catch (Exception err)
+                {
+                    return err;
+                }
+            }
             Dictionary<string, object?> def;
             try
             {
@@ -371,12 +410,14 @@ public sealed class BinaryResumePlugin : IBinaryResumePlugin
                     }
                 }
             }
-            headers["range"] = "bytes=" + _offset + "-" + (_total == null ? "" : (_total - 1).ToString());
+            headers["range"] = range;
             headers["if-range"] = _etag;
             def["headers"] = headers;
             try
             {
-                var got = _ctx.Utility!.Fetcher(_ctx, def.GetValueOrDefault("url") as string ?? "", def);
+                var got = ((Func<Context, string, Func<object?>, object?>)_transfer["ready"]!)(_ctx,
+                    def.GetValueOrDefault("method") as string ?? "",
+                    () => _ctx.Utility!.Fetcher(_ctx, def.GetValueOrDefault("url") as string ?? "", def));
                 if (got is Dictionary<string, object?> answer)
                 {
                     var next = new Response(answer);
@@ -389,6 +430,9 @@ public sealed class BinaryResumePlugin : IBinaryResumePlugin
                 return err;
             }
         }
+
+        private long Attempted() => Convert.ToInt64(_transfer.GetValueOrDefault("attempt") ?? 0L,
+            CultureInfo.InvariantCulture);
 
         public void Receive()
         {
@@ -417,7 +461,7 @@ public sealed class BinaryResumePlugin : IBinaryResumePlugin
             _transfer["total"] = _total;
             _transfer["count"] = _offset;
 
-            long attempt = 1;
+            var attempt = Attempted() + 1;
             _transfer["attempt"] = attempt;
             for (var failure = Drain(); failure != null; failure = Drain())
             {
@@ -428,9 +472,9 @@ public sealed class BinaryResumePlugin : IBinaryResumePlugin
 
                 while (true)
                 {
-                    attempt++;
-                    _transfer["attempt"] = attempt;
+                    _transfer["attempt"] = attempt + 1;
                     var got = Again();
+                    attempt = Attempted();
                     if (got is not Response next)
                     {
                         var err = got as Exception;
@@ -455,7 +499,8 @@ public sealed class BinaryResumePlugin : IBinaryResumePlugin
                         try
                         {
                             SdkUtility.AnsweredFile(_ctx, next.Headers,
-                                !Equals(_env.Options.GetValueOrDefault("identity"), false));
+                                !Equals(_env.Options.GetValueOrDefault("identity"), false),
+                                _transfer.GetValueOrDefault("media") as string);
                         }
                         catch (Exception err)
                         {
