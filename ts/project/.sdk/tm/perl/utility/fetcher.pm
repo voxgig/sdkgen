@@ -462,8 +462,9 @@ sub _send_once {
 
   # Stated, as HTTP::Tiny before 0.083 verifies no certificate unasked.
   my %new_args = (max_redirect => 0, verify_SSL => 1);
-  # Both keys: HTTP::Tiny lets the environment override its generic proxy.
-  $new_args{http_proxy} = $new_args{https_proxy} = "$fetchdef->{proxy}"
+  # Both keys, and no host left out: HTTP::Tiny lets the environment override its
+  # generic proxy, and name hosts that a request asked by this one would pass by.
+  @new_args{qw(http_proxy https_proxy no_proxy)} = (("$fetchdef->{proxy}") x 2, '')
     if defined $fetchdef->{proxy} && !ref $fetchdef->{proxy}
       && length $fetchdef->{proxy};
   # A bound in milliseconds, for a caller beneath the timeout feature.
@@ -680,8 +681,11 @@ sub _stream_once {
     $handle = $tiny->_open_handle($request, $scheme, $host, $port, $host);
     $tiny->_prepare_headers_and_cb($request, $args, $url, $auth);
     $request->{headers}{connection} = 'close';
-    $handle->write_request($request);
-    do { $res = $handle->read_response_header } until substr($res->{status}, 0, 1) ne '1';
+    # A storage that refuses a file answers and closes before it has read all of it.
+    my $broke = eval { $handle->write_request($request); 1 } ? '' : $@;
+    die $broke unless $broke =~ /\A(?:\z|Socket closed by|Could not write to)/;
+    my $read = eval { do { $res = $handle->read_response_header } until substr($res->{status}, 0, 1) ne '1'; 1 };
+    die $broke || $@ unless $read;
     1;
   };
   unless ($sent) {

@@ -592,7 +592,7 @@ sub make_netsim {
       return ({
         'status' => $status,
         'statusText' => 'Simulated Failure',
-        'body' => do { open(my $fh, '<', \'not-used'); $fh },
+        'body' => ['not-used'],
         'json' => sub { undef },
         'headers' => {},
       }, undef);
