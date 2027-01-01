@@ -701,6 +701,10 @@ class ProjectNameBinaryLink
     {}
   end
 
+  def _entctx
+    @ctx
+  end
+
   def _url
     @url.to_s
   end

@@ -526,8 +526,10 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
     opts.key?(key) ? opts[key] : opts[key.to_sym]
   end
 
+  # A link of the caller's own has a context, in which its URL is a secret.
   def root(call)
-    call["entity"].get_client.get_root_ctx
+    entity = call["entity"]
+    entity.respond_to?(:_entctx) ? entity._entctx : entity.get_client.get_root_ctx
   end
 
   # A save asked to continue a kept partial: its token checked against this

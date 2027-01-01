@@ -470,6 +470,37 @@ module ProjectNameBinaryFarSession
     refused(far.dialect == "graph" ? "binary_session_expired" : "binary_session_conflict") { put.call(url, far.dialect) }
   end
 
+  add("a token that no upload wrote is refused before a request goes") do |_, far|
+    client = far.s.client(STEPS)
+    url = "#{far.s.far}/files/take?sig=#{H.signature(1)}"
+    token = halved(far, far.opened(client)[1])
+    far.s.clear
+    { "user name or a password" => { "url" => url.sub("//", "//:pw@") }, "no SHA-256" => { "sha256" => 7 } }.each do |says, bad|
+      refused("binary_resume_invalid", says) { far.again(client, token).put(FILE, { "resume" => token.merge(bad) }) }
+    end
+    own = { "binary$" => "session", "entity" => "link", "slot" => "", "dialect" => far.dialect, "url" => url,
+            "match" => {}, "size" => SIZE, "offset" => 0 }
+    [{ "slot" => "take" }, { "dialect" => "zip" }].each do |bad|
+      refused("binary_resume_invalid", "no slot") { client.binary.abort(own.merge(bad)) }
+    end
+    assert_equal [0, 0], far.s.counts
+    client.binary.abort(own)
+    assert far.nth(1).gone
+  end
+
+  add("the JSON of an answer is read where a supplied fetch gives that alone", of: %w[google graph]) do |_, far|
+    fetch = lambda do |url, fetchdef|
+      res, err = ProjectNameUtilities::DefaultHttpFetch.call(url, fetchdef)
+      next [res, err] if res.nil? || !url.start_with?(far.s.far)
+      text = res["stream"].nil? ? res["body"].to_s : res["stream"].to_enum(:each).to_a.join
+      [res.slice("status", "statusText", "headers").merge("json" => -> { text.empty? ? nil : JSON.parse(text) }), err]
+    end
+    _, h = far.opened(far.s.client(STEPS, {}, { "system" => { "fetch" => fetch } }))
+    h.put(FILE)
+    whole(far)
+    assert_equal({ "id" => "far-1", "name" => "take.bin" }, h.info["answer"])
+  end
+
   add("a link of the caller's own opens a session, and its token names it") do |_, far|
     url = "#{far.s.far}/files/take?sig=#{H.signature(1)}"
     by = -> { far.s.client(STEPS).binary.link(url, { "session" => far.dialect }) }

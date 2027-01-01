@@ -264,6 +264,68 @@ module ProjectNameBinaryLinkCases
     bare(s.took[0], "accept-encoding")
   end
 
+  add("read", "a link asked for again goes under a key of its own", :again, :idempotency) do |_, s|
+    client = s.client({}, { "idempotency" => { "active" => true } })
+    s.holds = ->(n, got) { n == 1 && got.say(403) }
+    [nil, "mine"].each do |key|
+      next if key.nil? && s.ref.point["method"] == "GET"
+      _, h = s.on(client)
+      s.clear
+      assert F::FILE == h.bytes(nil, { "headers" => { "idempotency-key" => key }.compact })
+      sent = s.asked.map { |got| got.headers["idempotency-key"] }
+      assert_equal [2, 2], [sent.length, sent.uniq.length], sent.inspect
+      assert sent.none? { |one| one.to_s.empty? || one.include?(",") }, sent.inspect
+      s.took.each { |got| bare(got, "accept-encoding") }
+    end
+  end
+
+  add("read", "a link that is not ready is kept by no cache", :again, :cache) do |_, s|
+    next unless s.ref.point["method"] == "GET"
+    json = { "content-type" => "application/json" }
+    s.hands = ->(n, got) { n == 1 && got.say(202, json.merge("retry-after" => "0"), "{}") }
+    _, h = s.on(s.client({}, { "cache" => { "active" => true } }))
+    assert F::FILE == h.bytes
+    assert_equal [2, 1], s.counts
+  end
+
+  add("read", "a file that is not ready is waited for as long as it says, where nothing limits that") do |_, s|
+    came = []
+    s.holds = lambda do |n, got|
+      came << Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      n == 1 && got.say(202, { "retry-after" => "1" })
+    end
+    assert F::FILE == s.on(s.client({ "idle" => 0 }))[1].bytes
+    assert_operator came[1] - came[0], :>, 0.9
+  end
+
+  add("read", "a link at the API is asked with the headers of the call and the client's own") do |_, s|
+    s.states = ->(n) { { "url" => "/files/take?sig=#{H.signature(n)}" } }
+    _, h = s.on(s.client)
+    assert F::FILE == h.bytes(nil, { "headers" => { "Accept" => "audio/wav", "x-call" => "c1" } })
+    assert_equal ["audio/wav", "c1", H::CANARY], s.took[0].headers.values_at("accept", "x-call", "x-canary")
+  end
+
+  add("read", "a refusal of the credential that a link states for itself buys no token", :secrets) do |_, s|
+    client = s.client({}, { "secrets" => { "active" => true, "exchange" => {
+      "active" => true, "url" => "#{s.api}/token", "statuses" => [401] } } }, { "refresh" => "cred-w8Vz4Cs6" })
+    s.hands = lambda do |_, got|
+      json = { "content-type" => "application/json" }
+      got.path == "/token" && got.read && got.say(200, json, JSON.generate("access_token" => H::SECRETS[2]))
+    end
+    # Where the client's own credential goes, a link's may as well.
+    client.direct({ "path" => "/take" })
+    ours = /#{[H::BASIC, *H::SECRETS.first(2)].join("|")}/
+    headers = s.asked[0].headers.select { |_, value| value.match?(ours) }.transform_values { |value| value.gsub(ours, "cred-x9Kd2Lm5") }
+    next if headers.empty?
+    s.states = ->(n) { { "url" => "#{s.api}/files/take?sig=#{H.signature(n)}", "headers" => headers } }
+    s.holds = ->(_, got) { got.say(401) }
+    _, h = s.on(client)
+    s.clear
+    refused("binary_link_expired") { h.bytes }
+    assert_equal [0, 1 + s.asks], [s.asked.count { |got| got.path == "/token" }, s.took.length]
+    s.took.each { |got| assert_equal headers, got.headers.slice(*headers.keys) }
+  end
+
   add("read", "of an operation's endpoints, the one that states the link is asked", :again) do |_, s|
     op = H::CONFIG.dig("entity", s.ref.entity, "op", s.ref.op)
     points = op["points"]
@@ -306,6 +368,26 @@ module ProjectNameBinaryLinkCases
       assert_equal 403, refused("binary_link_expired") { other.bytes }.status
     end
     assert_equal [0, 0], s.counts
+  end
+
+  add("read", "in test mode a link ends as a real one does, and its end is worded as the model names it") do |_, s|
+    client = s.offline
+    { "link.until" => String, "link.expires_in" => Integer }.each do |path, kind|
+      s.facts[0]["expires"] = path
+      got = client.public_send(s.ref.accessor).public_send(s.ref.op, H.needs(s.ref.point)[1].merge("id" => "p1"))
+      link = (got.is_a?(Array) ? got[0] : got).data_get["link"]
+      assert_kind_of kind, link[path.split(".")[1]], path
+    end
+    s.facts[0]["expires"] = "link.until"
+    _, h = s.on(client)
+    url = h.link("read")["url"]
+    mock = ProjectNameTestFeature
+    clock = mock.method(:now_ms)
+    mock.define_singleton_method(:now_ms) { clock.call + 86_400_000 }
+    assert_equal 403, refused("binary_link_expired") { client.binary.link(url).bytes }.status
+    s.asks.zero? ? refused("binary_link_expired") { h.bytes } : assert(F::FILE == h.bytes)
+  ensure
+    mock&.define_singleton_method(:now_ms, clock)
   end
 
   add("write", "each thing that holds a file is sent as it is, with its length") do |dir, s|
@@ -450,6 +532,8 @@ module ProjectNameBinaryLinkCases
       soon(3) { refused("timeout") { put.call(how) }.timeout["kind"] }
     end
     assert_equal %w[connect idle], kinds
+    client = s.client({ "connect" => 0, "idle" => 400 }, {}, { "system" => { "fetch" => fetch } })
+    put.call(->(body) { sleep 0.6; nil while body.read(70000) })
   end
 
   add("write", "a file that the far end has took is there, whatever follows in its answer") do |_, s|
@@ -639,6 +723,39 @@ module ProjectNameBinaryLinkCases
     end
   end
 
+  add("own", "what is no URL of a file, or is over, is refused before a request there") do |_, s, url|
+    client = s.client
+    ["http://localhost:70000/files/take", url.sub("//", "//:pw@")].each do |bad|
+      refused("binary_link_refused") { client.binary.link(bad).bytes }
+    end
+    ["2020-01-01", "2020-01-01T10:30"].each do |over|
+      refused("binary_link_expired") { client.binary.link(url, { "expires" => over }).bytes }
+    end
+    assert_equal [0, 0], s.counts
+  end
+
+  add("own", "what a supplied fetch gives that is no answer ends the call, and its refusal is told of in text alone") do |_, s, url|
+    said = nil
+    by = s.client({}, {}, { "system" => { "fetch" => ->(_, _) { said } } }).binary.link(url)
+    said = [nil, nil]
+    refused("request_no_response") { by.bytes }
+    said = ["no answer", nil]
+    refused("request_invalid_response") { by.bytes }
+    said = [nil, RuntimeError.new("the cable is out")]
+    assert_includes H.refused { by.bytes }.message, "the cable is out"
+    { "image/png" => false, "text/plain" => true }.each do |type, quoted|
+      said = [{ "status" => 500, "headers" => { "content-type" => type }, "body" => "what it says" }, nil]
+      assert_equal quoted, refused("binary_link_failed") { by.bytes }.message.include?("what it says"), type
+    end
+  end
+
+  add("own", "one that is about to end is used to its end", *RESUMES) do |dir, s, url|
+    path = File.join(dir, "own.bin")
+    s.holds = ->(n, got) { n == 1 && F.broken(got) }
+    s.client.binary.link(url, { "expires" => 1 }).save(path)
+    assert_equal [true, "1,1"], [F::FILE == File.binread(path), s.sigs]
+  end
+
   add("own", "its first refusal is final, and its error shows none of it") do |_, s, url|
     s.holds = ->(_, got) { got.say(403, { "content-type" => "text/plain" }, "gone: #{got.path}") }
     err = refused("binary_link_expired", "gone: ") { s.client.binary.link(url).bytes }
@@ -672,6 +789,16 @@ module ProjectNameBinaryLinkCases
     s.client.binary.link(url.sub(H.signature(1), H.signature(2))).save(path, { "resume" => token })
     assert F::FILE == File.binread(path)
     assert_equal ["bytes=1000-69999"], s.took.map { |got| got.headers["range"] }
+  end
+
+  add("own", "the token that an error carries shows no link, and goes on by the same one", *RESUMES) do |dir, s, url|
+    path = File.join(dir, "own.bin")
+    s.holds = ->(n, got) { n == 1 && F.broken(got) }
+    by = s.client({ "attempts" => 1 }).binary.link(url)
+    token = JSON.parse(JSON.generate(refused("binary_truncated") { by.save(path, { "keepPartial" => true }) }.resume))
+    refute_includes JSON.generate(token), H.signature(1)
+    s.client.binary.link(url).save(path, { "resume" => token })
+    assert_equal [true, "1,1"], [F::FILE == File.binread(path), s.sigs]
   end
 
   # The cases that this SDK can run, each with a link of its slot as the case states it.
