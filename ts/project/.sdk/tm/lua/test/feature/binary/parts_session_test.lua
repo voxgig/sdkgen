@@ -63,7 +63,8 @@ end
 -- The client's credential, but where a signer would refuse the parts.
 function Site:client(binary, feature, options)
   local unsigned = uploads.HASHES and (self.kind.bytes == "form" or (options or {}).limit ~= nil)
-  return link.Site.client(self, binary, feature, unsigned and options or support.credentialed(options))
+  return link.Site.client(self, binary, feature,
+    unsigned and merged({ auth = { active = false } }, options) or support.credentialed(options))
 end
 
 
