@@ -759,7 +759,7 @@ sub cases {
 
 my $LACKS = 'MSWin32' eq $^O ? 'this perl forks threads (Windows)'
   : !has('indirect') ? 'this SDK does not have the indirect plugin active'
-  : @SLOTS ? undef : 'this SDK declares no slot that a link writes';
+  : @SLOTS ? undef : 'this SDK declares no slot that such a session writes';
 
 counted('linked sessions', $LACKS, map {
   my ($ref, $dialect, $name, $more, $run) = @$_;

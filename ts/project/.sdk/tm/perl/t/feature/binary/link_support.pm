@@ -271,6 +271,9 @@ our @ISA = ('ProjectNameBinaryFarEnds');
 my ($TRUE, $JSON) = ($ProjectNameBinarySupport::TRUE, $ProjectNameBinarySupport::JSON);
 my $OCTET = 'application/octet-stream';
 
+# What stands for the slot of a link that no operation hands out.
+our $NONE = { entity => '', slot => '', op => '', point => { links => [] }, way => 'read', kind => '' };
+
 # Runs with the slot's links stated as `$more` says, or as the model does.
 sub with {
   my ($class, $ref, $more, $run) = @_;
@@ -278,7 +281,9 @@ sub with {
     slot => $ref->{slot}, dir => $ref->{way}, %{ $more || {} } };
   my $facts = [$more ? { map { ($_ => $fact->{$_}) } grep { defined $fact->{$_} } keys %$fact }
     : grep { $ref->{slot} eq $_->{slot} && $ref->{way} eq $_->{dir} } @{ $ref->{point}{links} }];
-  ProjectNameBinarySupport::stating($ref, $facts, sub { $class->new($ref, $facts)->serve($run) });
+  my $serve = sub { $class->new($ref, $facts)->serve($run) };
+  return $serve->() if $ref == $NONE;
+  ProjectNameBinarySupport::stating($ref, $facts, $serve);
   return;
 }
 
@@ -713,6 +718,8 @@ sub counted {
       ok($done, 'it runs to its end') or diag("$err");
     };
   }
+  # A test file in which no test ran fails.
+  SKIP: { skip $lacking, 1 if defined $lacking; }
   note("binary: $block skipped, $lacking") if defined $lacking;
   note("binary: $block ran $ran case(s), $failed failed");
   return;

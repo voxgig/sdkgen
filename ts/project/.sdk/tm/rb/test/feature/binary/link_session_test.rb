@@ -668,7 +668,7 @@ module ProjectNameBinaryFarSession
   LACKS = if !H.has?("indirect")
             "this SDK does not have the indirect plugin active"
           elsif SLOTS.empty?
-            "this SDK declares no slot that a link writes"
+            "this SDK declares no slot that such a session writes"
           end
 end
 

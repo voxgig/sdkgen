@@ -1241,15 +1241,13 @@ add(own => 'its first refusal is final, and its error shows none of it', [], sub
 });
 
 add(own => 'in test mode what is put at a URL is read there, and is in no slot', [], sub {
-  my (undef, $s) = @_;
-  my $client = $s->offline;
+  my $client = ProjectNameSDK->test({}, ProjectNameTestRunner::at_path({ feature => { binary => { active => $TRUE } } }));
   my $by = sub { $client->binary->link('https://files.example.test/take?sig=' . signature(1)) };
   is(error_of(sub { $by->()->bytes })->status, 404, 'nothing is there');
   $by->()->put(substr $FILE, 0, 1000);
   ok(substr($FILE, 0, 1000) eq $by->()->bytes, 'what was put is');
-  is($s->stored($client)->{size}, $SIZE, 'the slot is as it was');
   my ($mock) = grep { 'test' eq $_->{name} } @{ $client->{features} };
-  is_deeply([keys %{ $mock->slots }], [$s->{ref}{entity}], 'and no other is there');
+  is_deeply($mock->slots, {}, 'and no slot is there');
 });
 
 add(own => "a kept part's token names the link, and goes on by one signed anew", \@RESUMES, sub {
@@ -1333,12 +1331,12 @@ counted('indirect', $FORKS // $OFF // (@SLOTS ? undef : 'this SDK declares no sl
   map { [$_->[0], run_on(@$_[1 .. 3])] } slot_cases());
 
 # A link of the caller's own: no operation is behind it.
-counted('link', $FORKS // $OFF // (@SLOTS ? undef : 'this SDK declares no slot to seed'),
+counted('link', $FORKS // $OFF,
   map { [$_->[0], run_on($_->[1], {}, $_->[3], sub { "$_[0]{far}/files/take?sig=" . signature(1) })] }
-    @SLOTS ? cases_of(own => $SLOTS[0]) : ());
+    cases_of(own => $SLOTS[0] || $ProjectNameBinaryFarWorld::NONE));
 
 # The methods of a slot that a link moves, where this SDK cannot use one.
-counted('indirect off', $FORKS // (@SLOTS ? undef : 'this SDK declares no slot that a link moves'), map {
+counted('indirect off', $FORKS, map {
   my $ref = $_;
   ["$ref->{entity}.$ref->{op}:$ref->{slot} $ref->{way} names the plugin", run_on($ref, undef, sub {
     my (undef, $s) = @_;

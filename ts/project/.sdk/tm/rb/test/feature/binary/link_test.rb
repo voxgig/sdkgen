@@ -1057,14 +1057,13 @@ module ProjectNameBinaryLinkCases
     refute_includes H.quoted(err), H.signature(1)
   end
 
-  add("own", "in test mode what is put at a URL is read there, and is in no slot") do |_, s, _|
-    client = s.offline
+  add("own", "in test mode what is put at a URL is read there, and is in no slot") do
+    client = ProjectNameSDK.test({}, H::Runner.at_path({ "feature" => { "binary" => { "active" => true } } }))
     by = -> { client.binary.link("https://files.example.test/take?sig=#{H.signature(1)}") }
     assert_equal 404, H.refused { by.call.bytes }.status
     by.call.put(F::FILE.byteslice(0, 1000))
     assert_equal F::FILE.byteslice(0, 1000), by.call.bytes
-    assert_equal F::SIZE, s.stored(client)["size"]
-    assert_equal [s.ref.entity], client.features.find { |one| one.get_name == "test" }.slots.keys
+    assert_equal({}, client.features.find { |one| one.get_name == "test" }.slots)
   end
 
   add("own", "a kept part's token names the link, and goes on by one signed anew", *RESUMES) do |dir, s, url|
@@ -1142,9 +1141,8 @@ class ProjectNameBinaryLinkTest < Minitest::Test
   include ProjectNameBinaryFar::Asserts
   include ProjectNameBinaryLinkCases
 
-  ref = ProjectNameBinaryLinkCases::SLOTS[0]
-  none = ref.nil? ? "this SDK declares no slot to seed" : nil
-  F.counted(self, "link", OFF || none, (ref.nil? ? [] : ProjectNameBinaryLinkCases.cases("own", ref)).map do |name, _, _, run|
+  ref = ProjectNameBinaryLinkCases::SLOTS[0] || F::World::NONE
+  F.counted(self, "link", OFF, ProjectNameBinaryLinkCases.cases("own", ref).map do |name, _, _, run|
     [name, ->(dir) { F::World.on(ref, {}) { |s| instance_exec(dir, s, "#{s.far}/files/take?sig=#{H.signature(1)}", &run) } }]
   end)
 end

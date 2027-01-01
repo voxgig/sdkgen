@@ -128,6 +128,9 @@ module ProjectNameBinaryFar
   # A slot whose links one server, the API, hands out, and the storage that they lead to
   # on another host.
   class World
+    # What stands for the slot of a link that no operation hands out.
+    NONE = H::Slot.new(entity: "", slot: "", op: "", point: { "links" => [] }, way: "read", kind: "").freeze
+
     attr_reader :ref, :facts, :api, :far
     # What the nth link states beside its URL, and what answers a server's nth request in
     # place of its usual answer, where it does.
@@ -141,7 +144,7 @@ module ProjectNameBinaryFar
       }.merge(more).compact]
       facts ||= ref.point["links"].select { |fact| ref.slot == fact["slot"] && ref.way == fact["dir"] }
       world = new(ref, facts)
-      H.stating(ref, facts) { yield world }
+      ref.equal?(NONE) ? yield(world) : H.stating(ref, facts) { yield world }
     ensure
       world&.close
     end
