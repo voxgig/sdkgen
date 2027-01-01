@@ -363,7 +363,7 @@ add(read => 'a file that is to be ready at a time is asked for again then', [], 
   my (undef, $s) = @_;
   $s->holds(sub { 1 == $_[0] && $_[1]->say(202, { 'retry-after' => header_time(1) }) });
   my (undef, $h) = $s->on($s->client);
-  soon(sub { ok($FILE eq $h->bytes, 'it comes then') }, 3);
+  soon(sub { ok($FILE eq $h->bytes, 'it comes then') });
   is($s->sigs, '1,1', 'by the one link');
 });
 
@@ -577,6 +577,16 @@ for my $way (qw(read write)) {
     }
   });
 }
+
+add(write => 'a call for a link is filed as what writes the slot, or as what stands for it', [], sub {
+  my (undef, $s) = @_;
+  my ($ent) = $s->on($s->client);
+  my @filed = map {
+    my $slot = { write => $_->[0], link => { write => { op => $_->[1], action => 'x' } } };
+    ProjectNameBinaryHandle->new($ent, { take => $slot }, 'take')->_linked('write')->{filed}
+  } ['patch', 'update'], [undef, 'create'], [undef, 'load'];
+  is_deeply(\@filed, [map { +{ op => $_, action => 'take' } } qw(patch create update)], 'the operation');
+});
 
 add(write => 'no stage of a call shows the form that its link states', [':form'], sub {
   my (undef, $s) = @_;
@@ -981,9 +991,9 @@ add(write => 'a supplied fetch is given up on where nothing of its file moves, a
   };
   my $client = $s->client({ connect => 400, idle => 400 }, {}, { system => { fetch => $fetch } });
   $put->($client, sub { my ($next) = @_; Time::HiRes::sleep(0.1) while defined $next->() });
-  for my $end ([connect => sub { sleep 5 }], [idle => sub { $_[0]->(); sleep 5 }]) {
+  for my $end ([connect => sub { sleep 20 }], [idle => sub { $_[0]->(); sleep 20 }]) {
     my ($kind, $how) = @$end;
-    is(soon(sub { refused(timeout => sub { $put->($client, $how) }) }, 3)->{timeout}{kind}, $kind, "in $kind");
+    is(soon(sub { refused(timeout => sub { $put->($client, $how) }) })->{timeout}{kind}, $kind, "in $kind");
   }
   $client = $s->client({ connect => 0, idle => 400 }, {}, { system => { fetch => $fetch } });
   $put->($client, sub { my ($next) = @_; Time::HiRes::sleep(0.6); while (defined $next->()) { } });
@@ -1000,7 +1010,7 @@ add(write => 'a file that the far end has took is there, whatever follows in its
       $follows->($got);
       return 1;
     });
-    soon(sub { $h->put($FILE) }, 3);
+    soon(sub { $h->put($FILE) });
     is($h->info->{etag}, $ETAG, 'its tag is known');
   }
 });
@@ -1327,9 +1337,11 @@ add(own => 'what a supplied fetch gives that is no answer ends the call, and its
   like(error_of(sub { $by->bytes }), qr/the cable is out/, 'its own error is told of');
   for my $case (['image/png', 0], ['text/plain', 1]) {
     my ($type, $quoted) = @$case;
-    @said = ({ status => 500, headers => { 'content-type' => $type }, body => 'what it says', unreadable => 1 }, undef);
+    my $let = 0;
+    @said = ({ status => 500, headers => { 'content-type' => $type }, body => 'what it says', unreadable => 1,
+      cancel => sub { $let = 1 } }, undef);
     my $err = refused(binary_link_failed => sub { $by->bytes });
-    is(0 <= index("$err", 'what it says') ? 1 : 0, $quoted, "a body of $type");
+    is_deeply([0 <= index("$err", 'what it says') ? 1 : 0, $let], [$quoted, 1], "a body of $type, let go");
   }
 });
 

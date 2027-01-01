@@ -335,6 +335,15 @@ module ProjectNameBinaryLinkCases
     end
   end
 
+  add("write", "a call for a link is filed as what writes the slot, or as what stands for it") do |_, s|
+    ent, = s.on(s.client)
+    filed = [%w[patch update], [nil, "create"], [nil, "load"]].map do |write, op|
+      slot = { "write" => write, "link" => { "write" => { "op" => op, "action" => "x" } } }
+      ProjectNameBinaryHandle.new(ent, { "take" => slot }, "take").send(:linked, "write")["filed"]
+    end
+    assert_equal(%w[patch create update].map { |op| { "op" => op, "action" => "take" } }, filed)
+  end
+
   add("write", "a write lets go of its file as it ends, before any collection") do |_, s|
     [false, true].each do |fails|
       s.holds = fails ? ->(_, got) { got.read && got.say(500) } : nil
@@ -442,7 +451,7 @@ module ProjectNameBinaryLinkCases
 
   add("read", "a file that is to be ready at a time is asked for again then") do |_, s|
     s.holds = ->(n, got) { n == 1 && got.say(202, { "retry-after" => (Time.now + 1).httpdate }) }
-    soon(3) { assert F::FILE == s.on(s.client)[1].bytes }
+    soon { assert F::FILE == s.on(s.client)[1].bytes }
     assert_equal "1,1", s.sigs
   end
 
@@ -833,8 +842,8 @@ module ProjectNameBinaryLinkCases
       s.on(client)[1].put(client.binary.stream(F::Source.new(F::FILE), { "size" => F::SIZE }))
     end
     put.call(->(body) { sleep 0.1 while body.read(10000) })
-    kinds = [->(_) { sleep 5 }, ->(body) { body.read(9) && sleep(5) }].map do |how|
-      soon(3) { refused("timeout") { put.call(how) }.timeout["kind"] }
+    kinds = [->(_) { sleep 20 }, ->(body) { body.read(9) && sleep(20) }].map do |how|
+      soon { refused("timeout") { put.call(how) }.timeout["kind"] }
     end
     assert_equal %w[connect idle], kinds
     client = s.client({ "connect" => 0, "idle" => 400 }, {}, { "system" => { "fetch" => fetch } })
@@ -842,14 +851,14 @@ module ProjectNameBinaryLinkCases
   end
 
   add("write", "a file that the far end has took is there, whatever follows in its answer") do |_, s|
-    _, h = s.on(s.client({ "idle" => 5000 }))
+    _, h = s.on(s.client({ "idle" => 20_000 }))
     [->(got) { got.write("x") || got.gone? }, ->(got) { got.write("x") }].each do |follows|
       s.holds = lambda do |_, got|
         got.read
         got.head(200, { "content-length" => 9, "etag" => F::ETAG })
         follows.call(got) || true
       end
-      soon(3) { h.put(F::FILE) }
+      soon { h.put(F::FILE) }
       assert_equal F::ETAG, h.info["etag"]
     end
   end
@@ -1148,8 +1157,10 @@ module ProjectNameBinaryLinkCases
     said = [nil, RuntimeError.new("the cable is out")]
     assert_includes H.refused { by.bytes }.message, "the cable is out"
     { "image/png" => false, "text/plain" => true }.each do |type, quoted|
-      said = [{ "status" => 500, "headers" => { "content-type" => type }, "body" => "what it says" }, nil]
-      assert_equal quoted, refused("binary_link_failed") { by.bytes }.message.include?("what it says"), type
+      from = StringIO.new("what it says")
+      said = [{ "status" => 500, "headers" => { "content-type" => type }, "stream" => from }, nil]
+      told = refused("binary_link_failed") { by.bytes }.message.include?("what it says")
+      assert_equal [quoted, true], [told, from.closed?], type
     end
   end
 

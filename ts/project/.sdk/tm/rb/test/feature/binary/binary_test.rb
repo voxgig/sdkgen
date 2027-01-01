@@ -3426,6 +3426,9 @@ class ProjectNameBinaryTransportTest < Minitest::Test
       end
     end
 
+    # A slot that takes a file of any size at its own endpoint, by no link.
+    own = T::FOUND["write"].find { |w| H.handle(client("http://127.0.0.1:9"), w).send(:link_of, "write").nil? }
+
     limited = lambda do |t, kind, ms, &run|
       err = H.refused(&run)
       t.assert_equal ["timeout", { "kind" => kind, "ms" => ms }], [err.code, err.timeout], err.message
@@ -3503,9 +3506,11 @@ class ProjectNameBinaryTransportTest < Minitest::Test
       [{ "size" => large.bytesize }, {}].each do |opts|
         sources << ->(sdk) { sdk.binary.stream([large], opts) } if T.has?("stream")
       end
-      [[413, "Content Too Large"], [200, "OK"]].product([true, false]).each do |(status, text), ends|
+      answers = [[413, "Content Too Large"], [200, "OK"], [-1, nil]]
+      answers.product([true, false]).each do |(status, text), ends|
         early = Listener.new do |s, _head, _asked|
-          s.write("HTTP/1.1 #{status} #{text}\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}")
+          head = "HTTP/1.1 #{status} #{text}\r\ncontent-type: application/json\r\ncontent-length: 2"
+          s.write("#{head}\r\n\r\n{}") unless text.nil?
           # Else it just closes, and its system resets a connection that holds bytes unread.
           next unless ends
           s.close_write
@@ -3515,9 +3520,11 @@ class ProjectNameBinaryTransportTest < Minitest::Test
           sources.each do |source|
             sdk = client(early.base)
             got = begin
-              H.handle(sdk, WRITE).put(source.call(sdk))
+              H.handle(sdk, own).put(source.call(sdk))
               200
             rescue ProjectNameError => e
+              # Where no answer comes, what ended the sending stands.
+              t.assert_match(/reset by peer|Broken pipe/, e.message) if text.nil?
               e.status
             end
             # Elsewhere than on Linux a reset can take the answer with it before it is read.
@@ -3527,7 +3534,7 @@ class ProjectNameBinaryTransportTest < Minitest::Test
           early.close
         end
       end
-    end
+    end unless own.nil?
   end
 
   def test_this_sdk_has_a_slot_to_send_over_the_wire

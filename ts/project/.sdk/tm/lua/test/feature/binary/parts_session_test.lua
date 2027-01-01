@@ -579,7 +579,7 @@ end, { needs = { ":complete" }, more = { session = { complete = { list = json.nu
 add("a completion that the API puts off until a date is asked for again then", function(s)
   local later = { ["retry-after"] = support.http_time(os.time() + 1) }
   local ent = s:opened(s:client(), nil, { complete = { ["1"] = { "say", 202, later } } })
-  soon(function() return done(ent:send(TAPE)) end, 3)
+  soon(function() return done(ent:send(TAPE)) end)
   came(s, "a file", s:flow(3, "complete"))
 end, { needs = { ":complete" } })
 

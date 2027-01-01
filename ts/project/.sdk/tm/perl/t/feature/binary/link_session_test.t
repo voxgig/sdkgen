@@ -380,7 +380,7 @@ add('an append that is refused until a date is made again then', sub {
   my (undef, $far) = @_;
   $far->does(undef, sub { 1 == $_[0] && $_[1]->say(503, { 'retry-after' => header_time(1) }) });
   my $h = $far->opened($far->{s}->client({ %STEPS, idle => 5000 }));
-  soon(sub { $h->put($FILE) }, 3);
+  soon(sub { $h->put($FILE) });
   whole($far);
 });
 
@@ -457,7 +457,7 @@ add('the answers are let go, whatever a transport of the program\'s own leaves',
   is_deeply([grep { !$bodies->[$_]->ended } 0 .. $#$bodies], [], 'and no answer is held');
 });
 
-add('an answer is read no further than it has to be, and one that breaks is none the less an answer', sub {
+add('an answer whose body stops short is none the less an answer', sub {
   my (undef, $far) = @_;
   $far->does(undef, sub {
     my ($number, $got) = @_;
@@ -605,12 +605,17 @@ add('in test mode a file goes in a session of the mock\'s, and one that is ended
     $appends++ if ($call[2]{transfer} || {})->{append};
     return $inner->(@call);
   });
-  $far->opened($client)->put($FILE, { chunk => $STEP });
-  is($far->{s}->stored($client)->{size}, $SIZE, 'the slot has it');
-  $appends = 0;
-  my $h = $far->opened($client);
-  refused(request_aborted => sub { $h->put($FILE, { chunk => $STEP }, { signal => sub { 1 < $appends } }) });
-  my $token = kept($h->token);
+  my $begun = sub {
+    my $h = $far->opened($client);
+    $appends = 0;
+    refused(request_aborted => sub { $h->put($FILE, { chunk => $STEP }, { signal => sub { 1 < $appends } }) });
+    return ($h, kept($h->token));
+  };
+  my ($h, $token) = $begun->();
+  $h->put($FILE, { resume => $token });
+  is($far->{s}->stored($client)->{etag}, '"' . substr(Digest::SHA::sha256_hex($FILE), 0, 32) . '"', 'the slot has it');
+  is($appends, 3, 'it goes on with what is left');
+  ($h, $token) = $begun->();
   $client->binary->abort($token);
   is(refused(binary_session_expired => sub { $h->put($FILE, { resume => $token }) })->status, 404, 'it is not there');
 });

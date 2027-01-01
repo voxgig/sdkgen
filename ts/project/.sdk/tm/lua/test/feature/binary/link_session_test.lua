@@ -8,7 +8,7 @@ local json = require("dkjson")
 local support = require("test.feature.binary.binary_support")
 local link = require("test.feature.binary.link_support")
 local LinkFar = require("test.feature.binary.link_far")
-local BinaryHandle = require("utility.codec.handle")
+local _, BinaryHandle = pcall(require, "utility.codec.handle")
 local helpers = require("core.helpers")
 local sha = require("utility.sha")
 
@@ -276,7 +276,7 @@ end)
 add("an append that is refused until a date is made again then", {}, function(s)
   local h = opened(s, s:client({ session = { chunk = STEP }, idle = 5000 }))
   s:plan({ breaks = { { "say", 503, { ["retry-after"] = support.http_time(os.time() + 1) } } } })
-  soon(function() return assert(h:put(FILE)) end, 3)
+  soon(function() return assert(h:put(FILE)) end)
   whole(s)
 end)
 
@@ -353,7 +353,7 @@ add("the answers are let go, whatever a transport of the program's own leaves", 
 end)
 
 
-add("an answer is read no further than it has to be, and one that breaks is none the less an answer", {}, function(s)
+add("an answer whose body stops short is none the less an answer", {}, function(s)
   s:plan({ breaks = { [3] = { "say", s.dialect == "tus" and 200 or 201, { ["content-length"] = 9,
     ["upload-offset"] = SIZE, ["upload-complete"] = "?1" }, "{}", true } } })
   local h = opened(s, s:client({ session = { chunk = STEP }, idle = 300 }))
@@ -518,20 +518,32 @@ add("a request without a body states that length, once", {}, function(s)
 end, { "google" })
 
 
+-- The entity tag that the mock gives a file.
+local function tag(bytes)
+  local hex = string.gsub(sha.sha256(bytes), ".", function(c) return string.format("%02x", string.byte(c)) end)
+  return '"' .. string.sub(hex, 1, 32) .. '"'
+end
+
+
 add("in test mode a file goes in a session of the mock's, and one that is ended is gone", {}, function(s)
   local appends = 0
   local client = link.wrapped(s:offline(), function(fetch, ctx, url, def)
     if (def.transfer or {}).append then appends = appends + 1 end
     return fetch(ctx, url, def)
   end)
-  assert(opened(s, client):put(FILE, { chunk = STEP }))
-  assert.are.equal(SIZE, s:stored(client).size)
-  appends = 0
-  local h = opened(s, client)
-  refused("request_aborted", function()
-    return h:put(FILE, { chunk = STEP }, { signal = function() return 1 < appends end })
-  end)
-  local token = kept(h)
+  local function begun()
+    local h = opened(s, client)
+    appends = 0
+    refused("request_aborted", function()
+      return h:put(FILE, { chunk = STEP }, { signal = function() return 1 < appends end })
+    end)
+    return h, kept(h)
+  end
+  local h, token = begun()
+  assert(h:put(FILE, { resume = token }))
+  assert.are.equal(tag(FILE), s:stored(client).etag)
+  assert.are.equal(3, appends)
+  h, token = begun()
   assert(client.binary.abort(token))
   assert.are.equal(404, refused("binary_session_expired", function()
     return h:put(FILE, { resume = token })
@@ -577,8 +589,7 @@ add("in test mode a session is one of the mock's own, and takes each byte once",
   first = function() ended = put(url, s.dialect) ~= nil end
   put(url, s.dialect)
   assert.is_true(ended)
-  local hex = string.gsub(sha.sha256(FILE), ".", function(c) return string.format("%02x", string.byte(c)) end)
-  assert.are.equal('"' .. string.sub(hex, 1, 32) .. '"', s:stored(client).etag)
+  assert.are.equal(tag(FILE), s:stored(client).etag)
   refused(s.dialect == "graph" and "binary_session_expired" or "binary_session_conflict",
     function() return put(url, s.dialect) end)
 end)
