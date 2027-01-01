@@ -3598,8 +3598,9 @@ class BinaryTest extends TestCase
                 // One that is never made ends at the connect limit.
                 $mute = str_replace('http:', 'https:', self::listener('late'));
                 foreach ([[], ['timeout'], ['timeout', 'retry']] as $on) {
-                    $on = array_filter($on, self::featured(...));
-                    $sdk = $client($mute, ['connect' => 300, 'idle' => 20000], array_fill_keys($on, ['active' => true]));
+                    $off = self::featured('retry') ? ['retry' => ['active' => false]] : [];
+                    $on = array_fill_keys(array_filter($on, self::featured(...)), ['active' => true]);
+                    $sdk = $client($mute, ['connect' => 300, 'idle' => 20000], [...$off, ...$on]);
                     // A retry sends no stream again.
                     $sources = ['FILE', ...self::has('stream') && count($on) < 2 ?
                         [$sdk->binary()->stream(new \ArrayIterator(['FILE']), ['size' => 4])] : []];

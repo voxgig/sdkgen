@@ -3198,7 +3198,7 @@ def _transport_cases(early_base, flood_base):
             runs = [(own, []) for own in _transports()] + [({}, ["timeout"]), ({}, ["timeout", "retry"])]
             for own, others in runs:
                 sdk = _client(early_base.replace("http:", "https:"), {"connect": 300, "idle": 20000}, own,
-                              {name: {"active": True} for name in others if featured(name)})
+                              {name: {"active": name in others} for name in ("timeout", "retry") if featured(name)})
                 # A retry sends no stream again.
                 sources = [b"FILE"] + ([sdk.binary.stream(iter([b"FILE"]), {"size": 4})]
                                        if has("stream") and "retry" not in others else [])
