@@ -22,6 +22,7 @@ import KOTLINPACKAGE.utility.struct.Struct
 const val ERROR_BODY_MAX = 65536
 
 // An error answer's body, given as a stream, read to a bound: the rest is let go.
+// The status has come, so what ends the reading, a limit as well, ends the text alone.
 private fun boundedError(response: Response) {
   if ((response.stream ?: response.body) !is InputStream) return
   val text = ResultBody.boundedText(response, ERROR_BODY_MAX)
@@ -30,6 +31,7 @@ private fun boundedError(response: Response) {
   val json = if (text.isBlank()) null else try {
     Json.parse(Media.jsonText(text))
   } catch (e: RuntimeException) {
+    response.unreadable = true
     null
   }
   response.jsonFunc = java.util.function.Supplier { json }
@@ -80,8 +82,11 @@ fun resultBody(ctx: Context): Result {
 object ResultBody {
 
   // A body's first `max` bytes as text; the rest is never read.
-  internal fun boundedText(response: Response, max: Int): String =
-    String(head(response.stream ?: response.body, max), Charsets.UTF_8)
+  internal fun boundedText(response: Response, max: Int): String {
+    val body = response.stream ?: response.body
+    return String(head(body, max), if (body !is InputStream) Charsets.UTF_8
+      else charsetOf(Response.headerValue(response.headers, "content-type")))
+  }
 
   // A body's first `max` bytes, or those that came before it failed. Nothing is
   // read past them: a server that has sent them may send no more.

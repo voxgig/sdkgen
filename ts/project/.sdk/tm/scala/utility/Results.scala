@@ -73,17 +73,23 @@ object ResultBody {
         raw.asInstanceOf[CtxFn[Unit]](ctx)
         return result
       }
-      // An error answer to a file point is read to a bound; the rest is let go.
+      val sent = if (ctx.spec == null) null else ctx.spec.headers
+      // An error answer to a file point is read to a bound; the rest is let go. The
+      // status has come, so what ends the reading, a limit as well, ends the text alone.
       if ("failed" == reader && source(response).isInstanceOf[InputStream]) {
         result.text = boundedText(response, ErrorBodyMax)
-        result.body = Json.parseOrNull(Media.jsonText(result.text))
+        val json = Media.jsonText(result.text)
+        try result.body = if (json.isBlank) null else Json.parse(json)
+        catch {
+          case _: RuntimeException => result.err = Response.unreadableBody(ctx, result.status,
+            result.headers, result.text, sent, result.err)
+        }
         return result
       }
       if (source(response) != null && result.err == null && "events" == reader) {
         readEvents(ctx, response, result)
         return result
       }
-      val sent = if (ctx.spec == null) null else ctx.spec.headers
       var read = true
       if (response != null && response.jsonFunc != null && (response.body != null || response.jsonOnly)) {
         try result.body = response.jsonFunc.get()
@@ -109,8 +115,11 @@ object ResultBody {
   }
 
   // A body's first `max` bytes as text; the rest is never read.
-  def boundedText(response: Response, max: Int): String =
-    new String(head(source(response), max), StandardCharsets.UTF_8)
+  def boundedText(response: Response, max: Int): String = {
+    val body = source(response)
+    new String(head(body, max), if (!body.isInstanceOf[InputStream]) StandardCharsets.UTF_8
+      else Fetcher.charsetOf(Response.headerValue(response.headers, "content-type")))
+  }
 
   // A body's first `max` bytes, or those that came before it failed. Nothing is
   // read past them: a server that has sent them may send no more.

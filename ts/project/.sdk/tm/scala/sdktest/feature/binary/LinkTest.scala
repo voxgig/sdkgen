@@ -450,6 +450,19 @@ object SdkLinkTestMain {
       s.plan().stores(0)(answer)
       expect(503, SdkBinaryTestMain.refused(h.bytes()).status)
     }
+
+    // What ends the reading of such a text ends the text alone.
+    val late = s.on(s.client(om("idle" -> I(1000))))
+    s.plan().stores(1) { req =>
+      req.begin(403, Map("content-type" -> "application/json"))
+      req.send("{\"error\":\"refused\"".getBytes(StandardCharsets.US_ASCII))
+      req.hold()
+    }
+    if (0 == s.asks()) expect(403, refused("binary_link_expired")(late.bytes()).status)
+    else {
+      reads(late)
+      expect((2, 2), s.counts())
+    }
   }
 
   private def saveDigest(s: LinkSite): Unit = {
@@ -999,6 +1012,11 @@ object SdkLinkTestMain {
       typed.getRootCtx().utility.codec = om()
       refused("body_codec_missing")(h.put(file()))
       expect(2, by.took().size)
+
+      // Fields of which none has a value make no form.
+      by.states = Map("fields" -> om("none" -> null))
+      by.on(by.client()).put(file())
+      expect(Seq(("PUT", whole())), by.took().map(req => (req.method, req.sum)))
     }
   }
 

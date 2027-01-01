@@ -26,8 +26,9 @@ import java.util.zip.GZIPOutputStream
 
 import com.sun.net.httpserver.{HttpExchange, HttpServer}
 
-import SCALAPACKAGE.core.{BinarySourceBase, Config, Context, Helpers, ProjectNameSDK, SdkEntity, SdkError}
+import SCALAPACKAGE.core.{BinarySourceBase, Config, Context, Helpers, ProjectNameSDK, Response, SdkEntity, SdkError}
 import SCALAPACKAGE.feature.{BinaryPlugin, TestFeature}
+import SCALAPACKAGE.utility.ResultBody
 
 object SdkBinaryTestMain {
 
@@ -2277,7 +2278,42 @@ object SdkBinaryTestMain {
             same("code", "request_status", e.code)
             val ctx = sdk.getUtility().makeContext(om("opname" -> "load"), sdk.getRootCtx())
             ctx.point = new LinkedHashMap[String, Object](r.point)
-            same("preview", seen, prop(ctx.utility.fetcher(ctx, base + "/file", om("method" -> "GET")), "body"))
+            val res = ctx.utility.fetcher(ctx, base + "/file", om("method" -> "GET"))
+            same("preview", seen, ResultBody.boundedText(new Response(Helpers.toMapAny(res)), 65536))
+          }
+        }
+      }
+
+      add("a refusal whose text never ends keeps its status, and such a redirect is followed") { _ =>
+        val file = B8("FILE-CONTENT")
+        for (said <- Seq("{\"error\":\"refused\"", "{\"error\":\"refused\"}")) {
+          // Refuses a request below /no, and sends one below /hop on to the file.
+          rawBase { socket =>
+            val head = headOf(socket)
+            val close = "connection" -> "close"
+            if (!head.contains(" /no/") && !head.contains(" /hop/")) {
+              answers(socket, "200 OK", Seq("content-type" -> media, close), file)
+            }
+            else {
+              if (head.contains(" /no/")) answers(socket, "403 Forbidden", Seq("content-type" -> "application/json", close), B8(said))
+              else answers(socket, "302 Found", Seq("location" -> "/file", close), B8(said))
+              mute(socket)
+            }
+          } { base =>
+            val late = refused(bytes(handle(client(base + "/no", om("connect" -> I(5000), "idle" -> I(1000))), r)._2))
+            same("text", if (said.endsWith("}")) om("error" -> "refused") else null, prop(late.result, "body"))
+
+            // The caller gives up once the status has come.
+            val signal = new java.util.concurrent.CompletableFuture[Object]()
+            val sdk = FarSite.hooked(client(base + "/no", om("connect" -> I(5000), "idle" -> I(20000)))) {
+              (stage, _) => if ("PreResponse" == stage) signal.complete("stop")
+            }
+            val ended = refused(bytes(handle(sdk, r)._2, null, om("signal" -> signal)))
+            for (e <- Seq(late, ended)) {
+              same("code", "request_status", e.code)
+              same("status", I(403), I(e.status))
+            }
+            same("followed", file, bytes(handle(client(base + "/hop", om("connect" -> I(5000))), r)._2))
           }
         }
       }

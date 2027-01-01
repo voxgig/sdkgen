@@ -59,6 +59,7 @@ import JAVAPACKAGE.core.ProjectNameSDK;
 import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.sdktest.FarSite.Let;
 import JAVAPACKAGE.sdktest.FarSite.Source;
+import JAVAPACKAGE.sdktest.LinkFar.Req;
 import JAVAPACKAGE.sdktest.LinkSite.Moves;
 import JAVAPACKAGE.sdktest.LinkSupport.LinkSlot;
 import JAVAPACKAGE.utility.Json;
@@ -651,6 +652,7 @@ public class LinkSessionTest {
     });
     assertEquals(0, s.asked().size());
     arrived(at, "");
+    Req asked = s.took().get(0);
 
     List<String> others = dialects().stream().filter((one) -> !one.equals(at.dialect)).toList();
     if (others.isEmpty()) {
@@ -663,6 +665,8 @@ public class LinkSessionTest {
     pointed(s, List.of(merged(point, map("links", List.of(another, s.fact())))), () ->
         h.put(data(), map("resume", half)));
     arrived(at, "");
+    Req again = s.took().get(0);
+    assertEquals(asked.method + " " + asked.names, again.method + " " + again.names);
     if (!"action".equals(s.ref.kind())) {
       return;
     }

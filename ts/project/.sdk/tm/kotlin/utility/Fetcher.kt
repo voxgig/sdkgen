@@ -471,16 +471,18 @@ private fun held(body: ByteArray, clock: Transfer.TransferClock?): HttpRequest.B
       HttpRequest.BodyPublishers.ofInputStream { ticking(ByteArrayInputStream(body)) }, body.size.toLong())
 }
 
-// A raw success body is left unread, as a stream, for the bounded reader, and
-// so is each answer at a link, whose operation answers JSON; every other body
-// is read whole as text, as before.
+// A file's answer is left unread, as a stream, whatever its status, and so is
+// each answer at a link, whose operation answers JSON; a raw text's success is
+// as well, for the bounded reader. Every other body is read whole as text, as
+// before.
 @Suppress("UNCHECKED_CAST")
 private fun fetchOnce(
   ctx: Context?, fullurl: String, fetchdef: MutableMap<String, Any?>, trust: Pair<String, String>?,
   clock: Transfer.TransferClock?,
 ): MutableMap<String, Any?> {
   val leg = true == Transfer.transferOf(ctx, fetchdef)?.get("leg")
-  val raw = leg || "raw" == Struct.getprop(Struct.getprop(ctx?.point, "response", null), "kind", null)
+  val answer = Struct.getprop(ctx?.point, "response", null)
+  val raw = leg || "raw" == Struct.getprop(answer, "kind", null)
   var method = if (fetchdef["method"] is String) fetchdef["method"] as String else ""
   if ("" == method) {
     method = "GET"
@@ -580,7 +582,7 @@ private fun fetchOnce(
   if (raw) {
     val stream = decodedLate(resp.body() as InputStream,
       (headers["content-encoding"] as? String ?: "").trim().lowercase())
-    if (leg || resp.statusCode() < 300) {
+    if (leg || resp.statusCode() < 300 || true == Struct.getprop(answer, "binary", null)) {
       val out = linkedMapOf<String, Any?>()
       out["status"] = resp.statusCode()
       out["statusText"] = statusText(resp.statusCode())
@@ -589,7 +591,7 @@ private fun fetchOnce(
       out["url"] = fullurl
       return out
     }
-    // An error answer to a file point is read to a bound; the rest is let go.
+    // The refusal of a raw text is read to a bound; the rest is let go.
     bodyText = String(ResultBody.head(stream, ERROR_BODY_MAX),
       charsetOf(headers["content-type"] as? String ?: ""))
   } else {

@@ -32,8 +32,10 @@ public final class ResultBody {
 
   // A body's first `max` bytes as text; the rest is never read.
   public static String boundedText(Response response, int max) {
-    return new String(head(response.stream != null ? response.stream : response.body, max),
-        StandardCharsets.UTF_8);
+    Object body = response.stream != null ? response.stream : response.body;
+    return new String(head(body, max), body instanceof InputStream
+        ? Fetcher.charsetOf(Response.headerValue(response.headers, "content-type"))
+        : StandardCharsets.UTF_8);
   }
 
   // A body's first `max` bytes, or those that came before it failed. Nothing is
@@ -77,6 +79,7 @@ public final class ResultBody {
   }
 
   // An error answer's body, given as a stream, read to a bound: the rest is let go.
+  // The status has come, so what ends the reading, a limit as well, ends the text alone.
   private static void boundedError(Response response) {
     Object stream = response.stream != null ? response.stream : response.body;
     if (!(stream instanceof InputStream)) {
@@ -91,7 +94,7 @@ public final class ResultBody {
         parsed = Json.parse(Media.jsonText(text));
       }
       catch (RuntimeException e) {
-        parsed = null;
+        response.unreadable = true;
       }
     }
     Object json = parsed;

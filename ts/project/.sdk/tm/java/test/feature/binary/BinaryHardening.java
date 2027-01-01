@@ -55,9 +55,11 @@ import org.opentest4j.TestAbortedException;
 
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.ProjectNameSDK;
+import JAVAPACKAGE.core.Response;
 import JAVAPACKAGE.core.SdkEntity;
 import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.utility.Json;
+import JAVAPACKAGE.utility.ResultBody;
 import JAVAPACKAGE.utility.struct.Struct;
 
 @SuppressWarnings({"unchecked"})
@@ -1423,6 +1425,28 @@ final class BinaryHardening {
     return out.toByteArray();
   }
 
+  // Refuses a request below /no, and sends one below /hop on to the file, each with this
+  // text, which never ends.
+  private static String openBase(String media, String said) throws Exception {
+    return rawBase((socket) -> {
+      try (Socket one = socket) {
+        String head = headOf(one);
+        String start = head.contains(" /no/") ? "403 Forbidden"
+            : head.contains(" /hop/") ? "302 Found\r\nlocation: /file" : "200 OK";
+        boolean file = "200 OK".equals(start);
+        one.getOutputStream().write(("HTTP/1.1 " + start + "\r\nconnection: close\r\ncontent-type: "
+            + (file ? media : "application/json") + "\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
+        one.getOutputStream().write(file ? FILE : said.getBytes(StandardCharsets.UTF_8));
+        if (!file) {
+          mute(one);
+        }
+      }
+      catch (IOException err) {
+        // The client went first.
+      }
+    });
+  }
+
   // A listener that answers every request 503: `coded` names the body as gzip, and
   // any other body never ends.
   private static String refusalBase(byte[] body, boolean coded) throws Exception {
@@ -1688,9 +1712,37 @@ final class BinaryHardening {
           ctx.point = read.point();
           Map<String, Object> res = (Map<String, Object>) sdk.getUtility().fetcher.fetch(ctx,
               far + "/file", map("method", "GET"));
-          assertEquals(one.getValue(), res.get("body"));
+          assertEquals(one.getValue(), ResultBody.boundedText(new Response(res), 65536));
         }
       });
+
+      add.apply("a refusal whose text never ends keeps its status, and such a redirect is followed",
+          () -> {
+            for (String said : List.of("{\"error\":\"refused\"", "{\"error\":\"refused\"}")) {
+              String far = openBase(media(read), said);
+              SdkError late = BinaryTest.refused(() -> new BinaryTest.H(at(far + "/no",
+                  map("connect", 5000, "idle", 1000), Map.of()), read).bytes(null, null));
+              assertEquals(said.endsWith("}") ? map("error", "refused") : null,
+                  ((Map<String, Object>) late.result).get("body"));
+
+              // The caller gives up once the status has come.
+              CompletableFuture<Void> signal = new CompletableFuture<>();
+              ProjectNameSDK sdk = FarSite.hooked(at(far + "/no", map("connect", 5000, "idle", 20000),
+                  Map.of()), (stage, ctx) -> {
+                    if ("PreResponse".equals(stage)) {
+                      signal.complete(null);
+                    }
+                  });
+              SdkError given = BinaryTest.refused(() -> new BinaryTest.H(sdk, read).bytes(null,
+                  map("signal", signal)));
+              for (SdkError err : List.of(late, given)) {
+                assertEquals("request_status", err.code, err.getMessage());
+                assertEquals(403, err.status);
+              }
+              assertArrayEquals(FILE, new BinaryTest.H(at(far + "/hop", map("connect", 5000),
+                  Map.of()), read).bytes(null, null));
+            }
+          });
 
       add.apply("A11: a redirect's body is released, followed or refused", () -> {
         List<String> released = Collections.synchronizedList(new ArrayList<>());

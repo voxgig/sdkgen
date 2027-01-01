@@ -496,11 +496,14 @@ object Fetcher {
       }
     }
 
-    // A raw success body is left unread for the raw codec, which reads it to
-    // maxBuffer and closes it, and so is each answer at a link, whose operation
-    // answers JSON; any other body is read as text, as ever.
+    // A file's answer is left unread, whatever its status, and so is each answer
+    // at a link, whose operation answers JSON; a raw text's success is as well,
+    // for the raw codec, which reads it to maxBuffer and closes it. Any other
+    // body is read as text, as ever.
+    val answer = if (ctx == null) null else Struct.getprop(ctx.point, "response")
     val leg = java.lang.Boolean.TRUE == Struct.getprop(Transfer.transferOf(ctx, fetchdef), "leg", null)
-    val raw = leg || (ctx != null && "raw" == Struct.getprop(Struct.getprop(ctx.point, "response"), "kind"))
+    val raw = leg || "raw" == Struct.getprop(answer, "kind")
+    val unread = leg || java.lang.Boolean.TRUE == Struct.getprop(answer, "binary")
 
     def send[T](handler: HttpResponse.BodyHandler[T]): HttpResponse[T] = fetchdef.get("signal") match {
       case signal: java.util.concurrent.Future[_] =>
@@ -530,7 +533,7 @@ object Fetcher {
     val encoding = resp.headers().firstValue("content-encoding").orElse("").trim.toLowerCase(java.util.Locale.ROOT)
     val bodyText = resp.body() match {
       case null => ""
-      case in: java.io.InputStream if leg || (200 <= resp.statusCode() && resp.statusCode() < 300) =>
+      case in: java.io.InputStream if unread || (200 <= resp.statusCode() && resp.statusCode() < 300) =>
         val out = new LinkedHashMap[String, Object]()
         out.put("status", java.lang.Integer.valueOf(resp.statusCode()))
         out.put("statusText", statusText(resp.statusCode()))
@@ -538,11 +541,6 @@ object Fetcher {
         out.put("body", decodedLate(in, encoding))
         out.put("url", fullurl)
         return out
-      case in: java.io.InputStream if raw && java.lang.Boolean.TRUE ==
-          Struct.getprop(Struct.getprop(ctx.point, "response"), "binary") =>
-        // An error answer to a file point is read to a bound; the rest is let go.
-        new String(ResultBody.head(decodedLate(in, encoding), ResultBody.ErrorBodyMax),
-          charsetOf(resp.headers().firstValue("content-type").orElse("")))
       case in: java.io.InputStream =>
         try textOf(in.readAllBytes(), encoding, charsetOf(resp.headers().firstValue("content-type").orElse("")))
         catch { case e: Exception => throw new RuntimeException("fetch: " + e.getMessage, e) }

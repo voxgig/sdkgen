@@ -557,6 +557,20 @@ private fun readCoded(s: LinkSite) {
     s.plan().far(0, answer)
     assertEquals(503, suite.refused { h.bytes() }.status)
   }
+
+  // What ends the reading of such a text ends the text alone.
+  val late = s.on(s.client(mapOf("idle" to 1000)))
+  s.plan().far(1) {
+    it.begin(403, mapOf("content-type" to "application/json"))
+    it.send("{\"error\":\"refused\"".toByteArray())
+    it.hold()
+  }
+  if (0 == s.asks()) {
+    assertEquals(403, refused("binary_link_expired") { late.bytes() }.status)
+  } else {
+    reads(late)
+    assertEquals(listOf(2, 2), s.counts())
+  }
 }
 
 private fun saveDigest(s: LinkSite) {
@@ -1131,6 +1145,11 @@ private fun sendForm(s: LinkSite) {
     typed.getRootCtx().utility!!.codec = linkedMapOf()
     refused("body_codec_missing") { h.put(file()) }
     assertEquals(2, by.took().size)
+
+    // Fields of which none has a value make no form.
+    by.states = mapOf("fields" to mapOf("none" to null))
+    by.on(by.client()).put(file())
+    assertEquals(listOf("PUT" to whole()), by.took().map { it.method to it.sum })
   }
 }
 

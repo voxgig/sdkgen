@@ -545,15 +545,16 @@ public final class Fetcher {
             () -> clock.ticking.apply(new ByteArrayInputStream(body))), body.length);
   }
 
-  // A raw success body is left unread, as a stream, for the bounded reader, and
-  // so is each answer at a link, whose operation answers JSON; every other body
-  // is read whole as text, as before.
+  // A file's answer is left unread, as a stream, whatever its status, and so is
+  // each answer at a link, whose operation answers JSON; a raw text's success is
+  // as well, for the bounded reader. Every other body is read whole as text, as
+  // before.
   static Map<String, Object> defaultHttpFetch(Context ctx, String fullurl,
       Map<String, Object> fetchdef, String[] trust, Transfer.TransferClock clock) {
     Map<String, Object> transfer = Transfer.transferOf(ctx, fetchdef);
     boolean leg = transfer != null && Boolean.TRUE.equals(transfer.get("leg"));
-    boolean raw = leg || ctx != null && "raw".equals(
-        Struct.getprop(Struct.getprop(ctx.point, "response"), "kind"));
+    Object answer = ctx == null ? null : Struct.getprop(ctx.point, "response");
+    boolean raw = leg || "raw".equals(Struct.getprop(answer, "kind"));
     String method = fetchdef.get("method") instanceof String
         ? (String) fetchdef.get("method") : "";
     if ("".equals(method)) {
@@ -669,7 +670,8 @@ public final class Fetcher {
       InputStream stream = decodedLate((InputStream) resp.body(),
           String.valueOf(headers.getOrDefault("content-encoding", ""))
               .trim().toLowerCase(Locale.ROOT));
-      if (leg || resp.statusCode() < 300) {
+      if (leg || resp.statusCode() < 300
+          || Boolean.TRUE.equals(Struct.getprop(answer, "binary"))) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("status", resp.statusCode());
         out.put("statusText", statusText(resp.statusCode()));
@@ -678,7 +680,7 @@ public final class Fetcher {
         out.put("url", fullurl);
         return out;
       }
-      // An error answer to a file point is read to a bound; the rest is let go.
+      // The refusal of a raw text is read to a bound; the rest is let go.
       bodyText = new String(ResultBody.head(stream, ResultBody.ERROR_BODY_MAX),
           charsetOf(String.valueOf(headers.getOrDefault("content-type", ""))));
     }

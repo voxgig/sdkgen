@@ -484,6 +484,7 @@ object SdkLinkSessionTestMain {
     }
     expect(0, s.asked().size)
     arrived(at)
+    val asked = s.took()(0)
 
     for (other <- dialects().find(at.dialect != _)) {
       // An endpoint that states two kinds of session goes on by that of the token.
@@ -492,6 +493,7 @@ object SdkLinkSessionTestMain {
       val half = halved(at, s.client(STEPS)).token
       pointed(s, merged(point, om("links" -> jl(another, s.fact()))))(h.put(data(), om("resume" -> half)))
       arrived(at)
+      expect((asked.method, asked.names), (s.took()(0).method, s.took()(0).names))
       if ("action" == s.ref.kind) {
         // The session of another endpoint of the operation, which no field of the match names.
         val next = merged(point, om("links" -> jl(another), "select" -> merged(select, om("$action" -> "other"))))

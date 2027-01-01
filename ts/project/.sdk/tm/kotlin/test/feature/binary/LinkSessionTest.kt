@@ -528,6 +528,7 @@ private fun unrouted(s: LinkSite, at: SessionFar) {
   }
   assertEquals(0, s.asked().size)
   arrived(at)
+  val asked = s.took()[0]
 
   val other = dialects().firstOrNull { it != at.dialect } ?: return
   // An endpoint that states two kinds of session goes on by that of the token.
@@ -536,6 +537,7 @@ private fun unrouted(s: LinkSite, at: SessionFar) {
   val half = halved(at, s.client(STEPS)).token
   pointed(s, listOf(point + ("links" to listOf(another, s.fact())))) { h.put(data(), mapOf("resume" to half)) }
   arrived(at)
+  assertEquals(asked.method to asked.names, s.took()[0].let { it.method to it.names })
   if ("action" != s.ref.kind) return
   // The session of another endpoint of the operation, which no field of the match names.
   val next = point + mapOf("links" to listOf(another), "select" to select + ("\$action" to "other"))
