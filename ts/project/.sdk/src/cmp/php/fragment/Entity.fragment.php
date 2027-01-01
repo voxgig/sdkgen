@@ -86,6 +86,13 @@ class EntyClass
         return $this->_data;
     }
 
+    // Takes the record and the match of another instance, without a hook.
+    public function _take(self $from): void
+    {
+        $this->_data = $from->_data;
+        $this->_match = $from->_match;
+    }
+
     // What print_r shows: the record, cleaned. The client and utility this
     // instance holds print every feature's state through their closures,
     // credentials included.

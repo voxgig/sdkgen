@@ -236,11 +236,11 @@ class ProjectNameBinaryMaker
 
     // Ends the upload session that a slot's token names, with what it holds.
     /**
-     * @param array<string, mixed> $token
+     * @param array<string, mixed>|object $token
      * @param array<string, mixed>|null $ctrl
      * @return void
      */
-    public function abort(array $token, ?array $ctrl = null): void
+    public function abort(mixed $token, ?array $ctrl = null): void
     {
         $this->make('indirect plugin', 'abort', $token, $ctrl);
     }

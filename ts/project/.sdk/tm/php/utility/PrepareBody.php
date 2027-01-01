@@ -66,7 +66,7 @@ class ProjectNamePrepareBody
             return new ProjectNameBodyPlan([$raw], $raw->type);
         }
         if (is_resource($raw) || $raw instanceof \Traversable) {
-            return self::streamBytes($ctx, $raw);
+            return self::streamBytes($ctx, $raw, $ctx->ctrl->signal);
         }
         return $raw;
     }
@@ -75,20 +75,23 @@ class ProjectNamePrepareBody
 
     // A caller's bare stream can be read once; read into memory, within
     // maxBuffer, so that a retry sends the same bytes. A source's stream is never
-    // buffered.
+    // buffered. A signal is looked at between two reads.
     /**
      * @param ProjectNameContext $ctx
      * @param mixed $raw
+     * @param mixed $signal
      * @return string|ProjectNameError
      */
-    public static function streamBytes(ProjectNameContext $ctx, mixed $raw): string|ProjectNameError
+    public static function streamBytes(ProjectNameContext $ctx, mixed $raw,
+        mixed $signal = null): string|ProjectNameError
     {
         $val = ProjectNameOption::option($ctx, ProjectNameOption::entry('limit.buffer'));
         $max = is_numeric($val) && 0 <= (float)$val ? (int)floor((float)$val) : self::MAX_BUFFER;
         $out = '';
         $over = false;
+        $stopped = false;
         if (is_resource($raw)) {
-            while (!$over && !feof($raw)) {
+            while (!$over && !($stopped = ProjectNameControl::cancelled($signal)) && !feof($raw)) {
                 $piece = fread($raw, 65536);
                 if (false === $piece || '' === $piece) {
                     break;
@@ -96,17 +99,21 @@ class ProjectNamePrepareBody
                 $out .= $piece;
                 $over = $max < strlen($out);
             }
-            if ($over) {
+            if ($over || $stopped) {
                 @fclose($raw);
             }
         } else {
             foreach ($raw as $chunk) {
                 $out .= ProjectNameBinaryUtility::toBytes($chunk);
-                if ($max < strlen($out)) {
-                    $over = true;
+                $over = $max < strlen($out);
+                $stopped = ProjectNameControl::cancelled($signal);
+                if ($over || $stopped) {
                     break;
                 }
             }
+        }
+        if ($stopped) {
+            return $ctx->make_error('request_aborted', 'request aborted');
         }
         if ($over) {
             return $ctx->make_error('binary_too_large', 'A stream given as the body is read into memory ' .

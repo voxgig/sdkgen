@@ -12,8 +12,7 @@ namespace ProjectNameBinarySuite;
 // client's own config, so no case names an entity. The listener is a child
 // process: PHP serves nothing while it waits.
 
-require_once __DIR__ . '/../../../projectname_sdk.php';
-require_once __DIR__ . '/../../Runner.php';
+require_once __DIR__ . '/BinarySupport.php';
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -25,6 +24,8 @@ use ProjectNameTestRunner;
 
 class BinaryTest extends TestCase
 {
+    use BinarySupport;
+
     private const ETAG = '"v1"';
     private const SIZE = 70000;
     private const NOSLOT = 'this SDK declares no binary slot';
@@ -241,9 +242,7 @@ class BinaryTest extends TestCase
             proc_terminate($listener['proc']);
             proc_close($listener['proc']);
         }
-        foreach (self::$dirs as $dir) {
-            self::removeTree($dir);
-        }
+        self::swept();
         if (null !== self::$proc) {
             fclose(self::$pipes[0]);
             proc_terminate(self::$proc);
@@ -251,46 +250,10 @@ class BinaryTest extends TestCase
         }
     }
 
-    private static function plugins(): array
-    {
-        $sdk = new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => 'http://127.0.0.1:1', 'auth' => ['active' => false], 'feature' => ['binary' => ['active' => true]]]));
-        $names = array_keys($sdk->_binary->plugins);
-        sort($names);
-        return $names;
-    }
-
-    // PHPUnit's progress dots share stdout, so a line printed during a case
-    // starts a line of its own.
-    private static function say(string $line): void
-    {
-        fwrite(STDOUT, "\n" . $line . "\n");
-    }
-
-    private static function has(string $plugin): bool
-    {
-        return in_array($plugin, self::plugins(), true);
-    }
-
     private static function urlOf(array $point): string
     {
         return '/' . implode('/', array_map(fn ($p) => str_starts_with((string)$p, '{') ? 'p1' : $p,
             $point['parts'] ?? []));
-    }
-
-    // What a call on a point must give: each path parameter, and each field
-    // its selector requires.
-    private static function params(array $point): array
-    {
-        $out = [];
-        foreach ($point['parts'] ?? [] as $part) {
-            if (1 === preg_match('/^\{(.+)\}$/', (string)$part, $m)) {
-                $out[$m[1]] = 'p1';
-            }
-        }
-        foreach ($point['select']['exist'] ?? [] as $name) {
-            $out[(string)$name] ??= 'p1';
-        }
-        return $out;
     }
 
     private static function file(string $url): string
@@ -300,11 +263,6 @@ class BinaryTest extends TestCase
             $out .= chr(($i * 7 + strlen($url)) & 255);
         }
         return $out;
-    }
-
-    private static function sha(string $alg, string $body): string
-    {
-        return $alg . '=:' . base64_encode(hash('sha-512' === $alg ? 'sha512' : 'sha256', $body, true)) . ':';
     }
 
     // The slots, as the entity's own table names them (the generator's one
@@ -374,28 +332,6 @@ class BinaryTest extends TestCase
             }
         }
         return true;
-    }
-
-    // The client's entity accessors, by entity name.
-    private static function accessors(): array
-    {
-        $config = ProjectNameConfig::shared_config();
-        $probe = new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => 'http://127.0.0.1:1', 'auth' => ['active' => false]]));
-        $acc = [];
-        foreach (get_class_methods($probe) as $m) {
-            if (1 !== preg_match('/^[A-Z]/', $m)) {
-                continue;
-            }
-            try {
-                $ent = $probe->$m();
-            } catch (\Throwable $e) {
-                continue;
-            }
-            if (is_object($ent) && method_exists($ent, 'get_name') && isset($config['entity'][$ent->get_name()])) {
-                $acc[$ent->get_name()] = $m;
-            }
-        }
-        return $acc;
     }
 
     // The entity's slot table, by slot name: ['action', 'read'?, 'write'?].
@@ -485,39 +421,6 @@ class BinaryTest extends TestCase
             ['feature' => array_merge(['binary' => array_merge(['active' => true], $opts)], $feature)])));
     }
 
-    // What a slot's entity holds: what the endpoint requires, less each transfer header, and
-    // less any other header sent by itself where the endpoint is its operation's only one.
-    private static function matchOf(array $slot): array
-    {
-        $out = self::params($slot['point']);
-        $lone = 1 === count(self::opPoints($slot['entity'], $slot['op']));
-        foreach (self::declared($slot['point'], 'header') as $arg) {
-            $wire = (string)($arg['orig'] ?? $arg['name']);
-            if ($lone ? self::setHeader($wire) : in_array(strtolower($wire), self::TRANSFER_HEADERS, true)) {
-                unset($out[$arg['name']]);
-            }
-        }
-        return $out;
-    }
-
-    private static function handle(ProjectNameSDK $sdk, array $slot): array
-    {
-        $ent = $sdk->{$slot['accessor']}();
-        $ent->data_set(self::matchOf($slot));
-        $ent->match_set(self::matchOf($slot));
-        return [$ent, '' === $slot['slot'] ? $ent->binary() : $ent->binary($slot['slot'])];
-    }
-
-    private static function refused(callable $fn): ProjectNameError
-    {
-        try {
-            $fn();
-        } catch (ProjectNameError $err) {
-            return $err;
-        }
-        throw new \RuntimeException('expected a refusal');
-    }
-
     // A transport that answers with the listener's headers and fewer bytes
     // than they declare, as a reader: the response stream of the contract.
     private static function shortFetch(): \Closure
@@ -542,22 +445,6 @@ class BinaryTest extends TestCase
             $defs[] = $fetchdef;
             return ProjectNameFetcher::defaultHttpFetch($url, $fetchdef);
         };
-    }
-
-    // Every directory a case makes, removed when the class ends, pass or fail.
-    private static function tmpdir(): string
-    {
-        $dir = sys_get_temp_dir() . '/binary-test-' . bin2hex(random_bytes(6));
-        mkdir($dir, 0700);
-        self::$dirs[] = $dir;
-        return $dir;
-    }
-
-    private static function entries(string $dir): array
-    {
-        $names = array_values(array_diff(scandir($dir), ['.', '..']));
-        sort($names);
-        return $names;
     }
 
     public function test_this_sdk_has_a_binary_slot_to_drive(): void
@@ -1177,28 +1064,9 @@ class BinaryTest extends TestCase
     // arguments of its endpoint from the entity's match. The transport is
     // scripted: it keeps what each request carried of them.
 
-    // Headers that state a transfer's length, range or condition.
-    private const TRANSFER_HEADERS = ['accept-encoding', 'content-length', 'if-match', 'if-none-match',
-        'if-range', 'range'];
-    // Headers that a transfer, or a feature that is on, sends by itself.
-    private const SET_HEADERS = [...self::TRANSFER_HEADERS, 'accept', 'content-digest', 'content-type', 'cookie',
-        'idempotency-key', 'repr-digest', 'traceparent', 'user-agent', 'x-client-id', 'x-request-id',
-        'x-span-id', 'x-trace-id'];
     private const UNARGUED = 'this SDK declares no binary slot that takes an argument outside its path';
     private static int $argRan = 0;
     private static int $argFailed = 0;
-
-    private static function declared(?array $point, string ...$kinds): array
-    {
-        return array_merge(...array_map(fn ($kind) => $point['args'][$kind] ?? [], $kinds));
-    }
-
-    // Whether the client, a transfer, or a feature that is on, sends a header by itself.
-    private static function setHeader(string $name): bool
-    {
-        $own = array_keys(ProjectNameConfig::shared_config()['options']['headers'] ?? []);
-        return in_array(strtolower($name), array_map('strtolower', [...self::SET_HEADERS, ...$own]), true);
-    }
 
     // A value of its own for the nth argument, where its type is a plain one.
     private static function plainValue(array $arg, int $n): mixed
@@ -1272,14 +1140,6 @@ class BinaryTest extends TestCase
             ('header' === $arg['kind'] ? strtolower($arg['wire']) : $arg['wire']) . '=' . $arg['value'], $args);
         sort($out);
         return $out;
-    }
-
-    // The points of an operation, those of one action alone where it is given.
-    private static function opPoints(string $entity, string $opname, ?string $slot = null): array
-    {
-        $points = ProjectNameConfig::shared_config()['entity'][$entity]['op'][$opname]['points'] ?? [];
-        return array_values(array_filter($points,
-            fn ($p) => null === $slot || $slot === (string)($p['select']['$action'] ?? '')));
     }
 
     // The slot's handle on an entity that holds `match` alone, and what each
@@ -1946,7 +1806,6 @@ class BinaryTest extends TestCase
     private static int $hardFailed = 0;
     private static int $wireRan = 0;
     private static int $wireFailed = 0;
-    private static array $dirs = [];
     private static array $listeners = [];
 
     private static function hfile(int $n = 1000): string
@@ -1979,38 +1838,6 @@ class BinaryTest extends TestCase
             public function close(): void
             {
                 $this->cancelled = true;
-            }
-        };
-    }
-
-    // A body that gives its pieces in turn and counts each time it is let
-    // go. A piece that is a Throwable is thrown; a Closure is called first.
-    private static function let(mixed ...$pieces): object
-    {
-        return new class($pieces) implements \IteratorAggregate {
-            public int $released = 0;
-
-            public function __construct(private array $pieces)
-            {
-            }
-
-            public function getIterator(): \Generator
-            {
-                while ([] !== $this->pieces) {
-                    $piece = array_shift($this->pieces);
-                    if ($piece instanceof \Closure) {
-                        $piece = $piece();
-                    }
-                    if ($piece instanceof \Throwable) {
-                        throw $piece;
-                    }
-                    yield $piece;
-                }
-            }
-
-            public function close(): void
-            {
-                $this->released++;
             }
         };
     }
@@ -2098,27 +1925,9 @@ class BinaryTest extends TestCase
         return implode('', array_map(fn ($b) => sprintf('%%%02X', $b), unpack('C*', $text)));
     }
 
-    private static function partials(string $dir): array
-    {
-        return array_values(array_filter(self::entries($dir), fn ($n) => str_ends_with($n, '.part')));
-    }
-
     private static function hardDir(): string
     {
         return self::tmpdir();
-    }
-
-    private static function removeTree(string $dir): void
-    {
-        if (!is_dir($dir) || is_link($dir)) {
-            @unlink($dir);
-            return;
-        }
-        foreach (array_diff(scandir($dir), ['.', '..']) as $name) {
-            $path = $dir . '/' . $name;
-            is_dir($path) && !is_link($path) ? self::removeTree($path) : @unlink($path);
-        }
-        @rmdir($dir);
     }
 
     private static function gzip(string $data): string
