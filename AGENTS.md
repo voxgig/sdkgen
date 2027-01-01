@@ -1890,7 +1890,7 @@ How a file goes by a link, or in an upload session at one, has shared
 cases of its own in `ts/test/linkcases.ts`.
 `test/feature/binary/LinkCorpus.test.*` runs them in each target that
 has the `indirect` plugin, with one lane per target in
-`LINK_CORPUS_LANES`. A case is a conversation at `system.fetch`: the
+`FILE_CORPUS_LANES`. A case is a conversation at `system.fetch`: the
 calls on a slot's handle, the request that each must send, and its
 answer. Put a new rule for links there first, and in `Link.test.*` or
 `LinkSession.test.*` only what data cannot say: a stream, a real socket,
