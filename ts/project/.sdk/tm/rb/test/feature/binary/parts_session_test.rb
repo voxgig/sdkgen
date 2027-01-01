@@ -197,7 +197,7 @@ module ProjectNameBinaryFarParts
       when "load"
         # The record has what opened the upload, but not what the path says already.
         told = @opening.reject { |name, _| (point["parts"] || []).include?("{#{name}}") }
-        say(got, point, told.merge(upload.record, @tells[role] || {}))
+        say(got, point, told.merge(upload.record, @tells[role] || {}).compact)
       else
         upload.gone = true
         say(got, point, upload.record)
@@ -692,7 +692,8 @@ module ProjectNameBinaryFarParts
     assert_equal token["match"], ent.data_get.slice(*token["match"].keys)
   end
 
-  add("a token of an upload ends nothing at a link, and the refusal names the operation that does") do |_, s|
+  add("a token of an upload ends nothing at a link, and the refusal names the operation that does",
+    "indirect") do |_, s|
     client = s.client
     token = s.opened(client).token
     op, action = (s.facts["abort"] || {}).values_at("op", "action")
@@ -710,11 +711,30 @@ module ProjectNameBinaryFarParts
     assert_equal [s.uploads.last.id] * 2, [token["match"][name], s.fresh(client).resume(token).match_get[name]]
   end
 
+  add("a call that fails leaves the upload as it was") do |_, s|
+    ent = s.opened(s.client)
+    s.says = ->(role, n, got) { role == "part" && 1 < n && got.read && got.say(422) }
+    assert_equal 422, H.refused { ent.send(FILE) }.status
+    token = ent.token
+    s.clear
+    s.says = ->(_role, _n, got) { got.read && got.say(422) }
+    assert_equal 422, H.refused { ent.create(s.opening) }.status
+    assert_equal [["open"], PART, token], [s.roles, token["offset"], ent.token]
+    s.clear
+    ent.send(FILE)
+    assert_equal [s.flow(2), true], [s.roles, FILE == s.file]
+  end
+
   add("an upload that another entity loads goes on with what the path of that load has", :loads) do |_, s|
     client = s.client
     s.opened(client)
-    s.loaded(client).send(FILE)
-    assert_equal [s.flow, true], [s.roles, FILE == s.file]
+    # The record says nothing of what it was loaded by.
+    s.tells = { "load" => U.arguments_for(s.entity, "load").to_h { |name| [name, nil] }.slice(*s.opening.keys) }
+    ent = s.loaded(client)
+    match = ent.match_get
+    assert_equal match, s.fresh(client).resume(ent.token).match_get
+    ent.send(FILE)
+    assert_equal [s.flow, true, match], [s.roles, FILE == s.file, ent.match_get]
   end
 
   add("a size that the upload's record alone states is loaded once, before a part goes", "stream", :loads,
@@ -740,7 +760,9 @@ module ProjectNameBinaryFarParts
     own["links"] = links
     args = { "args" => part["fields"].keys.to_h { |name| [name, { "load" => false }] } }
     bare = { "entity" => nil, "accessor" => nil, "args" => [*part["args"], U.key_of(s.entity)["name"]] }
-    U.stating(s.entity, args.merge("file" => { "part" => PART }, "session" => { "part" => bare })) do
+    # The completion then lists each answer whole, but for its link.
+    whole = { "part" => bare, "complete" => { "item" => nil } }
+    U.stating(s.entity, args.merge("file" => { "part" => PART }, "session" => whole)) do
       s.opened(s.client).send(FILE)
       assert_equal [s.flow, 3, true], [s.roles, s.took.length, FILE == s.file]
     end

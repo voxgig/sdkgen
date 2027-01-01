@@ -326,6 +326,24 @@ module ProjectNameBinaryFarSession
     assert_equal 400, refused("binary_link_failed", "no such take") { h.put(FILE) }.status
   end
 
+  add("an offset of thousands of digits is none") do |_, far|
+    many = "9" * 5000
+    far.breaks = lambda do |number, got|
+      next false unless number == 1
+      got.say({ "google" => 308, "graph" => 202 }[far.dialect] || 204,
+        { "upload-offset" => many, "range" => "bytes=0-#{many}", "tus-resumable" => "1.0.0", "upload-complete" => "?0",
+          "content-type" => "application/json" }, far.dialect == "graph" ? %({"nextExpectedRanges":["#{many}-"]}) : "")
+    end
+    _, h = far.opened(far.s.client(STEPS))
+    # The session is asked for what it holds, or the call is refused: never an error of Ruby's own.
+    begin
+      h.put(FILE)
+      whole(far)
+    rescue ProjectNameError => e
+      assert_match(/\Abinary_/, e.code)
+    end
+  end
+
   add("an append that is refused until a date is made again then") do |_, far|
     far.breaks = ->(number, got) { number == 1 && got.say(503, { "retry-after" => (Time.now + 1).httpdate }) }
     _, h = far.opened(far.s.client(STEPS.merge("idle" => 5000)))
@@ -596,8 +614,10 @@ module ProjectNameBinaryFarSession
     token = halved(far, far.opened(client)[1])
     far.s.clear
     user = "user name or a password"
+    many = "9" * 5000
     [[user, { "url" => url.sub("//", "//:pw@") }], [user, { "url" => url.sub("//", "//me@") }],
-     ["no SHA-256", { "sha256" => 7 }]].each do |says, bad|
+     ["no SHA-256", { "sha256" => 7 }], *%w[offset size].product([many, many.to_i])
+      .map { |name, value| ["", { name => value }] }].each do |says, bad|
       refused("binary_resume_invalid", says) { far.again(client, token).put(FILE, { "resume" => token.merge(bad) }) }
     end
     own = { "binary$" => "session", "entity" => "link", "slot" => "", "dialect" => far.dialect, "url" => url,

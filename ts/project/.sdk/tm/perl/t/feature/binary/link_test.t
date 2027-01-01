@@ -1215,14 +1215,15 @@ add(own => 'an end is a time, in seconds, milliseconds or words, or a number of 
     is($got->{lasting}, 1, "$lasts is a time to last");
     cmp_ok(abs($got->{at} - ProjectNameHelpers::now_ms() - 1000 * $lasts), '<', 500, 'from now');
   }
-  is($of->($_), undef, 'none: ' . ($_ // 'undef'))
-    for undef, '', 'soon', '10:30', '2026-13-01', '2026-W01', '9000000000000001';
+  is($of->($_), undef, 'none: ' . substr($_ // 'undef', 0, 20))
+    for undef, '', 'soon', '10:30', '2026-13-01', '2026-W01', '9000000000000001', '9' x 5000, 0 + '9' x 5000;
 });
 
 add(own => 'what is no URL of a file, or is over, is refused before a request there', [], sub {
   my (undef, $s, $url) = @_;
   my $client = $s->client;
   for my $bad (['http://localhost:70000/files/take', 'not a URL'], ['file:///files/take', 'http'],
+    ['http://localhost:' . '9' x 5000 . '/files/take', 'not a URL'],
     [$url =~ s{//}{//:pw\@}r, 'a user name or a password'], [$url =~ s{//}{//me\@}r, 'a user name']) {
     my ($to, $why) = @$bad;
     refused(binary_link_refused => sub { $client->binary->link($to)->bytes }, $why);

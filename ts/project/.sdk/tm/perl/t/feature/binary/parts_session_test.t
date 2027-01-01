@@ -191,8 +191,10 @@ sub answer_api {
   # The record has what opened the upload, but not what the path says already.
   my %path = map { ($_ => 1) } @{ $point->{parts} || [] };
   my $opening = $self->{opening};
-  return $self->_say($got, $point, { (map { ($_ => $opening->{$_}) } grep { !$path{"{$_}"} } keys %$opening),
-    %{ $upload->{record} }, %{ $self->{tells}{load} || {} } });
+  my %told = ((map { ($_ => $opening->{$_}) } grep { !$path{"{$_}"} } keys %$opening),
+    %{ $upload->{record} }, %{ $self->{tells}{load} || {} });
+  delete @told{ grep { !defined $told{$_} } keys %told };
+  return $self->_say($got, $point, \%told);
 }
 
 # An operation has what opened the upload, where it takes that.
@@ -865,7 +867,7 @@ add('a token of an upload ends nothing at a link, and the refusal names the oper
   my $given = defined $action ? qq({ '\$action' => '$action' }) : '';
   refused(binary_resume_invalid => sub { $client->binary->abort($token) },
     defined $op ? "call its $op($given) to give it up" : 'its API has no operation that gives it up');
-});
+}, needs => ['indirect']);
 
 add('a token names its upload, also where no operation takes the key', sub {
   my (undef, $s) = @_;
@@ -882,12 +884,35 @@ add('a token names its upload, also where no operation takes the key', sub {
     'the token and who goes on by it');
 });
 
+add('a call that fails leaves the upload as it was', sub {
+  my (undef, $s) = @_;
+  my $ent = $s->opened($s->client);
+  $s->says(sub { 'part' eq $_[0] && 1 < $_[1] && status(422)->($_[2]) });
+  is(error_of(sub { $ent->send($FILE) })->status, 422, 'a part is refused');
+  my $token = $ent->token;
+  $s->clear;
+  $s->says(on(open => 1, status(422)));
+  is(error_of(sub { $ent->create($s->{opening}) })->status, 422, 'and so is a create');
+  is_deeply([$s->roles, $token->{offset}, $ent->token], [['open'], $PART, $token], 'the token');
+  $s->clear;
+  $ent->send($FILE);
+  came($s, 'the rest', $s->flow(2));
+});
+
 add('an upload that another entity loads goes on with what the path of that load has', sub {
   my (undef, $s) = @_;
   my $client = $s->client;
+  # The record says nothing of what it was loaded by.
+  my %none = map { ($_ => undef) } grep { defined $s->{opening}{$_} }
+    ProjectNameBinaryUploads::arguments_for($s->{entity}, 'load');
+  $s->set(tells => { load => \%none });
   $s->opened($client);
-  $s->loaded($client)->send($FILE);
+  my $ent = $s->loaded($client);
+  my $match = $ent->match_get;
+  is_deeply($s->fresh($client)->resume($ent->token)->match_get, $match, 'the match of a resumed one');
+  $ent->send($FILE);
   came($s, 'a file', $s->flow);
+  is_deeply($ent->match_get, $match, 'the match that loaded it');
 }, needs => [':loads']);
 
 add('a size that the upload\'s record alone states is loaded once, before a part goes', sub {
@@ -915,7 +940,8 @@ add('a link is asked for with each part, whatever the upload\'s own record holds
     $own->{links} = $links;
     my $bare = { entity => undef, accessor => undef, args => [@{ $part->{args} }, key_of($s->{entity})->{name}] };
     my %kept = map { ($_ => { load => $FALSE }) } keys %{ $part->{fields} };
-    my $kase = { args => \%kept, file => { part => $PART }, session => { part => $bare } };
+    # The completion then lists each answer whole, but for its link.
+    my $kase = { args => \%kept, file => { part => $PART }, session => { part => $bare, complete => { item => undef } } };
     ProjectNameBinaryUploads::stating($s->{entity}, $kase, sub {
       $s->set(tells => { open => $good });
       $s->opened($s->client)->send($FILE);

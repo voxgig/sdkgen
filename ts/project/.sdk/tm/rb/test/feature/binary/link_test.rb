@@ -985,6 +985,7 @@ module ProjectNameBinaryLinkCases
   add("own", "what is no URL of a file, or is over, is refused before a request there") do |_, s, url|
     client = s.client
     { "http://localhost:70000/files/take" => "not a URL", "file:///files/take" => "http",
+      "http://localhost:#{"9" * 5000}/files/take" => "not a URL",
       url.sub("//", "//:pw@") => "a user name or a password", url.sub("//", "//me@") => "a user name" }.each do |bad, why|
       refused("binary_link_refused", why) { client.binary.link(bad).bytes }
     end
@@ -1023,7 +1024,7 @@ module ProjectNameBinaryLinkCases
       assert_equal true, got["lasting"]
       assert_in_delta 1000 * lasts.to_f, got["at"] - ProjectNameBinaryLinkRequest.now_ms, 500
     end
-    [nil, "", "soon", "10:30", "2026-13-01", "2026-W01", "9000000000000001"].each do |none|
+    [nil, "", "soon", "10:30", "2026-13-01", "2026-W01", "9000000000000001", "9" * 5000, 10**5000].each do |none|
       assert_nil of.call(none), none.inspect
     end
   end

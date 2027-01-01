@@ -358,6 +358,20 @@ add('what an append is refused with is told of, in the far end\'s own words', su
   is(refused(binary_link_failed => sub { $h->put($FILE) }, 'no such take')->status, 400, 'with its status');
 });
 
+add('an offset of thousands of digits is none', sub {
+  my (undef, $far) = @_;
+  my ($many, $is) = ('9' x 5000, $far->{dialect});
+  $far->does(undef, sub {
+    return 1 == $_[0] && $_[1]->say({ google => 308, graph => 202 }->{$is} // 204,
+      { 'upload-offset' => $many, range => "bytes=0-$many", 'tus-resumable' => '1.0.0', 'upload-complete' => '?0',
+        'content-type' => 'application/json' }, 'graph' eq $is ? qq({"nextExpectedRanges":["$many-"]}) : '');
+  });
+  my $h = $far->opened($far->{s}->client({%STEPS}));
+  # The session is asked for what it holds, or the call is refused: never an error of Perl's own.
+  if (eval { $h->put($FILE); 1 }) { whole($far) }
+  else { like(eval { $@->{code} } // "$@", qr/\Abinary_/, 'the refusal') }
+});
+
 add('an append that is refused until a date is made again then', sub {
   my (undef, $far) = @_;
   $far->does(undef, sub { 1 == $_[0] && $_[1]->say(503, { 'retry-after' => header_time(1) }) });
@@ -671,8 +685,10 @@ add('a token that no upload wrote is refused before a request goes', sub {
   my $url = "$s->{far}/files/take?sig=" . signature(1);
   my $token = halved($far, $far->opened($client));
   $s->clear;
+  my $many = '9' x 5000;
   for my $bad (['user name or a password', url => $url =~ s{//}{//:pw@}r],
-    ['user name or a password', url => $url =~ s{//}{//me@}r], ['no SHA-256', sha256 => 7]) {
+    ['user name or a password', url => $url =~ s{//}{//me@}r], ['no SHA-256', sha256 => 7],
+    map { my $name = $_; map { ['', $name => $_] } $many, 0 + $many } qw(offset size)) {
     my ($says, @is) = @$bad;
     refused(binary_resume_invalid => sub { $far->again($client, $token)->put($FILE, { resume => { %$token, @is } }) },
       $says);
