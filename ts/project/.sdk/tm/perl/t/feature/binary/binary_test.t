@@ -354,10 +354,16 @@ sub answer {
   my ($fault, $name) = @{ JSON::PP->new->decode(slurp("$CTL/fault")) };
   # Answers, or not, and closes the connection with the request's body unread: at once,
   # which resets it, or once it has ended its own side.
-  my %early = (refuses => '413 Too Large', takes => '200 OK', drops => '');
+  my %early = (refuses => '413 Too Large', takes => '200 OK', cuts => '200 OK', drops => '');
   if (defined(my $status = $early{$fault})) {
-    syswrite($conn, "HTTP/1.1 $status\r\nContent-Type: application/json\r\nContent-Length: 21\r\n\r\n"
+    my $length = 'cuts' eq $fault ? 99 : 21;
+    syswrite($conn, "HTTP/1.1 $status\r\nContent-Type: application/json\r\nContent-Length: $length\r\n\r\n"
       . '{"error":"too large"}') if $status;
+    if ('cuts' eq $fault) {
+      open(my $log, '>>:raw', "$CTL/arrivals") or die "arrivals: $!";
+      print {$log} "{}\n";
+      close $log;
+    }
     if ('at once' ne $name) {
       shutdown($conn, 1);
       Time::HiRes::sleep(0.4);
@@ -963,6 +969,16 @@ sub write_cases {
       is_deeply([$out, $err->{status}], [undef, -1], "$is: no answer");
       like("$err", qr/Socket closed|Could not write/, 'what ended the sending');
     }
+  }) if $slot == $FOUND->{write}[0];
+
+  # HTTP::Tiny asks a second time by itself where the connection of a PUT breaks.
+  $add->('a request answered before it was read whole goes once, where that answer breaks off', sub {
+    my ($base) = @_;
+    my $sdk = client($base, {}, {}, { retry => { active => 0 } });
+    set_fault('cuts');
+    my $got = $sdk->direct({ path => '/x', method => 'PUT', body => { text => 'x' x (16 << 20) } });
+    like("$got->{err}", qr/Unexpected end/, 'the answer is not whole') if 'linux' eq $^O;
+    is(scalar @{ arrivals() }, 1, 'one request');
   }) if $slot == $FOUND->{write}[0];
 
   if (has('digest')) {
