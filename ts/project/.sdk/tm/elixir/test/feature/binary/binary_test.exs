@@ -387,11 +387,14 @@ defmodule ProjectName.BinaryFeatureTest do
                  if("digest" in @plugins, do: ["put sends a digest of the content"], else: []) ++
                  if("fs" in @plugins,
                    do: ["put streams a file named in code", "a failed upload of a file carries neither its bytes nor its path",
-                     "a file is sent again from its reopen"],
+                     "a file that holds no bytes arrives with a length of zero", "a file is sent again from its reopen"],
                    else: ["Binary.path names the fs plugin"]) ++
                  if("stream" in @plugins,
                    do: ["put streams a source once, and refuses it spent", "a stream reaches the transport as a write, with no reopen",
-                     "a source that breaks mid-send fails the put, naming its class", "a stream moves past limit.buffer"],
+                     "a stream that holds no bytes arrives with a length of zero",
+                     "a source that breaks mid-send fails the put, naming its class",
+                     "a signal in the middle of an upload gives its request no end",
+                     "a stream moves past limit.buffer"],
                    else: ["Binary.stream names the stream plugin"])
 
   @cases (for s <- @found.read, c <- @read_cases, do: {:read, c, s}) ++
@@ -504,6 +507,11 @@ defmodule ProjectName.BinaryFeatureTest do
   defp file(url), do: for(i <- 0..(@size - 1), into: <<>>, do: <<rem(i * 7 + byte_size(url), 256)>>)
 
   defp arrivals(net), do: Agent.get(net, & &1.arrivals)
+
+  # The listener records a request once it has ended.
+  defp arrived(net) do
+    Enum.find_value(1..100, fn _ -> List.first(arrivals(net)) || (Process.sleep(20) && nil) end)
+  end
 
   # Whether this OS process holds the file open, where /proc can say.
   defp held?(path) do
@@ -924,6 +932,16 @@ defmodule ProjectName.BinaryFeatureTest do
     refute String.contains?(text, "secret-name"), text
   end
 
+  defp write("a file that holds no bytes arrives with a length of zero", slot, net, base, _content) do
+    path = Path.join(tmpdir(), "empty.bin")
+    File.write!(path, "")
+    sdk = client(base)
+    {_, _, h} = handle(sdk, slot)
+    BinaryHandle.put(h, Binary.path(sdk, path))
+    sent = hd(arrivals(net))
+    assert {sent.body, sent.headers["content-length"]} == {"", "0"}
+  end
+
   defp write("Binary.path names the fs plugin", _slot, _net, base, _content) do
     err = refused(fn -> Binary.path(client(base), "x") end)
     assert err.code == "binary_feature_inactive"
@@ -977,7 +995,15 @@ defmodule ProjectName.BinaryFeatureTest do
     assert Agent.get(seen, & &1) == content
   end
 
-  defp write("a source that breaks mid-send fails the put, naming its class", slot, _net, base, _content) do
+  defp write("a stream that holds no bytes arrives with a length of zero", slot, net, base, _content) do
+    sdk = client(base)
+    {_, _, h} = handle(sdk, slot)
+    BinaryHandle.put(h, Binary.stream(sdk, [], size: 0))
+    sent = hd(arrivals(net))
+    assert {sent.body, sent.headers["content-length"]} == {"", "0"}
+  end
+
+  defp write("a source that breaks mid-send fails the put, naming its class", slot, net, base, _content) do
     sdk = client(base, [{"idle", 5000}, {"connect", 5000}])
     {_, _, h} = handle(sdk, slot)
 
@@ -991,6 +1017,29 @@ defmodule ProjectName.BinaryFeatureTest do
     assert err.code == "binary_source_refused", err.msg
     assert err.msg =~ "(RuntimeError)", err.msg
     refute err.msg =~ "the source broke mid-send", err.msg
+    assert arrived(net).cut, "the broken request came whole"
+  end
+
+  defp write("a signal in the middle of an upload gives its request no end", slot, net, base, _content) do
+    flag = :atomics.new(1, [])
+    sdk = client(base, [{"idle", 5000}, {"connect", 5000}])
+    {_, _, h} = handle(sdk, slot)
+
+    pieces =
+      Stream.map(1..3, fn n ->
+        if n == 2 do
+          :atomics.put(flag, 1, 1)
+          Process.sleep(200)
+        end
+
+        :binary.copy("x", 65536)
+      end)
+
+    stop = fn -> :atomics.get(flag, 1) == 1 end
+    err = refused(fn -> BinaryHandle.put(h, Binary.stream(sdk, pieces), nil, signal: stop) end)
+    assert err.code == "request_aborted", err.msg
+    got = arrived(net)
+    assert got.cut or byte_size(got.body) == 3 * 65536, "#{byte_size(got.body)} bytes came as the whole"
   end
 
   defp write("a stream moves past limit.buffer", slot, net, base, _content) do
@@ -1030,16 +1079,20 @@ defmodule ProjectName.BinaryFeatureTest do
       for line <- lines, [k, v] <- [String.split(line, ":", parts: 2)], into: %{},
         do: {String.downcase(k), String.trim(v)}
 
-    body =
-      if headers["transfer-encoding"] == "chunked",
-        do: read_chunked(rest, sock, ""),
-        else: read_body(rest, sock, String.to_integer(Map.get(headers, "content-length", "0")))
+    {body, cut} =
+      try do
+        if headers["transfer-encoding"] == "chunked",
+          do: {read_chunked(rest, sock, ""), false},
+          else: {read_body(rest, sock, String.to_integer(Map.get(headers, "content-length", "0"))), false}
+      catch
+        :cut -> {"", true}
+      end
 
     url = hd(String.split(path, "?"))
 
     state =
       Agent.get_and_update(net, fn st ->
-        {st, %{st | arrivals: st.arrivals ++ [%{method: method, url: url, headers: headers, body: body}]}}
+        {st, %{st | arrivals: st.arrivals ++ [%{method: method, url: url, headers: headers, body: body, cut: cut}]}}
       end)
 
     answer(sock, method, url, headers, state)
@@ -1142,7 +1195,7 @@ defmodule ProjectName.BinaryFeatureTest do
     else
       case :gen_tcp.recv(sock, 0, 5000) do
         {:ok, data} -> read_body(got <> data, sock, length)
-        _ -> got
+        _ -> throw(:cut)
       end
     end
   end
@@ -1162,7 +1215,7 @@ defmodule ProjectName.BinaryFeatureTest do
       _ ->
         case :gen_tcp.recv(sock, 0, 5000) do
           {:ok, data} -> read_chunked(buf <> data, sock, out)
-          _ -> out
+          _ -> throw(:cut)
         end
     end
   end
@@ -1851,6 +1904,8 @@ defmodule ProjectName.BinaryHardeningTest do
                   else: []) ++
                 if("stream" in @plugins,
                   do: ["a stream source declaring more bytes than it yields, or fewer, is refused",
+                    "a stream that declares no bytes and gives some sends nothing",
+                    "a stream longer than it declares gives no request the whole of that length",
                     "H8: a stream source that fails mid-send is named by its class, never quoted",
                     "H15: an upload answered early releases its stream source",
                     "H19: a slow transport holds the upload back"],
@@ -3083,6 +3138,28 @@ defmodule ProjectName.BinaryHardeningTest do
     end
   end
 
+  defp run("a stream that declares no bytes and gives some sends nothing", _base) do
+    {f, seen} = scripted(&ok_json/3)
+    sdk = via(f)
+    err = refused(fn -> BinaryHandle.put(h(sdk, @w), Binary.stream(sdk, ["abc"], size: 0)) end)
+    assert err.code == "binary_source_refused", err.msg
+    assert calls(seen) == []
+  end
+
+  defp run("a stream longer than it declares gives no request the whole of that length", _base) do
+    {:ok, got} = Agent.start_link(fn -> 0 end)
+
+    sdk =
+      via(fn url, fetchdef ->
+        Enum.each(S.getprop(fetchdef, "body"), fn piece -> Agent.update(got, &(&1 + byte_size(piece))) end)
+        {ok_json(url, fetchdef, 1), nil}
+      end)
+
+    err = refused(fn -> BinaryHandle.put(h(sdk, @w), Binary.stream(sdk, ["abc", "de"], size: 3)) end)
+    assert err.code == "binary_source_refused", err.msg
+    assert Agent.get(got, & &1) < 3
+  end
+
   defp run("H8: a stream source that fails mid-send is named by its class, never quoted", _base) do
     {f, _} = scripted(&ok_json/3)
     sdk = via(f)
@@ -4087,6 +4164,7 @@ defmodule ProjectName.BinarySessionTest do
     "H32: an offset short of what was sent is continued from",
     "H32: an append the server takes no bytes of is a failure",
     "H32: an empty source completes the session the dialect's way",
+    "a stream that declares no bytes and gives some is refused by send()",
     "H32: the IETF upload ends only when the server says it is complete",
     "H32: an IETF append answered with Upload-Complete alone took all it was sent",
     "H32: an IETF upload whose target refuses it is over",
@@ -4631,11 +4709,23 @@ defmodule ProjectName.BinarySessionTest do
   end
 
   defp run("H32: an empty source completes the session the dialect's way", ref, _env) do
-    {fetch, agent} = scripted(ref)
-    {_, ent, mod} = scripted_open(ref, fetch, [], 0)
-    assert mod.send(ent, "") == ent
-    assert seen(agent).puts == if(ref.dialect == "ietf", do: ["?1"], else: [])
-    assert seen(agent).complete, "the server does not hold the upload complete"
+    for streamed <- if(has("stream"), do: [false, true], else: [false]) do
+      {fetch, agent} = scripted(ref)
+      {sdk, ent, mod} = scripted_open(ref, fetch, [], 0)
+      assert mod.send(ent, if(streamed, do: Binary.stream(sdk, [], size: 0), else: "")) == ent
+      assert seen(agent).puts == if(ref.dialect == "ietf", do: ["?1"], else: [])
+      assert seen(agent).complete, "the server does not hold the upload complete"
+    end
+  end
+
+  defp run("a stream that declares no bytes and gives some is refused by send()", ref, _env) do
+    if has("stream") do
+      {fetch, agent} = scripted(ref)
+      {sdk, ent, mod} = scripted_open(ref, fetch, [], 0)
+      err = refused(fn -> mod.send(ent, Binary.stream(sdk, ["abc"], size: 0)) end)
+      assert err.code == "binary_source_refused", err.msg
+      assert seen(agent).patches == 0
+    end
   end
 
   defp run("H32: the IETF upload ends only when the server says it is complete", ref, _env) do

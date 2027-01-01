@@ -1028,12 +1028,35 @@ public partial class BinaryTest
 
         Add("H32: an empty source completes the session the dialect's way", ref_ =>
         {
-            var s = new Scripted(ref_);
-            var (_, ent) = ScriptedOpen(ref_, s, null, 0);
-            Check(ReferenceEquals(Sess(ent).Send(Array.Empty<byte>()), ent), "not the entity");
-            Check(s.Puts.SequenceEqual("ietf" == ref_.Dialect ? new[] { "?1" } : Array.Empty<string>()), Text(s.Puts));
-            Check(s.Complete, "the server does not hold the upload complete");
+            foreach (var streamed in Has("stream") ? new[] { false, true } : new[] { false })
+            {
+                var s = new Scripted(ref_);
+                var (sdk, ent) = ScriptedOpen(ref_, s, null, 0);
+                object source = streamed
+                    ? BinarySource.Stream(sdk, new List<byte[]>(), 0L) : Array.Empty<byte>();
+                Check(ReferenceEquals(Sess(ent).Send(source), ent), "not the entity");
+                Check(s.Puts.SequenceEqual("ietf" == ref_.Dialect ? new[] { "?1" } : Array.Empty<string>()), Text(s.Puts));
+                Check(s.Complete, "the server does not hold the upload complete");
+            }
         });
+
+        if (Has("stream"))
+        {
+            Add("a stream that declares no bytes and gives some is refused by send()", ref_ =>
+            {
+                var s = new Scripted(ref_);
+                var (sdk, ent) = ScriptedOpen(ref_, s, null, 0);
+                RefusedAs("binary_source_refused", () =>
+                    Sess(ent).Send(BinarySource.Stream(sdk, new List<byte[]> { new byte[3] }, 0L)));
+                Check(0 == s.Patches, s.Patches + " appends");
+            });
+
+            Add("a send given up on as its stream stalls ends at once", ref_ =>
+            {
+                var (sdk, ent) = ScriptedOpen(ref_, new Scripted(ref_), null, 0);
+                EndsAtOnce((source, signal) => Sess(ent).Send(BinarySource.Stream(sdk, source, 0L), null, signal));
+            });
+        }
 
         Add("H32: the IETF upload ends only when the server says it is complete", ref_ =>
         {

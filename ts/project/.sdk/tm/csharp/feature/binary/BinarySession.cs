@@ -413,6 +413,7 @@ internal sealed class BinarySessions
         state.Size = size;
 
         Verify(ctx, state, cursor, first.Offset);
+        cursor.CheckEmpty(ctx, ctrl?.GetValueOrDefault("signal") as CancellationToken? ?? CancellationToken.None);
 
         var offset = first.Offset;
         var acked = offset;
@@ -872,6 +873,24 @@ internal sealed class SourceCursor
         {
             throw ctx.MakeError("binary_source_refused", "The source ended " + left +
                 " bytes before the size the session was given.");
+        }
+    }
+
+    // No append reads a source that declares no bytes: what it gives is seen here.
+    public void CheckEmpty(Context ctx, CancellationToken signal)
+    {
+        if (0 != Source.Size)
+        {
+            return;
+        }
+        var plan = new BodyPlan(new List<object> { Source }, null);
+        try
+        {
+            plan.CheckEmpty(ctx, plan.Open(ctx), signal);
+        }
+        finally
+        {
+            plan.Release();
         }
     }
 

@@ -17,6 +17,7 @@ import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.SdkEntity
 import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.feature.BinaryFeature
+import KOTLINPACKAGE.utility.BodyPlan
 import KOTLINPACKAGE.utility.Transfer
 import KOTLINPACKAGE.utility.apiOrigin
 import KOTLINPACKAGE.utility.resolveLocation
@@ -213,6 +214,18 @@ internal class SourceCursor(val source: BinarySourceBase) {
 
   fun advance(by: Long) {
     this.at += by
+  }
+
+  // No append reads a source that declares no bytes: what it gives is seen here.
+  fun checkEmpty(ctx: Context, signal: Future<*>?) {
+    if (0L != this.source.size) return
+    val plan = BodyPlan(listOf(this.source), null)
+    try {
+      plan.checkEmpty(ctx, plan.open(ctx), signal)
+    } finally {
+      plan.release()
+    }
+    if (!this.replayable) this.reader = InputStream.nullInputStream()
   }
 
   // The caller's source is let go: its reader closed, and a stream never read
@@ -499,6 +512,7 @@ internal class BinarySessions(
     state.size = size
 
     verify(ctx, state, cursor, first.offset)
+    cursor.checkEmpty(ctx, ctrl?.get("signal") as? Future<*>)
 
     var offset = first.offset
     var acked = offset

@@ -118,6 +118,7 @@ public sealed class BinaryStreamSource : BinarySourceBase
         }
         _spent = true;
         long count = 0;
+        byte[]? last = null;
         using var chunks = Chunks().GetEnumerator();
         while (true)
         {
@@ -142,7 +143,17 @@ public sealed class BinaryStreamSource : BinarySourceBase
                 throw ctx.MakeError("binary_source_refused", "A stream source gave more than the " +
                     _size + " bytes it declared.");
             }
+            // A request is whole with the bytes declared, so the last go once the source has ended.
+            if (count == _size)
+            {
+                last = last is { Length: > 0 } ? last : chunk;
+                continue;
+            }
             yield return chunk;
+        }
+        if (last != null)
+        {
+            yield return last;
         }
         _ended = true;
         if (_size != null && count != _size)

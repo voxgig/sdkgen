@@ -55,9 +55,10 @@ class ProjectNameMakeRequest
         $spec->step = 'prerequest';
         $url = $fetchdef['url'] ?? '';
         $signal = $ctx->ctrl->signal;
-        if (ProjectNameControl::cancelled($signal)) {
-            [$fetched, $fetch_err] = [null, true];
-        } else {
+        $plan = $spec->body instanceof ProjectNameBodyPlan ? $spec->body : null;
+        $fetched = null;
+        $fetch_err = ProjectNameControl::cancelled($signal) ? true : $plan?->checkEmpty($fetchdef['body']);
+        if (null === $fetch_err) {
             [$fetched, $fetch_err] = ($utility->fetcher)($ctx, $url, $fetchdef);
         }
 
@@ -80,10 +81,8 @@ class ProjectNameMakeRequest
 
         // A source that failed while the transport read it says why; the
         // transport's own report names only itself.
-        $failure = $spec->body instanceof ProjectNameBodyPlan ? $spec->body->failure : null;
-        if ($spec->body instanceof ProjectNameBodyPlan) {
-            $spec->body->release();
-        }
+        $failure = $plan?->failure;
+        $plan?->release();
         if (null !== $failure && null !== $response->err) {
             $response->err = $failure;
         }

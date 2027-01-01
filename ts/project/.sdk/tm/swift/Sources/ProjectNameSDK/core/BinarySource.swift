@@ -223,6 +223,29 @@ public final class BodyPlan: CustomStringConvertible {
     return parts.contains { ($0 as? BinarySourceBase)?.spent ?? false }
   }
 
+  // A request that declares no bytes is whole with its headers, so what its
+  // sources give is seen before they go.
+  public func checkEmpty(
+    _ ctx: Context, _ next: @escaping () throws -> Data?, _ cancelled: (() -> Bool)?
+  ) throws {
+    if size != 0 {
+      return
+    }
+    let seen = DispatchSemaphore(value: 0)
+    Thread.detachNewThread {
+      _ = try? next()
+      seen.signal()
+    }
+    while seen.wait(timeout: .now() + .milliseconds(50)) == .timedOut {
+      if cancelled?() == true {
+        throw ctx.makeError("request_aborted", "request aborted")
+      }
+    }
+    if let failure = failure {
+      throw failure
+    }
+  }
+
   public func release() {
     _ = reads.begin {}
     for part in parts {

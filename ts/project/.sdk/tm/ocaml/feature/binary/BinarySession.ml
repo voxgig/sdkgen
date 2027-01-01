@@ -257,6 +257,12 @@ let slice (c : cursor) (start : int) (length : int) : binary_source =
     bs_open_at = None;
     bs_release = (fun () -> !current ()) }
 
+(* No append reads a source that declares no bytes: what it gives is seen here. *)
+let check_empty (c : cursor) : unit =
+  if c.c_source.bs_size = Some 0 then
+    try ignore (c.c_source.bs_open () ())
+    with raised -> raise (Sdk_error_exc (Sdk_binary.source_refusal raised))
+
 (* The caller's source is let go: its reader dropped, its own release run. *)
 let release (c : cursor) : unit =
   c.c_reader <- None;
@@ -375,6 +381,7 @@ let loop (env : env) (ent : entity_obj) (def : session_def) (dialect : session_p
   st.ss_size <- Some size;
 
   verify st c first.r_offset;
+  check_empty c;
 
   let offset = ref first.r_offset in
   let acked = ref !offset in

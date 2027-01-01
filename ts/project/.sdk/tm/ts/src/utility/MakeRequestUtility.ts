@@ -40,7 +40,10 @@ async function makeRequest(ctx: Context): Promise<Response | Error> {
     }
 
     // A source's stream is never buffered.
-    if (isStream(fetchdef.body) && !(spec.body instanceof BodyPlan)) {
+    if (spec.body instanceof BodyPlan) {
+      await spec.body.checkEmpty(fetchdef)
+    }
+    else if (isStream(fetchdef.body)) {
       fetchdef.body = await streamBytes(ctx, fetchdef.body, fetchdef.signal)
       delete fetchdef.duplex
     }
@@ -117,8 +120,7 @@ function maxBuffer(ctx: Context): number {
 
 
 // A request that failed once its signal aborted failed because of the abort.
-function abortError(ctx: Context, err: any): any {
-  const signal = ctx.ctrl?.signal
+function abortError(ctx: Context, err: any, signal: any = ctx.ctrl?.signal): any {
   if (true !== signal?.aborted) {
     return err
   }

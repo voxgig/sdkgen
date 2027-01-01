@@ -50,6 +50,7 @@ fun makeRequest(ctx: Context): Response {
     if (ctx.ctrl.cancelled) {
       throw ctx.makeError("request_aborted", "request aborted")
     }
+    (spec.body as? BodyPlan)?.checkEmpty(ctx, fetchdef["body"] as java.io.InputStream, ctx.ctrl.signal)
     fetched = utility.fetcher(ctx, if (url is String) url else "", fetchdef)
   } catch (err: RuntimeException) {
     fetchErr = err

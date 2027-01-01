@@ -40,12 +40,11 @@ import KOTLINPACKAGE.utility.struct.Struct
 // pools across calls. None follows a redirect: followRedirects does.
 private val clients = ConcurrentHashMap<String, HttpClient>()
 
-// The asynchronous send, cancelled once the caller's signal is done.
-private fun <T> sendUntil(client: HttpClient, req: HttpRequest,
-  handler: HttpResponse.BodyHandler<T>, signal: java.util.concurrent.Future<*>): HttpResponse<T> {
-  val pending = client.sendAsync(req, handler)
+// What is under way, cancelled once the caller's signal is done.
+internal fun <T> awaitUntil(pending: java.util.concurrent.CompletableFuture<T>,
+  signal: java.util.concurrent.Future<*>?): T {
   while (true) {
-    if (signal.isDone) {
+    if (true == signal?.isDone) {
       pending.cancel(true)
       throw java.util.concurrent.CancellationException("request aborted")
     }
@@ -433,10 +432,12 @@ private fun fetchOnce(
   } else if (body is InputStream) {
     bodyPublisher = HttpRequest.BodyPublishers.ofInputStream { body }
     // The client sets the length itself: a declared one makes the body
-    // fixed-length rather than chunked.
+    // fixed-length rather than chunked, and a length of 0 is noBody's alone.
     val declared = (fetchdef["headers"] as? Map<*, *>)?.get("content-length") as? String
     if (declared != null && Regex("\\d{1,18}").matches(declared)) {
-      bodyPublisher = HttpRequest.BodyPublishers.fromPublisher(bodyPublisher, declared.toLong())
+      val length = declared.toLong()
+      bodyPublisher = if (0L == length) HttpRequest.BodyPublishers.noBody()
+        else HttpRequest.BodyPublishers.fromPublisher(bodyPublisher, length)
     }
   }
 
@@ -482,7 +483,7 @@ private fun fetchOnce(
     val client = clientFor(fetchdef, trust)
     val signal = fetchdef["signal"]
     fun <T> sendWith(handler: HttpResponse.BodyHandler<T>): HttpResponse<T> =
-      if (signal is java.util.concurrent.Future<*>) sendUntil(client, req, handler, signal)
+      if (signal is java.util.concurrent.Future<*>) awaitUntil(client.sendAsync(req, handler), signal)
       else client.send(req, handler)
     resp = if (raw) sendWith(HttpResponse.BodyHandlers.ofInputStream())
       else sendWith(decodedText(ctx, opened))
@@ -700,8 +701,16 @@ fun fetcher(ctx: Context, fullurl: String, fetchdef: MutableMap<String, Any?>): 
 private fun send(ctx: Context, system: BiFunction<String, MutableMap<String, Any?>, Any?>?,
   fullurl: String, fetchdef: MutableMap<String, Any?>): Any? = when {
   system == null -> followRedirects(ctx, fullurl, fetchdef)
-  !Transfer.governed(ctx, fetchdef) -> system.apply(fullurl, fetchdef)
-  else -> followRedirects(ctx, fullurl, fetchdef) { url, def -> system.apply(url, def) }
+  !Transfer.governed(ctx, fetchdef) -> ask(system, fullurl, fetchdef)
+  else -> followRedirects(ctx, fullurl, fetchdef) { url, def -> ask(system, url, def) }
+}
+
+// Kotlin checks no exception, and the steps after this one take a runtime one alone.
+private fun ask(system: BiFunction<String, MutableMap<String, Any?>, Any?>, url: String,
+  fetchdef: MutableMap<String, Any?>): Any? = try {
+  system.apply(url, fetchdef)
+} catch (err: Exception) {
+  throw err as? RuntimeException ?: RuntimeException(err.message, err)
 }
 
 // The one way to send a request to another origin: bare, with the headers

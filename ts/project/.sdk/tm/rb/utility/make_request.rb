@@ -36,9 +36,10 @@ module ProjectNameUtilities
     spec.step = "prerequest"
     url = fetchdef["url"] || ""
     signal = ctx.ctrl&.signal
-    if ProjectNameControl.cancelled?(signal)
-      fetched, fetch_err = nil, true
-    else
+    plan = spec.body if spec.body.is_a?(ProjectNameBodyPlan)
+    fetched = nil
+    fetch_err = ProjectNameControl.cancelled?(signal) || plan&.check_empty(fetchdef["body"])
+    unless fetch_err
       ask = -> { utility.fetcher.call(ctx, url, fetchdef) }
       ready = (ProjectNameUtilities.call_transfer(ctx) || {})["ready"]
       fetched, fetch_err = ready.respond_to?(:call) ? ready.call(ctx, fetchdef["method"], ask) : ask.call
@@ -65,9 +66,9 @@ module ProjectNameUtilities
 
     # A source that failed while the transport read it says why; the
     # transport's own report names only itself.
-    failure = spec.body.is_a?(ProjectNameBodyPlan) ? spec.body.failure : nil
+    failure = plan&.failure
     response.err = failure if !failure.nil? && !response.err.nil?
-    spec.body.release if spec.body.is_a?(ProjectNameBodyPlan)
+    plan&.release
 
     spec.step = "postrequest"
     ctx.response = response

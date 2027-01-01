@@ -1,6 +1,6 @@
 
 
-const { RAW_BODY, isRawValue, isStream } = require('./MediaUtility')
+const { RAW_BODY, isRawValue, isStream, readStreamWithin } = require('./MediaUtility')
 
 /** @typedef {{ name: string, field: any, value: any, binary: boolean }} BodyItem */
 /** @typedef {{ name?: string, type?: string }} SourceOptions */
@@ -408,6 +408,18 @@ class BodyPlan {
         await reader?.return?.(undefined)
       },
     })
+  }
+
+  // A request that declares no bytes is whole with its headers, so what its
+  // sources give is seen before they go.
+  /**
+   * @param {any} fetchdef
+   * @returns {Promise<void>}
+   */
+  async checkEmpty(fetchdef) {
+    if (0 === this.size) {
+      fetchdef.body = await readStreamWithin(fetchdef.body, 0, fetchdef.signal)
+    }
   }
 
   // A request that ended before its body was read whole lets its sources go:

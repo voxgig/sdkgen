@@ -314,6 +314,17 @@ sub _feed {
   return;
 }
 
+# No append reads a source that declares no bytes: what it gives is seen here.
+sub check_empty {
+  my ($self, $ctx) = @_;
+  my $size = $self->{source}->size;
+  return unless defined $size && 0 == $size;
+  my $reader = $self->{source}->open_at($ctx, 0);
+  1 while defined $reader->();
+  $self->{reader} = $reader unless $self->replayable;
+  return;
+}
+
 sub read {
   my ($self, $ctx, $start, $length) = @_;
   my $left = $length;
@@ -769,6 +780,7 @@ sub _run {
   $state->{size} = $size;
 
   $self->_verify($ctx, $state, $cursor, $first->{offset});
+  $cursor->check_empty($ctx);
   $way->keep($state);
 
   my $offset = $first->{offset};

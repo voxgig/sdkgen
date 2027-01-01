@@ -1037,11 +1037,37 @@ final class BinaryUpload {
 
     cases.add(new RefCase("H32: an empty source completes the session the dialect's way",
         (ref) -> {
+      for (boolean streamed : new boolean[] { false, BinaryTest.has("stream") }) {
+        Scripted s = scripted(ref);
+        Opened o = scriptedOpen(ref, s, Map.of(), 0, Map.of());
+        Object source = streamed ? o.sdk().binary.stream(List.of(), Map.of("size", 0)) : new byte[0];
+        assertSame(o.ent(), send(o.ent(), source, null, null));
+        assertEquals("ietf".equals(ref.dialect()) ? List.of("?1") : List.of(), s.puts);
+        assertTrue(s.complete, "the server does not hold the upload complete");
+      }
+    }));
+
+    cases.add(new RefCase("a stream that declares no bytes and gives some is refused by send()",
+        (ref) -> {
+      if (!BinaryTest.has("stream")) {
+        return;
+      }
       Scripted s = scripted(ref);
       Opened o = scriptedOpen(ref, s, Map.of(), 0, Map.of());
-      assertSame(o.ent(), send(o.ent(), new byte[0], null, null));
-      assertEquals("ietf".equals(ref.dialect()) ? List.of("?1") : List.of(), s.puts);
-      assertTrue(s.complete, "the server does not hold the upload complete");
+      Object source = o.sdk().binary.stream(List.of(new byte[3]), Map.of("size", 0));
+      assertEquals("binary_source_refused",
+          BinaryTest.refused(() -> send(o.ent(), source, null, null)).code);
+      assertEquals(0, s.patches);
+    }));
+
+    cases.add(new RefCase("a send given up on as its stream stalls ends at once", (ref) -> {
+      if (!BinaryTest.has("stream")) {
+        return;
+      }
+      Opened o = scriptedOpen(ref, scripted(ref), Map.of(), 0, Map.of());
+      java.util.concurrent.CountDownLatch never = new java.util.concurrent.CountDownLatch(1);
+      Object source = o.sdk().binary.stream(BinaryHardening.stalled(never), Map.of("size", 0));
+      BinaryHardening.endsAtOnce(never, (signal) -> send(o.ent(), source, null, signal));
     }));
 
     cases.add(new RefCase("H32: the IETF upload ends only when the server says it is complete",

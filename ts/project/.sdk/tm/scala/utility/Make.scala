@@ -487,6 +487,10 @@ object MakeRequest {
     var fetchErr: RuntimeException = null
     try {
       if (ctx.ctrl.cancelled) throw ctx.makeError("request_aborted", "request aborted")
+      (spec.body, fetchdef.get("body")) match {
+        case (plan: BodyPlan, body: java.io.InputStream) => plan.checkEmpty(ctx, body, ctx.ctrl.signal)
+        case _ =>
+      }
       fetched = utility.fetcher(ctx, url match { case s: String => s; case _ => "" }, fetchdef)
     }
     catch { case err: RuntimeException => fetchErr = err }
@@ -502,12 +506,7 @@ object MakeRequest {
     if (fetchErr != null && ctx.ctrl.cancelled) response.err = ctx.makeError("request_aborted", "request aborted")
     else if (fetchErr != null) {
       response.err = spec.body match {
-        case plan: BodyPlan if plan.failure != null =>
-          plan.failure match {
-            case e: RuntimeException => e
-            case e => ctx.makeError("binary_source_refused", "The stream source failed while it was sent (" +
-              e.getClass.getSimpleName + ").")
-          }
+        case plan: BodyPlan if plan.failure != null => plan.refusal(ctx)
         case _ => fetchErr
       }
     }

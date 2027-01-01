@@ -42,7 +42,9 @@
                    (if-let [cs (seq cs)]
                      (let [^bytes chunk (first cs) n (+ n (alength chunk))
                            skip (max 0 (- offset (- n (alength chunk))))]
-                       (when (and (some? size) (> n size))
+                       ;; A request is whole with the bytes declared, so the last go once
+                       ;; the source has ended.
+                       (when (and (some? size) (or (> n size) (and (= n size) (some #(pos? (alength ^bytes %)) (rest cs)))))
                          (raise octx "binary_source_refused" (str "A stream source gave more than the " size " bytes it declared.")))
                        (if (< skip (alength chunk))
                          (cons (if (zero? skip) chunk (java.util.Arrays/copyOfRange chunk (int skip) (alength chunk)))

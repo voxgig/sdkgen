@@ -616,6 +616,11 @@ final class BinaryTest: XCTestCase {
         headers[String(line[..<colon]).lowercased()] =
           String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
       }
+      // Node's server and nginx refuse a request that states both.
+      if headers["content-length"] != nil && headers["transfer-encoding"] != nil {
+        answer(conn, 400, [], Data())
+        return
+      }
       let method = first.first ?? ""
       let target = 1 < first.count ? first[1] : ""
       let url = target.components(separatedBy: "?").first ?? target
@@ -1355,6 +1360,15 @@ final class BinaryTest: XCTestCase {
         try check(seen.all.last?.entries["count"]?.asInt == Int64(content.count), "last progress")
       }
 
+      add("a file that holds no bytes arrives with a length of zero") { net in
+        let file = tmpdir() + "/empty.bin"
+        FileManager.default.createFile(atPath: file, contents: Data())
+        let sdk = client(net)
+        _ = try handleOf(sdk, slot).h.put(try BinarySource.path(sdk, file), nil, nil)
+        try check(net.seen().first?.body.count == 0, "bytes went")
+        try check(net.seen().first?.headers["content-length"] == "0", "content-length")
+      }
+
       add("a failed upload of a file carries neither its bytes nor its path") { net in
         let file = tmpdir() + "/secret-name.bin"
         FileManager.default.createFile(atPath: file, contents: content)
@@ -1414,6 +1428,13 @@ final class BinaryTest: XCTestCase {
         _ = try h.put(try BinarySource.stream(sdk, (0..<64).map { Data(repeating: UInt8($0), count: 512) }), nil, nil)
         try check(net.seen().first?.body.count == 64 * 512, "the length differs")
         try check(net.seen().first?.body.last == 63, "the last byte differs")
+      }
+
+      add("a stream that holds no bytes arrives with a length of zero") { net in
+        let sdk = client(net)
+        _ = try handleOf(sdk, slot).h.put(try BinarySource.stream(sdk, [Data](), size: 0), nil, nil)
+        try check(net.seen().first?.body.count == 0, "bytes went")
+        try check(net.seen().first?.headers["content-length"] == "0", "content-length")
       }
 
       add("a source that fails mid-send under its transfer limits reports its own error") { net in
@@ -2506,6 +2527,19 @@ final class BinaryTest: XCTestCase {
   }
 
   // Everything an error shows: its message and its record.
+  // Hands a call a stream that gives nothing and never ends, and a signal set after 30 ms.
+  static func endsAtOnce(_ run: (@escaping () throws -> Data?, VMap) throws -> Void) throws {
+    let never = DispatchSemaphore(value: 0)
+    let began = Date()
+    let signal: () -> Bool = { 0.03 < Date().timeIntervalSince(began) }
+    let err = refused {
+      try run({ _ = never.wait(timeout: .now() + 30); return nil }, vm(("signal", .nat(signal))))
+    }
+    never.signal()
+    try check(code(err) == "request_aborted", seenIn(err))
+    try check(Date().timeIntervalSince(began) < 5, "the call waited for its stream")
+  }
+
   static func seenIn(_ err: ProjectNameError?) -> String {
     guard let err = err else {
       return "none"
@@ -3185,6 +3219,40 @@ final class BinaryTest: XCTestCase {
             let err = refused { _ = try handleOf(sdk, write).h.put(source, nil, nil) }
             try check(code(err) == "binary_source_refused", "size \(size): " + seenIn(err))
           }
+        }
+
+        add("a stream that declares no bytes and gives some sends nothing") { _ in
+          let s = Scripted(ok)
+          let sdk = via(s)
+          let source = try BinarySource.stream(sdk, [Data(count: 3)], size: 0)
+          let err = refused { _ = try handleOf(sdk, write).h.put(source, nil, nil) }
+          try check(code(err) == "binary_source_refused", seenIn(err))
+          try check(s.calls == 0, "requests \(s.calls)")
+        }
+
+        add("a call given up on as its stream stalls ends at once") { _ in
+          let sdk = via(Scripted(ok))
+          try endsAtOnce { stalled, signal in
+            _ = try handleOf(sdk, write).h.put(try BinarySource.stream(sdk, stalled, size: 0), nil, signal)
+          }
+        }
+
+        add("a stream longer than it declares gives no request the whole of that length") { _ in
+          var got = 0
+          let sdk = supplied { _, def in
+            do {
+              while let piece = try (gp(def, "body").asNative as? () throws -> Data?)?() {
+                got += piece.count
+              }
+            } catch {
+              return .map(vm(("err", .nat(error))))
+            }
+            return jsonReply(200, "{}")
+          }
+          let source = try BinarySource.stream(sdk, [Data(count: 3), Data(count: 2)], size: 3)
+          let err = refused { _ = try handleOf(sdk, write).h.put(source, nil, nil) }
+          try check(code(err) == "binary_source_refused", seenIn(err))
+          try check(got < 3, "\(got) of the 3 bytes went")
         }
 
         add("H15: an upload answered early releases its stream source") { _ in
@@ -5260,11 +5328,33 @@ final class BinaryTest: XCTestCase {
     }
 
     add("H32: an empty source completes the session the dialect's way") { ref, _ in
-      let s = SessionScript(ref.dialect)
-      let opened = try scriptedOpen(ref, s, nil, 0)
-      try check(try sessionOf(opened.ent).send(Data(), nil, nil) === opened.ent, "send() did not resolve to the entity")
-      try check(s.puts == (ref.dialect == "ietf" ? ["?1"] : []), "appends \(s.puts)")
-      try check(s.complete, "the server does not hold the upload complete")
+      for streamed in has("stream") ? [false, true] : [false] {
+        let s = SessionScript(ref.dialect)
+        let opened = try scriptedOpen(ref, s, nil, 0)
+        let source: Any = streamed ? try BinarySource.stream(opened.sdk, [Data](), size: 0) : Data()
+        try check(try sessionOf(opened.ent).send(source, nil, nil) === opened.ent, "send() did not resolve to the entity")
+        try check(s.puts == (ref.dialect == "ietf" ? ["?1"] : []), "appends \(s.puts)")
+        try check(s.complete, "the server does not hold the upload complete")
+      }
+    }
+
+    if has("stream") {
+      add("a stream that declares no bytes and gives some is refused by send()") { ref, _ in
+        let s = SessionScript(ref.dialect)
+        let opened = try scriptedOpen(ref, s, nil, 0)
+        let source = try BinarySource.stream(opened.sdk, [Data(count: 3)], size: 0)
+        let err = refused { _ = try sessionOf(opened.ent).send(source, nil, nil) }
+        try check(code(err) == "binary_source_refused", seenIn(err))
+        try check(s.patches == 0, "appends \(s.patches)")
+      }
+
+      add("a send given up on as its stream stalls ends at once") { ref, _ in
+        let opened = try scriptedOpen(ref, SessionScript(ref.dialect), nil, 0)
+        try endsAtOnce { stalled, signal in
+          let source = try BinarySource.stream(opened.sdk, stalled, size: 0)
+          _ = try sessionOf(opened.ent).send(source, nil, signal)
+        }
+      }
     }
 
     add("H32: the IETF upload ends only when the server says it is complete") { ref, _ in

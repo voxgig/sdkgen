@@ -51,6 +51,7 @@ class BinaryStreamSource extends BinarySourceBase {
     }
     this.#spent = true
     let count = 0
+    let last
     for await (const chunk of chunksOf(ctx, this.#stream)) {
       count += chunk.byteLength
       if (null != this.#size && this.#size < count) {
@@ -59,12 +60,22 @@ class BinaryStreamSource extends BinarySourceBase {
       }
       const skip = Math.max(0, offset - (count - chunk.byteLength))
       if (skip < chunk.byteLength) {
-        yield 0 === skip ? chunk : chunk.subarray(skip)
+        const rest = 0 === skip ? chunk : chunk.subarray(skip)
+        // A request is whole with the bytes declared, so the last go once the source has ended.
+        if (count === this.#size) {
+          last = rest
+        }
+        else {
+          yield rest
+        }
       }
     }
     if (null != this.#size && count !== this.#size) {
       throw ctx.error('binary_source_refused', 'A stream source gave ' + count + ' of the ' +
         this.#size + ' bytes it declared.')
+    }
+    if (null != last) {
+      yield last
     }
   }
 

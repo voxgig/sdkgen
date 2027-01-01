@@ -746,11 +746,31 @@ internal class BinarySessionCases(private val t: BinaryTest, private val arguer:
     }
 
     add("H32: an empty source completes the session the dialect's way") {
-      val s = Scripted(ref)
-      val (_, ent) = scriptedOpen(ref, s, mapOf(), 0)
-      assertSame(ent, ent.send(ByteArray(0)))
-      assertEquals(if ("ietf" == ref.dialect) listOf("?1") else listOf<String>(), s.puts)
-      assertTrue(s.complete, "the server does not hold the upload complete")
+      for (streamed in if (t.has("stream")) listOf(false, true) else listOf(false)) {
+        val s = Scripted(ref)
+        val (sdk, ent) = scriptedOpen(ref, s, mapOf(), 0)
+        val none = listOf<ByteArray>()
+        assertSame(ent, ent.send(if (streamed) sdk.binary.stream(none, mapOf("size" to 0)) else ByteArray(0)))
+        assertEquals(if ("ietf" == ref.dialect) listOf("?1") else listOf<String>(), s.puts)
+        assertTrue(s.complete, "the server does not hold the upload complete")
+      }
+    }
+
+    if (t.has("stream")) {
+      add("a stream that declares no bytes and gives some is refused by send()") {
+        val s = Scripted(ref)
+        val (sdk, ent) = scriptedOpen(ref, s, mapOf(), 0)
+        val source = sdk.binary.stream(listOf(ByteArray(3)), mapOf("size" to 0))
+        assertEquals("binary_source_refused", t.refused { ent.send(source) }.code)
+        assertEquals(0, s.patches)
+      }
+
+      add("a send given up on as its stream stalls ends at once") {
+        val (sdk, ent) = scriptedOpen(ref, Scripted(ref), mapOf(), 0)
+        val never = java.util.concurrent.CountDownLatch(1)
+        val source = sdk.binary.stream(stalled(never), mapOf("size" to 0))
+        endsAtOnce(t, never) { signal -> ent.send(source, null, signal) }
+      }
     }
 
     add("H32: the IETF upload ends only when the server says it is complete") {

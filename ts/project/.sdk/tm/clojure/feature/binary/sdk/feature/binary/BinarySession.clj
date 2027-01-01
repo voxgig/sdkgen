@@ -171,6 +171,13 @@
            (core/sdk-throw (spent ctx)))
          (step length))))))
 
+;; No append reads a source that declares no bytes: what it gives is seen here.
+(defn- check-empty! [cur]
+  (when (= 0 (binary/size (:source cur)))
+    (try (dorun (binary/plan-open (binary/body-plan [(:source cur)] nil) (:ctx cur)))
+         (catch Throwable e (core/sdk-throw (core/source-refusal (:ctx cur) e))))
+    (when-not (:replayable cur) (swap! (:state cur) assoc :opened true))))
+
 ;; The caller's source is let go: what its opening registered on the cursor's
 ;; context (a caller's stream, a file), opened now if it never was, so a
 ;; stream never read is closed too.
@@ -432,6 +439,7 @@
             chunk (if (some? limit) (min chunk0 limit) chunk0)]
         (state! ent {:size size})
         (verify! ent cur (:offset first))
+        (check-empty! cur)
         (let [offset (volatile! (:offset first))
               acked (volatile! @offset)
               sent (volatile! @offset)

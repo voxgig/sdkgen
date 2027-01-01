@@ -227,6 +227,17 @@ class ProjectNameBodyPlan
     ProjectNameBodyReader.new(self, ctx)
   end
 
+  # A request that declares no bytes is whole with its headers, so what its
+  # sources give is seen before they go.
+  # @param body [ProjectNameBodyReader]
+  # @return [StandardError, nil]
+  def check_empty(body)
+    body.read(1) if size == 0
+    nil
+  rescue StandardError
+    @failure
+  end
+
   # A request that ended before its body was read whole lets its sources go:
   # a caller's stream is closed, a file closed.
   # @return [void]

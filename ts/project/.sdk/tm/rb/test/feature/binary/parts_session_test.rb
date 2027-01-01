@@ -500,8 +500,10 @@ module ProjectNameBinaryFarParts
   add("a stream is let go at each end of its upload, and where that is complete before", "stream") do |_, s|
     client = s.client
     from = nil
-    tape = lambda do |bytes = FILE|
-      from = F::Source.new(bytes, 1 << 20)
+    tape = lambda do
+      # In pieces, as one that is read to its end stays its owner's to close.
+      from = F::Source.new(FILE)
+      from.define_singleton_method(:read) { |length| super([length, 700].min) }
       client.binary.stream(from, { "size" => SIZE })
     end
     ent = s.opened(client)

@@ -367,6 +367,29 @@ final class BinaryHardening {
     }
   }
 
+  interface Given {
+    void up(Map<String, Object> ctrl) throws Exception;
+  }
+
+  static InputStream stalled(CountDownLatch never) {
+    return new InputStream() {
+      public int read() {
+        await(never);
+        return -1;
+      }
+    };
+  }
+
+  static void endsAtOnce(CountDownLatch never, Given call) throws Exception {
+    CompletableFuture<Void> signal = new CompletableFuture<>();
+    signal.completeOnTimeout(null, 30, TimeUnit.MILLISECONDS);
+    long began = System.nanoTime();
+    SdkError err = BinaryTest.refused(() -> call.up(map("signal", signal)));
+    never.countDown();
+    assertEquals("request_aborted", err.code);
+    assertTrue(System.nanoTime() - began < 5_000_000_000L, "the call waited for its stream");
+  }
+
   // A local listener that sends a file's headers and part of it, then holds.
   private static String stallBase(String media) throws Exception {
     CountDownLatch release = new CountDownLatch(1);
@@ -991,6 +1014,49 @@ final class BinaryHardening {
                     sdk, write).put(source, null, null)).code, "size " + size);
               }
             });
+
+        add.apply("a stream that declares no bytes and gives some sends nothing", () -> {
+          AtomicInteger asked = new AtomicInteger();
+          BiFunction<String, Map<String, Object>, Object> fetch = (url, def) -> {
+            asked.incrementAndGet();
+            return answer(200, map("content-type", "application/json"), "{}");
+          };
+          ProjectNameSDK sdk = at("http://api.test", Map.of(), map("system", map("fetch", fetch)));
+          Object source = sdk.binary.stream(new ByteArrayInputStream(new byte[3]), map("size", 0));
+          assertEquals("binary_source_refused", BinaryTest.refused(() -> new BinaryTest.H(
+              sdk, write).put(source, null, null)).code);
+          assertEquals(0, asked.get());
+        });
+
+        add.apply("a call given up on as its stream stalls ends at once", () -> {
+          ProjectNameSDK sdk = via(new Scripted(ok));
+          CountDownLatch never = new CountDownLatch(1);
+          Object source = sdk.binary.stream(stalled(never), map("size", 0));
+          endsAtOnce(never, (signal) -> new BinaryTest.H(sdk, write).put(source, null, signal));
+        });
+
+        add.apply("a stream longer than it declares gives no request the whole of that length", () -> {
+          AtomicInteger got = new AtomicInteger();
+          BiFunction<String, Map<String, Object>, Object> fetch = (url, def) -> {
+            byte[] buf = new byte[8];
+            try (InputStream body = (InputStream) def.get("body")) {
+              for (int n; 0 <= (n = body.read(buf));) {
+                got.addAndGet(n);
+              }
+            }
+            catch (IOException err) {
+              throw new java.io.UncheckedIOException(err);
+            }
+            return answer(200, map("content-type", "application/json"), "{}");
+          };
+          ProjectNameSDK sdk = at("http://api.test", Map.of(), map("system", map("fetch", fetch)));
+          Object source = sdk.binary.stream(new java.io.SequenceInputStream(
+              new ByteArrayInputStream(new byte[3]), new ByteArrayInputStream(new byte[2])),
+              map("size", 3));
+          assertEquals("binary_source_refused", BinaryTest.refused(() -> new BinaryTest.H(
+              sdk, write).put(source, null, null)).code);
+          assertTrue(got.get() < 3, got + " of the 3 bytes went");
+        });
 
         add.apply("H15: an upload answered early releases its stream source", () -> {
           Counted caller = new Counted(Integer.MAX_VALUE, 1024);

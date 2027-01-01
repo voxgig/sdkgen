@@ -268,6 +268,8 @@
 #define fetcher_getonly_refusal scoped_fetcher_getonly_refusal
 #undef body_plan_open
 #define body_plan_open scoped_body_plan_open
+#undef body_plan_check_empty
+#define body_plan_check_empty scoped_body_plan_check_empty
 #undef result_too_large
 #define result_too_large scoped_result_too_large
 #undef binary_lift_sources

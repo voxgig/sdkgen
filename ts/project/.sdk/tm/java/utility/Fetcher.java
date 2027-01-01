@@ -64,12 +64,10 @@ public final class Fetcher {
   private static final ConcurrentHashMap<String, HttpClient> CLIENTS =
       new ConcurrentHashMap<>();
 
-  // The asynchronous send, cancelled once the caller's signal is done.
-  private static <T> HttpResponse<T> sendUntil(HttpClient client, HttpRequest req,
-      HttpResponse.BodyHandler<T> handler, Future<?> signal) throws Exception {
-    CompletableFuture<HttpResponse<T>> pending = client.sendAsync(req, handler);
+  // What is under way, cancelled once the caller's signal is done.
+  static <T> T awaitUntil(CompletableFuture<T> pending, Future<?> signal) throws Exception {
     while (true) {
-      if (signal.isDone()) {
+      if (signal != null && signal.isDone()) {
         pending.cancel(true);
         throw new CancellationException("request aborted");
       }
@@ -498,11 +496,12 @@ public final class Fetcher {
       InputStream stream = (InputStream) body;
       bodyPublisher = HttpRequest.BodyPublishers.ofInputStream(() -> stream);
       // The client sets the length itself: a declared one makes the body
-      // fixed-length rather than chunked.
+      // fixed-length rather than chunked, and a length of 0 is noBody's alone.
       Object declared = Struct.getprop(fetchdef.get("headers"), "content-length", null);
       if (declared instanceof String && ((String) declared).matches("\\d{1,18}")) {
-        bodyPublisher = HttpRequest.BodyPublishers.fromPublisher(bodyPublisher,
-            Long.parseLong((String) declared));
+        long length = Long.parseLong((String) declared);
+        bodyPublisher = 0 == length ? HttpRequest.BodyPublishers.noBody()
+            : HttpRequest.BodyPublishers.fromPublisher(bodyPublisher, length);
       }
     }
 
@@ -551,7 +550,7 @@ public final class Fetcher {
       HttpResponse.BodyHandler<?> handler =
           raw ? HttpResponse.BodyHandlers.ofInputStream() : decodedText(ctx, opened);
       if (signal instanceof Future) {
-        resp = sendUntil(clientFor(fetchdef, trust), req, handler, (Future<?>) signal);
+        resp = awaitUntil(clientFor(fetchdef, trust).sendAsync(req, handler), (Future<?>) signal);
       }
       else {
         resp = clientFor(fetchdef, trust).send(req, handler);
