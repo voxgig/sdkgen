@@ -3428,113 +3428,115 @@ class ProjectNameBinaryTransportTest < Minitest::Test
 
     # A slot that takes a file of any size at its own endpoint, by no link.
     own = T::FOUND["write"].find { |w| H.handle(client("http://127.0.0.1:9"), w).send(:link_of, "write").nil? }
+    unless own.nil?
+      limited = lambda do |t, kind, ms, &run|
+        err = H.refused(&run)
+        t.assert_equal ["timeout", { "kind" => kind, "ms" => ms }], [err.code, err.timeout], err.message
+      end
 
-    limited = lambda do |t, kind, ms, &run|
-      err = H.refused(&run)
-      t.assert_equal ["timeout", { "kind" => kind, "ms" => ms }], [err.code, err.timeout], err.message
-    end
-
-    add("an upload from memory runs on past the connect limit while it moves") do |t|
-      bytes = ("0123456789abcde" * 14_000).byteslice(0, 200_000)
-      late = Listener.new do |s, head, asked|
-        asked << [head[/^content-length: *(\d+)/i, 1], s.read(bytes.bytesize)]
-        sleep 1.5
-        s.write("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}")
-      end
-      begin
-        put = ->(opts) { H.handle(client(late.base, opts, H::ONCE), WRITE).put(bytes) }
-        put.call({ "connect" => 1000, "idle" => 20_000 })
-        t.assert [["200000", bytes]] == late.asked, "its length and its bytes"
-        limited.call(t, "idle", 300) { put.call({ "connect" => 20_000, "idle" => 300 }) }
-      ensure
-        late.close
-      end
-    end
-
-    add("an upload from memory ends with its caller's signal") do |t|
-      stopped = false
-      # Reads bit by bit, and has the call cancelled by the first of them.
-      slowly = Listener.new do |s, _head, asked|
-        size = 0
-        while (part = (s.readpartial(65_536) rescue nil))
-          size += part.bytesize
-          stopped = true
-          sleep 0.01
-        end
-        asked << size
-      end
-      begin
-        large = "x" * (1 << 24)
-        h = H.handle(client(slowly.base, {}, H::ONCE), WRITE)
-        err = H.refused { h.put(large, nil, { "signal" => -> { stopped } }) }
-        t.assert_equal "request_aborted", err.code
-        400.times { slowly.asked.empty? ? sleep(0.05) : break }
-        t.assert slowly.asked.fetch(0) < large.bytesize, "#{slowly.asked} bytes arrived"
-      ensure
-        slowly.close
-      end
-    end
-
-    add("a connection that is never made ends at the connect limit") do |t|
-      [[], ["timeout"], %w[timeout retry]].each do |on|
-        more = on.select { |name| (T::CONFIG["feature"] || {}).key?(name) }.to_h { |name| [name, { "active" => true }] }
-        # A listener that reads a line, as no handshake ends one.
-        sdk = client(EARLY.base.sub("http:", "https:"), { "connect" => 300, "idle" => 20_000 }, H::ONCE.merge(more))
-        sources = ["FILE"]
-        # A retry sends no stream again.
-        sources << sdk.binary.stream(["FILE"], { "size" => 4 }) if T.has?("stream") && on.size < 2
-        sources.each { |source| limited.call(t, "connect", 300) { H.handle(sdk, WRITE).put(source) } }
-      end
-    end
-
-    add("a supplied fetch has the time that an upload from memory may take") do |t|
-      put = lambda do |seconds, opts|
-        _calls, fetch = scripted do
-          sleep seconds
-          H.json("{}")
-        end
-        H.handle(H.via(fetch, opts, {}, H::ONCE), WRITE).put(FILE)
-      end
-      t.assert put.call(0.4, { "connect" => 100, "idle" => 20_000 })
-      limited.call(t, "idle", 200) { put.call(5, { "connect" => 100, "idle" => 200 }) }
-    end
-
-    add("an upload answered before it was read whole ends with that answer") do |t|
-      # More than the sockets take at once.
-      large = "x" * (1 << 24)
-      sources = [->(_sdk) { large }]
-      [{ "size" => large.bytesize }, {}].each do |opts|
-        sources << ->(sdk) { sdk.binary.stream([large], opts) } if T.has?("stream")
-      end
-      answers = [[413, "Content Too Large"], [200, "OK"], [-1, nil]]
-      answers.product([true, false]).each do |(status, text), ends|
-        early = Listener.new do |s, _head, _asked|
-          head = "HTTP/1.1 #{status} #{text}\r\ncontent-type: application/json\r\ncontent-length: 2"
-          s.write("#{head}\r\n\r\n{}") unless text.nil?
-          # Else it just closes, and its system resets a connection that holds bytes unread.
-          next unless ends
-          s.close_write
-          sleep 0.3
+      add("an upload from memory runs on past the connect limit while it moves") do |t|
+        bytes = ("0123456789abcde" * 14_000).byteslice(0, 200_000)
+        late = Listener.new do |s, head, asked|
+          asked << [head[/^content-length: *(\d+)/i, 1], s.read(bytes.bytesize)]
+          sleep 1.5
+          s.write("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}")
         end
         begin
-          sources.each do |source|
-            sdk = client(early.base)
-            got = begin
-              H.handle(sdk, own).put(source.call(sdk))
-              200
-            rescue ProjectNameError => e
-              # Where no answer comes, what ended the sending stands.
-              t.assert_match(/reset by peer|Broken pipe/, e.message) if text.nil?
-              e.status
-            end
-            # Elsewhere than on Linux a reset can take the answer with it before it is read.
-            t.assert(status == got || !RUBY_PLATFORM.include?("linux") && -1 == got, "#{status}, #{ends}: #{got}")
-          end
+          put = ->(opts) { H.handle(client(late.base, opts, H::ONCE), own).put(bytes) }
+          put.call({ "connect" => 1000, "idle" => 20_000 })
+          t.assert [["200000", bytes]] == late.asked, "its length and its bytes"
+          limited.call(t, "idle", 300) { put.call({ "connect" => 20_000, "idle" => 300 }) }
         ensure
-          early.close
+          late.close
         end
       end
-    end unless own.nil?
+
+      add("an upload from memory ends with its caller's signal") do |t|
+        stopped = false
+        # Reads bit by bit, and has the call cancelled by the first of them.
+        slowly = Listener.new do |s, _head, asked|
+          size = 0
+          while (part = (s.readpartial(65_536) rescue nil))
+            size += part.bytesize
+            stopped = true
+            sleep 0.01
+          end
+          asked << size
+        end
+        begin
+          large = "x" * (1 << 24)
+          h = H.handle(client(slowly.base, {}, H::ONCE), own)
+          err = H.refused { h.put(large, nil, { "signal" => -> { stopped } }) }
+          t.assert_equal "request_aborted", err.code
+          400.times { slowly.asked.empty? ? sleep(0.05) : break }
+          t.assert slowly.asked.fetch(0) < large.bytesize, "#{slowly.asked} bytes arrived"
+        ensure
+          slowly.close
+        end
+      end
+
+      add("a connection that is never made ends at the connect limit") do |t|
+        [[], ["timeout"], %w[timeout retry]].each do |on|
+          more = on.select { |name| (T::CONFIG["feature"] || {}).key?(name) }
+            .to_h { |name| [name, { "active" => true }] }
+          # A listener that reads a line, as no handshake ends one.
+          sdk = client(EARLY.base.sub("http:", "https:"), { "connect" => 300, "idle" => 20_000 }, H::ONCE.merge(more))
+          sources = ["FILE"]
+          # A retry sends no stream again.
+          sources << sdk.binary.stream(["FILE"], { "size" => 4 }) if T.has?("stream") && on.size < 2
+          sources.each { |source| limited.call(t, "connect", 300) { H.handle(sdk, own).put(source) } }
+        end
+      end
+
+      add("a supplied fetch has the time that an upload from memory may take") do |t|
+        put = lambda do |seconds, opts|
+          _calls, fetch = scripted do
+            sleep seconds
+            H.json("{}")
+          end
+          H.handle(H.via(fetch, opts, {}, H::ONCE), own).put(FILE)
+        end
+        t.assert put.call(0.4, { "connect" => 100, "idle" => 20_000 })
+        limited.call(t, "idle", 200) { put.call(5, { "connect" => 100, "idle" => 200 }) }
+      end
+
+      add("an upload answered before it was read whole ends with that answer") do |t|
+        # More than the sockets take at once.
+        large = "x" * (1 << 24)
+        sources = [->(_sdk) { large }]
+        [{ "size" => large.bytesize }, {}].each do |opts|
+          sources << ->(sdk) { sdk.binary.stream([large], opts) } if T.has?("stream")
+        end
+        answers = [[413, "Content Too Large"], [200, "OK"], [-1, nil]]
+        answers.product([true, false]).each do |(status, text), ends|
+          early = Listener.new do |s, _head, _asked|
+            head = "HTTP/1.1 #{status} #{text}\r\ncontent-type: application/json\r\ncontent-length: 2"
+            s.write("#{head}\r\n\r\n{}") unless text.nil?
+            # Else it just closes, and its system resets a connection that holds bytes unread.
+            next unless ends
+            s.close_write
+            sleep 0.3
+          end
+          begin
+            sources.each do |source|
+              sdk = client(early.base)
+              got = begin
+                H.handle(sdk, own).put(source.call(sdk))
+                200
+              rescue ProjectNameError => e
+                # Where no answer comes, what ended the sending stands.
+                t.assert_match(/reset by peer|Broken pipe/, e.message) if text.nil?
+                e.status
+              end
+              # Elsewhere than on Linux a reset can take the answer with it before it is read.
+              t.assert(status == got || !RUBY_PLATFORM.include?("linux") && -1 == got, "#{status}, #{ends}: #{got}")
+            end
+          ensure
+            early.close
+          end
+        end
+      end
+    end
   end
 
   def test_this_sdk_has_a_slot_to_send_over_the_wire

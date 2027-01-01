@@ -1787,7 +1787,9 @@ func transportCases(reads []slot, writes []slot, multiparts []slot) []kase {
 				return err
 			}, mtype)
 		})
+	}
 
+	if own, ok := takesAny(writes); ok {
 		add("an upload answered before it was read whole ends with that answer", func(t *testing.T) {
 			// More than the sockets take at once.
 			large := make([]byte, 1<<24)
@@ -1807,7 +1809,7 @@ func transportCases(reads []slot, writes []slot, multiparts []slot) []kase {
 						}
 						source = streamed
 					}
-					_, h := handleOf(t, client, write)
+					_, h := handleOf(t, client, own)
 					_, err := h.Put(bg(), source, nil, nil)
 					got := 200
 					if perr, ok := err.(*sdk.ProjectNameError); ok {
@@ -1824,7 +1826,7 @@ func transportCases(reads []slot, writes []slot, multiparts []slot) []kase {
 		add("an upload from memory runs on past the connect limit while it moves", func(t *testing.T) {
 			base, took := slowListener(t)
 			file := whole()[:200000]
-			_, h := handleOf(t, newClient(t, base+"/late", map[string]any{"connect": 1000, "idle": 20000}, nil), write)
+			_, h := handleOf(t, newClient(t, base+"/late", map[string]any{"connect": 1000, "idle": 20000}, nil), own)
 			if _, err := h.Put(bg(), file, nil, nil); nil != err {
 				t.Fatal(err)
 			}
@@ -1833,7 +1835,7 @@ func transportCases(reads []slot, writes []slot, multiparts []slot) []kase {
 				t.Fatalf("%s\n%d bytes", head, len(body))
 			}
 
-			_, h = handleOf(t, newClient(t, base, map[string]any{"connect": 20000, "idle": 300}, nil), write)
+			_, h = handleOf(t, newClient(t, base, map[string]any{"connect": 20000, "idle": 300}, nil), own)
 			_, err := h.Put(bg(), file, nil, nil)
 			limited(t, err, "idle", 300)
 		})
@@ -1866,7 +1868,7 @@ func transportCases(reads []slot, writes []slot, multiparts []slot) []kase {
 				}
 			}()
 			large := make([]byte, 1<<24)
-			_, h := handleOf(t, newClient(t, "http://"+ln.Addr().String(), nil, nil), write)
+			_, h := handleOf(t, newClient(t, "http://"+ln.Addr().String(), nil, nil), own)
 			_, err = h.Put(gctx, large, nil, nil)
 			refused(t, err, "request_aborted")
 			if all := <-took; len(large) <= all {
@@ -1896,7 +1898,7 @@ func transportCases(reads []slot, writes []slot, multiparts []slot) []kase {
 					sources = append(sources, streamed)
 				}
 				for _, source := range sources {
-					_, h := handleOf(t, client, write)
+					_, h := handleOf(t, client, own)
 					_, err := h.Put(bg(), source, nil, nil)
 					limited(t, err, "connect", 300)
 				}
@@ -1908,7 +1910,7 @@ func transportCases(reads []slot, writes []slot, multiparts []slot) []kase {
 				time.Sleep(400 * time.Millisecond)
 				return jsonAnswer(200, `{"id":"p1"}`), nil
 			})
-			_, h := handleOf(t, via(t, late, map[string]any{"connect": 100, "idle": 20000}, nil), write)
+			_, h := handleOf(t, via(t, late, map[string]any{"connect": 100, "idle": 20000}, nil), own)
 			if _, err := h.Put(bg(), []byte("FILE"), nil, nil); nil != err {
 				t.Fatal(err)
 			}
@@ -1917,7 +1919,7 @@ func transportCases(reads []slot, writes []slot, multiparts []slot) []kase {
 				<-signal.Done()
 				return nil, signal.Err()
 			})
-			_, h = handleOf(t, via(t, never, map[string]any{"connect": 100, "idle": 200}, nil), write)
+			_, h = handleOf(t, via(t, never, map[string]any{"connect": 100, "idle": 200}, nil), own)
 			_, err := h.Put(bg(), []byte("FILE"), nil, nil)
 			limited(t, err, "idle", 200)
 		})

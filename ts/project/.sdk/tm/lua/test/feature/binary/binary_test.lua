@@ -3105,14 +3105,15 @@ local function transport_cases(listener)
     end)
   end
 
-  if write ~= nil then
+  local own = takes_any()
+  if own ~= nil then
     -- A project may start retry for every client, which asks again after an error.
     local function putting(base, opts, more)
       local features = { retry = { active = false } }
       for k, v in pairs(more or {}) do features[k] = v end
       local c = client(base, opts, nil, features)
       return c, function(source)
-        local _, h = handle(c, write)
+        local _, h = handle(c, own)
         return h:put(source)
       end
     end
@@ -3139,7 +3140,7 @@ local function transport_cases(listener)
         for line in io.lines(CTL .. "/arrivals") do came[#came + 1] = tonumber(line) end
         return #came
       end
-      local _, h = handle(client(listener, {}, nil, { retry = { active = false } }), write)
+      local _, h = handle(client(listener, {}, nil, { retry = { active = false } }), own)
       local err = refused(function() return h:put(large, nil, { signal = function() return said() > 0 end }) end)
       assert.are.equal("request_aborted", code_of(err), msg_of(err))
       while said() < 2 and socket.gettime() < ends do socket.sleep(0.05) end
@@ -3163,7 +3164,9 @@ local function transport_cases(listener)
         end
       end)
     end
+  end
 
+  if write ~= nil then
     add("H34: a plain operation sending a file as $body follows a 307 or 308 by the upload rule, or fails", function()
       local action = action_of(write.point)
       redirected(function(c, source)

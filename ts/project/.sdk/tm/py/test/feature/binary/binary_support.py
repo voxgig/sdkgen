@@ -248,6 +248,13 @@ def link_slots(sessions=()):
     return out
 
 
+# The first of these slots that takes a file of any size at its own endpoint, by no link.
+def takes_any(slots):
+    linked = [(one["entity"], one["slot"]) for one in link_slots(("graph", "google", "ietf", "tus"))
+              if "write" == one["way"]] if has("indirect") else []
+    return next((slot for slot in slots if (slot["entity"], slot["slot"]) not in linked), None)
+
+
 # The operations that move the slot's bytes themselves.
 def direct_ops(ref):
     side, ops = ("response", ("load",)) if "read" == ref["way"] else ("body", ("create", "update", "patch"))

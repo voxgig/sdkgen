@@ -3248,8 +3248,9 @@ sub transport_cases {
     });
   }
 
-  if ($write) {
-    my $put = sub { my ($sdk, $source) = @_; return (handle($sdk, $write))[1]->put($source) };
+  my $own = takes_any();
+  if (%$own) {
+    my $put = sub { my ($sdk, $source) = @_; return (handle($sdk, $own))[1]->put($source) };
     # Only an alarm ends a call that waits for no socket.
     my $timed = $ProjectNameUtilities::ALARM;
 
@@ -3267,7 +3268,7 @@ sub transport_cases {
     $add->('an upload from memory ends with its caller\'s signal', sub {
       set_fault('slowly');
       my $large = 'x' x (1 << 24);
-      my (undef, $h) = handle(client($BASE, {}, {}, $ONCE), $write);
+      my (undef, $h) = handle(client($BASE, {}, {}, $ONCE), $own);
       my $signal = sub { -s "$CTL/arrivals" ? 1 : 0 };
       my $err = refused(sub { $h->put($large, undef, { signal => $signal }) });
       is(code_of($err), 'request_aborted', "$err");
@@ -3299,7 +3300,9 @@ sub transport_cases {
       my $err = refused(sub { $put->(via($late->(5), { connect => 100, idle => 200 }, {}, $ONCE), $FILE) });
       is_deeply([code_of($err), $err->{timeout}], ['timeout', { kind => 'idle', ms => 200 }], "$err");
     }) if $timed;
+  }
 
+  if ($write) {
     $add->('H34: a plain operation sending a file as $body follows a 307 or 308 by the upload rule, or fails', sub {
       my $action = action_of($write->{point});
       my %select = defined $action ? ('$action' => $action) : ();
