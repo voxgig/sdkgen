@@ -872,6 +872,15 @@ public class BinaryTest {
         assertEquals(content.length, num(seen.get(seen.size() - 1).get("count")));
       }));
 
+      out.add(add.apply("a file that holds no bytes arrives with a length of zero", () -> {
+        Path up = tmpdir().resolve("empty.bin");
+        Files.write(up, new byte[0]);
+        ProjectNameSDK sdk = client();
+        new H(sdk, slot).put(sdk.binary.path(up), null, null);
+        assertEquals(0, arrivals().get(0).body().length);
+        assertEquals("0", arrivals().get(0).headers().get("content-length"));
+      }));
+
       out.add(add.apply("a failed upload of a file carries neither its bytes nor its path", () -> {
         Path up = tmpdir().resolve("secret-name.bin");
         Files.write(up, content);
@@ -930,6 +939,13 @@ public class BinaryTest {
         byte[] body = arrivals().get(0).body();
         assertEquals(64 * 512, body.length);
         assertEquals(63, body[64 * 512 - 1]);
+      }));
+
+      out.add(add.apply("a stream that holds no bytes arrives with a length of zero", () -> {
+        ProjectNameSDK sdk = client();
+        new H(sdk, slot).put(sdk.binary.stream(List.of(), ctrl("size", 0)), null, null);
+        assertEquals(0, arrivals().get(0).body().length);
+        assertEquals("0", arrivals().get(0).headers().get("content-length"));
       }));
 
       out.add(add.apply("a source that fails mid-send under its transfer limits reports its "

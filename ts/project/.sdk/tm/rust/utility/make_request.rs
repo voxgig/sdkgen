@@ -61,8 +61,11 @@ pub fn make_request_util(
 
     let url = get_str(&fetchdef, "url").unwrap_or_default();
     let cancelled = || ctx.ctrl.borrow().clone().borrow().cancelled();
+    let plan = ctx.plan.borrow().clone();
     let fetched = if cancelled() {
         Err(ctx.make_error("request_aborted", "request aborted"))
+    } else if let Some(Err(err)) = plan.map(|p| p.check_empty(ctx)) {
+        Err(err)
     } else {
         ctx.util().fetch(ctx, &url, &fetchdef)
     };

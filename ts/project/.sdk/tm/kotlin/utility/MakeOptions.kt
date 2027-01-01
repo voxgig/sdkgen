@@ -721,7 +721,7 @@ internal fun overrideUtil(utility: Utility, key: String, value: Any?): Boolean {
 
 // An exception the caller's own fetcher threw, which the SDK error keeps as
 // its cause: the caller wrote that code, so it is not cleaned.
-internal class CallerFetchError(err: RuntimeException) :
+internal class CallerFetchError(err: Exception) :
   RuntimeException(err.message, err, false, false)
 
 internal fun callerFetcher(fn: KOTLINPACKAGE.core.FetcherFn): KOTLINPACKAGE.core.FetcherFn =
@@ -730,7 +730,7 @@ internal fun callerFetcher(fn: KOTLINPACKAGE.core.FetcherFn): KOTLINPACKAGE.core
       fn(ctx, fullurl, fetchdef)
     } catch (err: KOTLINPACKAGE.core.SdkError) {
       throw err
-    } catch (err: RuntimeException) {
+    } catch (err: Exception) {
       throw CallerFetchError(err)
     }
   }

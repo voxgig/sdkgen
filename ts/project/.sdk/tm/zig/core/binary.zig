@@ -240,6 +240,18 @@ pub const BodyPlan = struct {
         return .{ .ptr = @ptrCast(r), .readFn = PlanReader.read, .closeFn = PlanReader.close };
     }
 
+    // A request that declares no bytes is whole with its headers, so what its
+    // sources give is seen before they go.
+    pub fn checkEmpty(self: *BodyPlan) ?*SdkError {
+        if (0 != (self.size() orelse 1)) return null;
+        const reader = self.opened.getLastOrNull() orelse return null;
+        var one: [1]u8 = undefined;
+        return switch (PlanReader.read(@ptrCast(reader), &one)) {
+            .err => |e| e,
+            .n => null,
+        };
+    }
+
     // Every reader the plan opened closes what it holds, and each source lets
     // go of what it was never asked for.
     pub fn release(self: *BodyPlan) void {

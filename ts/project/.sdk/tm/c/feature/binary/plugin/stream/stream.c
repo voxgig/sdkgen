@@ -14,6 +14,7 @@ typedef struct {
   BinaryReadFn read;
   void* user;
   int64_t count;
+  bool ended;
 } StreamReader;
 
 static PNError* stream_open(BinaryReader* r, Context* ctx) {
@@ -23,22 +24,35 @@ static PNError* stream_open(BinaryReader* r, Context* ctx) {
   }
   r->spent = true;
   ((StreamReader*)r)->count = 0;
+  ((StreamReader*)r)->ended = false;
   return NULL;
+}
+
+static size_t stream_ask(StreamReader* s, uint8_t* buf, size_t n) {
+  v_window* w = window_open();
+  size_t got = s->read(s->user, buf, n);
+  window_close(w);
+  return got;
 }
 
 static size_t stream_read(BinaryReader* r, Context* ctx, uint8_t* buf, size_t n, PNError** err) {
   StreamReader* s = (StreamReader*)r;
   *err = NULL;
-  v_window* w = window_open();
-  size_t got = s->read(s->user, buf, n);
-  window_close(w);
+  size_t got = s->ended ? 0 : stream_ask(s, buf, n);
+  // A request is whole with the bytes declared, so the last go once the source has ended.
+  size_t more = 0;
+  if (SIZE_MAX != got && 0 < got && s->count + (int64_t)got == r->size) {
+    uint8_t one;
+    more = stream_ask(s, &one, 1);
+    s->ended = 0 == more;
+  }
   char msg[160];
-  if (SIZE_MAX == got) {
+  if (SIZE_MAX == got || SIZE_MAX == more) {
     *err = context_make_error(ctx, "binary_source_refused", "The stream source failed while it "
       "was sent (Error).");
     return 0;
   }
-  s->count += (int64_t)got;
+  s->count += (int64_t)(got + more);
   if (0 <= r->size && r->size < s->count) {
     snprintf(msg, sizeof(msg), "A stream source gave more than the %lld bytes it declared.",
       (long long)r->size);

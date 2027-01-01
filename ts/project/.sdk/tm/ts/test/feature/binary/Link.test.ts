@@ -1173,6 +1173,20 @@ describe('binary: indirect', {
       'identity' === req.headers['accept-encoding']], [[], [], false]))
   })
 
+  if (has('stream')) {
+    put('a stream that declares no bytes and gives some is not sent to the link', async () => {
+      let legs = 0
+      const counting = (url: string, def: any) => {
+        legs += url.startsWith(far) ? 1 : 0
+        return fetch(url, def)
+      }
+      const sdk = client(base, {}, { system: { fetch: counting } })
+      const { h } = await holding(sdk)
+      const err = await refused(h.put(sdk.binary.stream(flowing(), { size: 0 })))
+      deepStrictEqual([err.code, legs], ['binary_source_refused', 0])
+    })
+  }
+
   put('what is no file, or was sent before, is refused before a link is asked for', async () => {
     const sdk = client(base, {}, { limit: { buffer: 1000 } })
     const { h } = await holding(sdk)

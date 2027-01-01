@@ -77,6 +77,15 @@ let spent_error () : sdk_error =
   mk_error "binary_source_spent"
     "A stream source is read once, and this one has been: build a new one to send it again."
 
+(* What a source raised, as the SDK's error: a caller's own is named, never
+ * quoted. *)
+let source_refusal (raised : exn) : sdk_error =
+  match raised with
+  | Sdk_error_exc e | Body_error e -> e
+  | other ->
+    mk_error "binary_source_refused"
+      ("The stream source failed while it was sent (" ^ Printexc.exn_slot_name other ^ ").")
+
 (* One attempt's body: counts each chunk into the transfer record and ticks
  * its progress. What a source raises is kept on the plan, then raised. *)
 let plan_open (ctx : ctx) (plan : body_plan) : unit -> string option =
@@ -112,11 +121,8 @@ let plan_open (ctx : ctx) (plan : body_plan) : unit -> string option =
           | PBytes b -> count b)) in
   fun () ->
     try next ()
-    with
-    | Sdk_error_exc e | Body_error e -> plan.bp_failure <- Some e; raise (Sdk_error_exc e)
-    | other ->
-      let e = mk_error "binary_source_refused"
-          ("The stream source failed while it was sent (" ^ Printexc.exn_slot_name other ^ ").") in
+    with raised ->
+      let e = source_refusal raised in
       plan.bp_failure <- Some e; raise (Sdk_error_exc e)
 
 let header_value (headers : value) (name : string) : string =

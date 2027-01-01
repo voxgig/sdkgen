@@ -184,6 +184,18 @@ impl Cursor {
         Ok(true)
     }
 
+    // No append reads a source that declares no bytes: what it gives is seen here.
+    fn check_empty(&mut self, ctx: &Context) -> Res<()> {
+        if Some(0) == self.source.known_size() {
+            let mut reader = self.source.open_at(ctx, 0)?;
+            reader.read(&mut [0u8]).map_err(|e| sdk_error(&e).unwrap_or_else(|| stream_failed(&e)))?;
+            if !self.replayable() {
+                self.reader = Some(reader);
+            }
+        }
+        Ok(())
+    }
+
     // The caller's source is let go: a stream dropped.
     fn release(&mut self) {
         self.reader = None;
@@ -505,6 +517,7 @@ fn send_loop(
     state.borrow_mut().size = Some(size);
 
     verify(ctx, &state, cursor, first.offset)?;
+    cursor.borrow_mut().check_empty(ctx)?;
 
     let mut offset = first.offset;
     let mut judge = Judge { size, attempts, sent: offset, acked: offset, rewinds: 0 };

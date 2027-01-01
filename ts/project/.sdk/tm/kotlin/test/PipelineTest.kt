@@ -56,6 +56,7 @@ import org.junit.jupiter.api.Test
 
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.Entity
+import KOTLINPACKAGE.core.FetcherFn
 import KOTLINPACKAGE.core.Helpers
 import KOTLINPACKAGE.core.Operation
 import KOTLINPACKAGE.core.ProjectNameSDK
@@ -610,6 +611,22 @@ class PipelineTest {
       assertEquals(200 == status, res["ok"], "$status: $res")
       assertTrue(res.containsKey("headers") && null == res["headers"], "$status: $res")
       assertFalse(res["err"].toString().contains("java.lang.Object"), "$status: $res")
+    }
+  }
+
+  // No signature says so, and a client of the JVM's own throws a checked exception.
+  @Test
+  fun direct_aCallersOwnFetchThatThrowsAnIOException() {
+    val fetch = BiFunction<String, MutableMap<String, Any?>, Any?> { _, _ -> throw java.net.ConnectException("refused") }
+    val fetcher: FetcherFn = { _, url, def -> fetch.apply(url, def) }
+    for (own in listOf(fhMap("system", fhMap("fetch", fetch)), fhMap("utility", fhMap("fetcher", fetcher)))) {
+      own["auth"] = fhMap("active", false)
+      own["base"] = "http://direct.test/api"
+      own["allow"] = fhMap("op", listOf("direct"))
+      own["feature"] = fhMap("retry", fhMap("active", false))
+      val res = ProjectNameSDK(RunnerSupport.atPath(own)).direct(fhMap("path", "/thing"))
+      assertEquals(false, res["ok"], "$res")
+      assertTrue(res["err"].toString().contains("refused"), "$res")
     }
   }
 

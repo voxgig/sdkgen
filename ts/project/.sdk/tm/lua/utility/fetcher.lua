@@ -306,6 +306,21 @@ local function body_chunks(headers, some, line, at_end)
   end
 end
 
+-- Moves one piece of a body, as ltn12's own step does, but for one whose
+-- source failed: luasocket's sink would end that as it ends a whole body, and
+-- the far end keep the part it has.
+local function body_step(source, sink)
+  local chunk, err = source()
+  if chunk == nil and err ~= nil then
+    return nil, err
+  end
+  local taken, why = sink(chunk)
+  if chunk ~= nil and taken then
+    return 1
+  end
+  return nil, why
+end
+
 -- The start of a body, decoded as it arrives, `most` bytes of it at the most,
 -- under the timeout its socket has.
 local BLOCK = 2048
@@ -426,7 +441,7 @@ local function stream_once(http, fullurl, method, headers, body_str, body_source
     h:sendrequestline(method, uri)
     h:sendheaders(send)
     if source ~= nil then
-      h:sendbody(send, source)
+      h:sendbody(send, source, body_step)
     end
     local c = h:receivestatusline()
     while c == 100 do
@@ -617,7 +632,7 @@ local function send_once(fullurl, fetchdef, trust, most)
         return nil
       end
     end
-    return ltn12.pump.step(source, sink)
+    return body_step(source, sink)
   end
 
   local parts = {}

@@ -251,6 +251,16 @@ function BodyPlan:open(ctx)
   end
 end
 
+-- A request that declares no bytes is whole with its headers, so what its
+-- sources give is seen before they go.
+function BodyPlan:check_empty(body)
+  if self:size() ~= 0 then
+    return nil
+  end
+  body()
+  return self.failure
+end
+
 -- Every source of the plan let go: a caller's stream not read to its end is
 -- closed, whatever ended the request.
 function BodyPlan:release()

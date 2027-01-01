@@ -360,6 +360,7 @@ extension BinaryFeature {
       state.entries["size"] = .int(size)
 
       try verify(state, cursor, first.offset)
+      try cursor.checkEmpty(ctx, ctrl?.entries["signal"]?.asNative as? () -> Bool)
 
       var offset = first.offset
       var acked = offset
@@ -719,6 +720,16 @@ extension BinaryFeature {
           self.at += Int64(part.count)
           return part
         }
+      }
+
+      // No append reads a source that declares no bytes: what it gives is seen here.
+      func checkEmpty(_ ctx: Context, _ cancelled: (() -> Bool)?) throws {
+        if source.size != 0 {
+          return
+        }
+        let plan = BodyPlan([source], nil)
+        defer { plan.release() }
+        try plan.checkEmpty(ctx, plan.reader(ctx), cancelled)
       }
 
       // The caller's source is let go: a stream closed, a file's descriptors.

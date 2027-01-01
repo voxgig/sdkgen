@@ -754,6 +754,7 @@ V_ERROR(fetcher_getonly_refusal, (Context* ctx, const char* fullurl, const char*
 V_ERROR(bare_refusal, (Context* ctx, const char* url, voxgig_value* fetchdef, voxgig_value* bare),
         (ctx, url, fetchdef, bare))
 V_ERROR(body_plan_open, (BodyPlan* plan, Context* ctx), (plan, ctx))
+V_ERROR(body_plan_check_empty, (BodyPlan* plan), (plan))
 V_ERROR(result_too_large, (Context* ctx, const char* code, size_t max, long long declared),
         (ctx, code, max, declared))
 V_ERROR(binary_lift_sources, (Context* ctx), (ctx))

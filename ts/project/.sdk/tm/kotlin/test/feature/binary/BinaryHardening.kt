@@ -797,6 +797,41 @@ internal class BinaryHardening(private val t: BinaryTest) {
           }
         }
 
+        add("a stream that declares no bytes and gives some sends nothing") {
+          val asked = AtomicInteger()
+          val fetch = BiFunction<String, MutableMap<String, Any?>, Any?> { _, _ ->
+            asked.incrementAndGet()
+            answer(200, map("content-type", "application/json"), "{}")
+          }
+          val sdk = at("http://api.test", mapOf(), map("system", map("fetch", fetch)))
+          val source = sdk.binary.stream(ByteArrayInputStream(ByteArray(3)), map("size", 0))
+          assertEquals("binary_source_refused", t.refused { t.H(sdk, write).put(source) }.code)
+          assertEquals(0, asked.get())
+        }
+
+        add("a call given up on as its stream stalls ends at once") {
+          val sdk = via(Scripted(ok))
+          val never = CountDownLatch(1)
+          val source = sdk.binary.stream(stalled(never), map("size", 0))
+          endsAtOnce(t, never) { signal -> t.H(sdk, write).put(source, null, signal) }
+        }
+
+        add("a stream longer than it declares gives no request the whole of that length") {
+          val got = AtomicInteger()
+          val fetch = BiFunction<String, MutableMap<String, Any?>, Any?> { _, def ->
+            val buf = ByteArray(8)
+            (def["body"] as InputStream).use { body ->
+              generateSequence { body.read(buf) }.takeWhile { 0 <= it }.forEach { got.addAndGet(it) }
+            }
+            answer(200, map("content-type", "application/json"), "{}")
+          }
+          val sdk = at("http://api.test", mapOf(), map("system", map("fetch", fetch)))
+          val source = sdk.binary.stream(java.io.SequenceInputStream(ByteArrayInputStream(ByteArray(3)),
+            ByteArrayInputStream(ByteArray(2))), map("size", 3))
+          assertEquals("binary_source_refused", t.refused { t.H(sdk, write).put(source) }.code)
+          assertTrue(got.get() < 3, "${got.get()} of the 3 bytes went")
+        }
+
         add("H15: an upload answered early releases its stream source") {
           val caller = Counted(Int.MAX_VALUE, 1024)
           // Answers without reading the body.
@@ -1277,4 +1312,20 @@ internal class BinaryHardening(private val t: BinaryTest) {
       return out
     }
   }
+}
+
+internal fun stalled(never: CountDownLatch) = object : InputStream() {
+  override fun read(): Int {
+    never.await(30, TimeUnit.SECONDS)
+    return -1
+  }
+}
+
+internal fun endsAtOnce(t: BinaryTest, never: CountDownLatch, call: (MutableMap<String, Any?>) -> Any?) {
+  val signal = CompletableFuture<Void>().completeOnTimeout(null, 30, TimeUnit.MILLISECONDS)
+  val began = System.nanoTime()
+  val err = t.refused { call(linkedMapOf("signal" to signal)) }
+  never.countDown()
+  assertEquals("request_aborted", err.code)
+  assertTrue(System.nanoTime() - began < 5_000_000_000L, "the call waited for its stream")
 }

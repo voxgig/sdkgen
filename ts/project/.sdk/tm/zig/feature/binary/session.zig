@@ -173,6 +173,22 @@ const Cursor = struct {
         return src;
     }
 
+    // No append reads a source that declares no bytes: what it gives is seen here.
+    fn checkEmpty(self: *Cursor) ?*SdkError {
+        if (0 != (self.source.knownSize() orelse 1)) return null;
+        const reader = switch (self.source.openAt(0)) {
+            .err => |e| return e,
+            .ok => |rd| rd,
+        };
+        var one: [1]u8 = undefined;
+        const got = reader.read(&one);
+        if (self.replayable) reader.close() else self.reader = reader;
+        return switch (got) {
+            .err => |e| e,
+            .n => null,
+        };
+    }
+
     // The caller's source is let go: its reader closed, and a source never
     // read released.
     fn release(self: *Cursor) void {
@@ -601,6 +617,7 @@ const Run = struct {
         state.size = self.size;
 
         if (self.verify(first.offset)) |e| return e;
+        if (self.cursor.checkEmpty()) |e| return e;
 
         self.acked = first.offset;
         self.sent = first.offset;

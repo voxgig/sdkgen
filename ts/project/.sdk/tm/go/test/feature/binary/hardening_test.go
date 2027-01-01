@@ -1099,6 +1099,54 @@ func hardeningCases(reads []slot, writes []slot, multiparts []slot, stallBase st
 				}
 			})
 
+			add("a stream that declares no bytes and gives some sends nothing", func(t *testing.T) {
+				s := scripted(okJSON)
+				client := via(t, s, nil, nil)
+				src, err := client.Binary.Stream(bytes.NewReader(make([]byte, 3)), map[string]any{"size": 0})
+				if nil != err {
+					t.Fatal(err)
+				}
+				_, h := handleOf(t, client, write)
+				_, err = h.Put(bg(), src, nil, nil)
+				refused(t, err, "binary_source_refused")
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				if 0 != len(s.calls) {
+					t.Fatalf("%d request(s)", len(s.calls))
+				}
+			})
+
+			add("a call given up on as its stream stalls ends at once", func(t *testing.T) {
+				s := scripted(okJSON)
+				client := via(t, s, nil, nil)
+				stalled, writer := io.Pipe()
+				defer writer.Close()
+				src, err := client.Binary.Stream(stalled, map[string]any{"size": 0})
+				if nil != err {
+					t.Fatal(err)
+				}
+				_, h := handleOf(t, client, write)
+				ctx, stop := context.WithTimeout(bg(), 30*time.Millisecond)
+				defer stop()
+				_, err = h.Put(ctx, src, nil, nil)
+				refused(t, err, "request_aborted")
+			})
+
+			add("a stream longer than it declares gives no request the whole of that length", func(t *testing.T) {
+				src, err := via(t, scripted(okJSON), nil, nil).Binary.Stream(bytes.NewReader(make([]byte, 5)), map[string]any{"size": 3})
+				if nil != err {
+					t.Fatal(err)
+				}
+				body, err := src.Open()
+				if nil != err {
+					t.Fatal(err)
+				}
+				defer body.Close()
+				if got, err := io.ReadAll(io.LimitReader(body, 3)); nil == err || 3 == len(got) {
+					t.Fatalf("it gave %d byte(s), %v", len(got), err)
+				}
+			})
+
 			add("H15: an upload answered early releases its stream source", func(t *testing.T) {
 				caller := &endless{}
 				s := scripted(func(string, map[string]any, int) (map[string]any, error) {

@@ -2085,7 +2085,13 @@ pub fn make_request_util(ctx: *Context) E!*Response {
     spec.step = "prerequest";
 
     const url = h.get_str(fetchdef, "url") orelse "";
-    const fetched = if (c.cancelled()) ctx.fail("request_aborted", "request aborted") else ctx.util().fetch(ctx, url, fetchdef);
+    const refused = if (ctx.plan == null or c.cancelled()) null else ctx.plan.?.checkEmpty();
+    const fetched = if (c.cancelled())
+        ctx.fail("request_aborted", "request aborted")
+    else if (refused) |e|
+        ctx.fail_err(e)
+    else
+        ctx.util().fetch(ctx, url, fetchdef);
 
     var out_resp: *Response = response;
     if (fetched) |fv| {

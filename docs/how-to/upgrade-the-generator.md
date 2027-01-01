@@ -8865,6 +8865,37 @@ the calls. Without `session-parts`, the SDK is as it was.
 In the documents of every target, the example of an operation no longer shows
 the endpoint that ends such an upload, where the operation has another one.
 
+### Expect a stream that breaks or does not fit its `size` to leave no file
+
+An upload from a stream could leave a part of a file, or an empty one, on a
+server that took it for the whole. Now the request is cut short or not sent,
+and the call fails with `binary_source_refused`, for each of these:
+
+- A stream that breaks on its way. The clients that ended such a request
+  properly are those of `php`, `lua`, and `elixir`.
+- A stream that gives more bytes than its `size`. In `ts`, `js`, and `go`, the
+  call succeeded.
+- A stream that gives bytes although its `size` is 0. The clients of `py`,
+  `rb`, `perl`, `lua`, `elixir`, `rust`, `c`, and `swift` sent an empty file. In
+  `perl` the call succeeded, as the `send()` of an upload session did in every
+  target.
+
+In `elixir`, an upload that the caller's signal or the `idle` limit ended
+could leave such a part as well.
+
+Leave `size` out where a program of yours does not know it. A call now waits
+for a stream that stays open after the last of the bytes that `size` states,
+so end such a stream.
+
+A `java`, `kotlin`, `scala`, or `clojure` client can now upload a file or a
+stream that holds no bytes, which failed before any request. A `go` client
+sends one with `Content-Length: 0` instead of in chunks.
+
+In `kotlin` and `scala`, a checked exception that a `system.fetch` of yours
+throws, such as an `IOException`, is now the error of the call, and `retry`
+repeats it as any other failed attempt. It passed through the client as it was
+before.
+
 ## The Python SDK sends with the standard library
 
 From the release after 4.52.0, a generated Python SDK sends its requests

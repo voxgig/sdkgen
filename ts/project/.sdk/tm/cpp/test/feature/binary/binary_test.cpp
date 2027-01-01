@@ -1179,6 +1179,7 @@ struct Recorded {
   bool reopen = false;
   std::string reopened;
   std::string body;
+  std::string length;
 };
 
 Recorded RECORDED;
@@ -1193,6 +1194,8 @@ Value recordingFetch() {
       RECORDED.direction = t->direction;
       RECORDED.slot = t->slot;
     }
+    Value length = getp(getp(def, "headers"), "content-length");
+    if (length.is_string()) RECORDED.length = length.as_string();
     Value reopen = getp(def, "reopen");
     RECORDED.reopen = reopen.is_injector();
     if (RECORDED.reopen) {
@@ -1237,6 +1240,15 @@ std::shared_ptr<ProjectNameSDK> recordingClient(const Value& binary = Value::und
   return keep.back();
 }
 
+std::function<std::optional<std::string>()> once(std::string piece) {
+  auto given = std::make_shared<bool>(false);
+  return [given, piece]() -> std::optional<std::string> {
+    if (*given) return std::nullopt;
+    *given = true;
+    return piece;
+  };
+}
+
 void joinCases(const Slot& s) {
   std::string label = s.entity + "." + s.op + (s.slot.empty() ? "" : ":" + s.slot);
   if (has("stream")) {
@@ -1251,6 +1263,12 @@ void joinCases(const Slot& s) {
       expect("write" == RECORDED.direction && s.slot == RECORDED.slot, "the transfer");
       expect(!RECORDED.reopen, "a stream carried reopen");
       expect("streamed" == RECORDED.body, "the body");
+    });
+
+    run(label, "a stream that holds no bytes arrives with a length of zero", [&]() {
+      auto sdk = recordingClient();
+      handle(sdk, s).put(binary::stream(*sdk, []() -> std::optional<std::string> { return std::nullopt; }, 0));
+      expect("" == RECORDED.body && "0" == RECORDED.length, "length " + RECORDED.length);
     });
 
     run(label, "a source that breaks mid-send fails with its own error", [&]() {
@@ -1281,6 +1299,15 @@ void joinCases(const Slot& s) {
     });
   }
   if (files()) {
+    run(label, "a file that holds no bytes arrives with a length of zero", [&]() {
+      auto sdk = recordingClient();
+      std::string dir = tmpdir();
+      writeFile(dir + "/f.bin", "");
+      handle(sdk, s).put(binary::path(*sdk, dir + "/f.bin"));
+      std::filesystem::remove_all(dir);
+      expect("" == RECORDED.body && "0" == RECORDED.length, "length " + RECORDED.length);
+    });
+
     run(label, "a file's transfer carries reopen, which reads the file", [&]() {
       auto sdk = recordingClient();
       std::string dir = tmpdir();
@@ -2582,6 +2609,38 @@ void h19SlowTransport() {
     return std::string(1024, 'u');
   }, -1, std::nullopt, WRITE0->media));
   expect(8 == paced->given && !paced->ahead, "the upload ran ahead of the transport");
+}
+
+void streamSurplus() {
+  auto went = std::make_shared<std::size_t>(0);
+  auto sdk = scripted([went](int, const std::string&, const Value& def) -> Value {
+    Value body = getp(def, "body");
+    while (body.is_injector()) {
+      vs::Injection inj(Value::undef(), Value::undef());
+      Value chunk = body.as_injector()(inj, Value::undef(), std::string(""), Value::undef());
+      if (!chunk.is_string() || chunk.as_string().empty()) break;
+      *went += chunk.as_string().size();
+    }
+    return answerOf(200, vmap({ { "content-type", Value("application/json") } }), "{\"id\":\"p1\"}");
+  });
+  auto given = std::make_shared<int>(0);
+  auto err = refused([&]() {
+    handle(sdk, *WRITE0).put(binary::stream(*sdk, [given]() -> std::optional<std::string> {
+      if (2 <= *given) return std::nullopt;
+      return std::string(0 == (*given)++ ? "abc" : "de");
+    }, 3, std::nullopt, WRITE0->media));
+  });
+  expect(err && "binary_source_refused" == err->code, err ? err->code + ": " + err->msg : std::string("it did not fail"));
+  expect(*went < 3, std::to_string(*went) + " of the 3 bytes went");
+}
+
+void streamZero() {
+  auto sdk = scripted([](int, const std::string&, const Value&) -> Value {
+    return answerOf(200, vmap({ { "content-type", Value("application/json") } }), "{\"id\":\"p1\"}");
+  });
+  auto err = refused([&]() { handle(sdk, *WRITE0).put(binary::stream(*sdk, once("abc"), 0, std::nullopt, WRITE0->media)); });
+  expect(err && "binary_source_refused" == err->code, err ? err->code + ": " + err->msg : std::string("it did not fail"));
+  expect(0 == CALLS, std::to_string(CALLS) + " request(s)");
 }
 
 // ---- the transport block: what a network does, around the scripted fetch -------
@@ -4753,12 +4812,25 @@ void sessionCases() {
   });
 
   addSession("H32: an empty source completes the session the dialect's way", [](const SessionRef& ref) {
+    for (bool streamed : { false, has("stream") }) {
+      auto s = scriptedSession(ref);
+      Open o = scriptedOpen(ref, s, Value::undef(), 0);
+      auto none = []() -> std::optional<std::string> { return std::nullopt; };
+      auto source = streamed ? binary::stream(*o.sdk, none, 0) : binary::bytes(std::string());
+      expect(o.ent == sess(o.ent)->send(source), "send() did not resolve to the entity");
+      expect(("ietf" == ref.dialect ? std::vector<std::string>{ "?1" } : std::vector<std::string>{}) == s->puts,
+        std::to_string(s->puts.size()) + " appends");
+      expect(s->complete, "the server does not hold the upload complete");
+    }
+  });
+
+  addSession("a stream that declares no bytes and gives some is refused by send()", [](const SessionRef& ref) {
+    if (!has("stream")) return;
     auto s = scriptedSession(ref);
     Open o = scriptedOpen(ref, s, Value::undef(), 0);
-    expect(o.ent == sess(o.ent)->send(binary::bytes(std::string())), "send() did not resolve to the entity");
-    expect(("ietf" == ref.dialect ? std::vector<std::string>{ "?1" } : std::vector<std::string>{}) == s->puts,
-      std::to_string(s->puts.size()) + " appends");
-    expect(s->complete, "the server does not hold the upload complete");
+    auto err = refused([&]() { sess(o.ent)->send(binary::stream(*o.sdk, once("abc"), 0)); });
+    expect(err && "binary_source_refused" == err->code, err ? err->code + ": " + err->msg : std::string("it did not fail"));
+    expect(0 == s->patches, std::to_string(s->patches) + " appends");
   });
 
   addSession("H32: the IETF upload ends only when the server says it is complete", [](const SessionRef& ref) {
@@ -5223,7 +5295,11 @@ void hardCases() {
       hard("H37: a path source replaced by a FIFO or another file is refused, without blocking", h37Replaced);
       hard("H15: an upload answered early lets its file go", h15Released);
     }
-    if (has("stream")) hard("H19: a slow transport holds the upload back", h19SlowTransport);
+    if (has("stream")) {
+      hard("H19: a slow transport holds the upload back", h19SlowTransport);
+      hard("a stream that declares no bytes and gives some sends nothing", streamZero);
+      hard("a stream longer than it declares gives no request the whole of that length", streamSurplus);
+    }
     hard("H22 B10: a progress callback that throws never changes a put; info() has the bytes sent", h22Put);
   }
   if (nullptr != PART0) {

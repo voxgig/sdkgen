@@ -375,6 +375,22 @@ public partial class BinaryTest
     private static string ErrText(ProjectNameError err) =>
         err.Message + JsonSerializer.Serialize(err.ToRecord()) + err;
 
+    // Hands a call a stream that gives nothing and never ends, and a signal set after 30 ms.
+    private static void EndsAtOnce(Action<IEnumerable<byte[]>, Dictionary<string, object?>> run)
+    {
+        var never = new ManualResetEventSlim();
+        IEnumerable<byte[]> Stalled()
+        {
+            never.Wait(30_000);
+            yield break;
+        }
+        using var cts = new CancellationTokenSource(30);
+        var began = System.Diagnostics.Stopwatch.StartNew();
+        RefusedAs("request_aborted", () => run(Stalled(), Map(("signal", cts.Token))));
+        never.Set();
+        Check(began.ElapsedMilliseconds < 5000, "the call waited for its stream");
+    }
+
     private static ProjectNameError RefusedAs(string code, Action what)
     {
         var err = Refused(what);
@@ -1695,6 +1711,42 @@ public partial class BinaryTest
                             h.Put(BinarySource.Stream(sdk, new List<byte[]> { content[..5] }, size)));
                         Check(err.Message.Contains(words), err.Message);
                     }
+                });
+
+                Add("a stream that declares no bytes and gives some sends nothing", () =>
+                {
+                    var s = new Script((_, _, _) => JsonAnswer(200, "{}"));
+                    var sdk = Via(s);
+                    var (_, h) = HandleOf(sdk, write);
+                    RefusedAs("binary_source_refused", () =>
+                        h.Put(BinarySource.Stream(sdk, new List<byte[]> { content[..3] }, 0L)));
+                    Check(0 == s.Calls.Count, s.Calls.Count + " request(s)");
+                });
+
+                Add("a call given up on as its stream stalls ends at once", () =>
+                {
+                    var sdk = Via(new Script((_, _, _) => JsonAnswer(200, "{}")) { Drain = true });
+                    var (_, h) = HandleOf(sdk, write);
+                    EndsAtOnce((source, signal) => h.Put(BinarySource.Stream(sdk, source, 0L), null, signal));
+                });
+
+                Add("a stream longer than it declares gives no request the whole of that length", () =>
+                {
+                    var got = 0;
+                    var s = new Script((_, def, _) =>
+                    {
+                        var buf = new byte[8];
+                        for (int n; 0 < (n = ((Stream)def["body"]!).Read(buf));)
+                        {
+                            got += n;
+                        }
+                        return JsonAnswer(200, "{}");
+                    });
+                    var sdk = Via(s);
+                    var (_, h) = HandleOf(sdk, write);
+                    RefusedAs("binary_source_refused", () =>
+                        h.Put(BinarySource.Stream(sdk, new List<byte[]> { content[..3], content[..2] }, 3L)));
+                    Check(got < 3, got + " of the 3 bytes went");
                 });
 
                 Add("H15: an upload answered early releases its stream source", () =>
