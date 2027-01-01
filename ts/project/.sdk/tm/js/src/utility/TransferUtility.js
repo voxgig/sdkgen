@@ -722,7 +722,6 @@ async function replayed(source, max, lapse) {
 }
 
 
-// The bytes that a body held in memory is sent by at a time.
 const PIECE = 65536
 const MAX_TIMER = 2147483647
 
@@ -741,9 +740,8 @@ function unseenPieces(transfer, body) {
 // Runs one exchange of a file transfer under its connect and idle limits:
 // connect until the first byte moves either way, then idle between bytes
 // sent and while a read of the response body waits on the network, never
-// while the reader has not asked for more. Each expiry aborts the exchange
-// and fails it with `timeout`. Without a `clock` nothing tells how far a body
-// held in memory has got, so its answer has the time that its bytes may take.
+// while the reader has not asked for more. Without a `clock` nothing tells
+// how far a body held in memory gets, so the time its bytes may take counts.
 /**
  * @param {Context} ctx
  * @param {Record<string, any>} fetchdef

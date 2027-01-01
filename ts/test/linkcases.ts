@@ -323,7 +323,7 @@ const DEADLINE = { name: 'timeout', active: true, ms: 100 }
 
 const SLOW = { code: 'timeout', status: -1 }
 
-const late = (it: any): any => ({ ...it, res: { ...it.res, delay: 250 } })
+const late = (it: any, delay = 250): any => ({ ...it, res: { ...it.res, delay } })
 
 // What each feature that counts calls holds of one, `moved` being the bytes of its file.
 const counted = (moved: any, status = 200): [string, any, any][] => [
@@ -490,8 +490,9 @@ const shared = (way: Way): Case[] => {
       fail([ask(), at_({ lost: true })], { status: -1 }),
     ]),
 
+    // An upload's answer has one `idle` more for each 64 KB of the file.
     one('connect and idle hold the request for the file', [
-      fail([ask(), late(at_())], SLOW),
+      fail([ask(), late(at_(), 'write' === way ? 500 : 250)], SLOW),
     ], { feature: [binary(LIMITS)] }),
 
     one('connect and idle do not hold the request for the link', [

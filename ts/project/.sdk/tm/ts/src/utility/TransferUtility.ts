@@ -517,11 +517,9 @@ async function replayed(source: any, max: number, lapse: Promise<any>):
 }
 
 
-// The bytes that a body held in memory is sent by at a time.
 const PIECE = 65536
 const MAX_TIMER = 2147483647
 
-// What a transport that takes one tells as each piece of such a body goes.
 type TransferClock = { moved?: () => void }
 
 
@@ -534,9 +532,8 @@ function unseenPieces(transfer: any, body: any): number {
 // Runs one exchange of a file transfer under its connect and idle limits:
 // connect until the first byte moves either way, then idle between bytes
 // sent and while a read of the response body waits on the network, never
-// while the reader has not asked for more. Each expiry aborts the exchange
-// and fails it with `timeout`. Without a `clock` nothing tells how far a body
-// held in memory has got, so its answer has the time that its bytes may take.
+// while the reader has not asked for more. Without a `clock` nothing tells
+// how far a body held in memory gets, so the time its bytes may take counts.
 async function timedTransfer(
   ctx: any, fetchdef: any, send: (def: any) => Promise<any>, clock?: TransferClock
 ): Promise<any> {
