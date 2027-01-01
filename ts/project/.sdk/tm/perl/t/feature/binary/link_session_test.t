@@ -723,6 +723,17 @@ add('the JSON of an answer is read where a supplied fetch gives that alone', sub
   is_deeply($h->info->{answer}, { id => 'far-1', name => 'take.bin' }, 'and told of');
 }, of => [qw(google graph)]);
 
+add('an answer that is no JSON tells of none, and is not worth a warning', sub {
+  my (undef, $far) = @_;
+  $far->does(undef, sub { 3 == $_[0] && $_[1]->say(201, {}, 'it is there') });
+  my $h = $far->opened($far->{s}->client({%STEPS}));
+  my @warned;
+  local $SIG{__WARN__} = sub { push @warned, @_ };
+  $h->put($FILE);
+  whole($far);
+  is_deeply([$h->info->{answer}, @warned], [undef], 'neither');
+}, of => [qw(google graph)]);
+
 add('a link of the caller\'s own opens a session, and its token names it', sub {
   my (undef, $far) = @_;
   my $s = $far->{s};

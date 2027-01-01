@@ -170,6 +170,8 @@ sub json_of {
   my $read = $response->{json_func};
   return scalar eval { $read ? $read->() : undef } if $response->{json_only} && !$response->{stream};
   my $text = ProjectNameUtilities::json_text(ProjectNameUtilities::bounded_text($response, $ANSWER_MAX));
+  # Text that is no JSON is not worth a warning.
+  local $SIG{__WARN__} = sub { };
   return $text =~ /\S/ ? scalar eval { Voxgig::Struct::parse_json($text) } : undef;
 }
 
