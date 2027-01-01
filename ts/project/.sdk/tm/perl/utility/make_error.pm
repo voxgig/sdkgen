@@ -65,6 +65,9 @@ $REGISTRY{make_error} = sub {
   $sdk_err->{timeout} = $err->{timeout}
     if Scalar::Util::blessed($err) && $err->isa('ProjectNameError') && defined $err->{timeout};
 
+  $sdk_err->cause($err->cause)
+    if Scalar::Util::blessed($err) && $err->isa('ProjectNameError') && defined $err->cause;
+
   # Promote the HTTP status to the top level, so a consumer can branch on
   # `$err->{status}` instead of reaching into `$err->{result}`.
   $sdk_err->{status} = defined $result->{status} ? $result->{status} : -1;

@@ -1034,7 +1034,9 @@ add(write => 'a stream that cannot go again is told of with what its request fai
     $s->holds(sub { $_[1]->read; $_[1]->lose('answer') unless $why =~ /status/; $_[1]->say(503) });
     my (undef, $h) = $s->on($client);
     my $from = ProjectNameBinaryFarStream->new($FILE);
-    refused(binary_source_spent => sub { $h->put($client->binary->stream($from->handle)) }, $why);
+    my $cause = refused(binary_source_spent => sub { $h->put($client->binary->stream($from->handle)) }, $why)->cause;
+    my $told = 'HASH' eq ref $cause ? "status $cause->{status})" : ref $cause ? $cause->msg : $cause;
+    like("failed ($told", qr/\Q$why\E/, 'by its cause');
   }
 });
 

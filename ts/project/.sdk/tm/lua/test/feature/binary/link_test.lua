@@ -1110,7 +1110,9 @@ add("write", "a stream that cannot go again is told of with what its request fai
     s:plan({ holds = { [0] = rule } })
     local _, h = s:on(client)
     local source = client.binary.stream(link.let(FILE))
-    refused("binary_source_spent", function() return h:put(source) end, why)
+    local cause = refused("binary_source_spent", function() return h:put(source) end, why):cause()
+    local told = type(cause) == "table" and (cause.msg or "status " .. tostring(cause.status) .. ")") or tostring(cause)
+    assert.is_truthy(("failed (" .. told):find(why, 1, true), told)
   end
 end)
 

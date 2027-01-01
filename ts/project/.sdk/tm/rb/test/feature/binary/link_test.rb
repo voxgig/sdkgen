@@ -18,6 +18,7 @@ module ProjectNameBinaryLinkCases
   end
 
   RESUMES = %w[fs resume].freeze
+  FEATURES = %i[audit idempotency metrics proxy retry secrets timeout].freeze
   # The headers of a request that carries a file.
   SENT = %w[accept-encoding content-length content-type transfer-encoding].freeze
 
@@ -881,17 +882,18 @@ module ProjectNameBinaryLinkCases
     end
   end
 
-  add("write", "a stream that cannot go again is told of with what its request failed of", :retry, :stream) do |_, s|
+  add("write", "a stream that cannot go again is told of with what its request failed of", :retry, "stream") do |_, s|
     client = s.client({}, { "retry" => { "active" => true, "delay" => { "min" => 1, "max" => 2 } } })
     s.states = ->(_) { { "method" => "PUT" } }
-    ["failed (status 503)", "failed (end of file"].each do |why|
+    { "failed (status 503)" => "503", "failed (EOFError: end of file" => "end of file" }.each do |why, of|
       s.holds = lambda do |_, got|
         got.read
-        got.lose("answer") unless why.include?("status")
+        got.lose(:answer) unless why.include?("status")
         got.say(503)
       end
       _, h = s.on(client)
-      refused("binary_source_spent", why) { h.put(client.binary.stream([F::FILE].each)) }
+      cause = refused("binary_source_spent", why) { h.put(client.binary.stream([F::FILE].each)) }.cause
+      assert_includes cause.is_a?(Hash) ? cause["status"].to_s : cause.to_s, of
     end
   end
 
@@ -1245,7 +1247,8 @@ module ProjectNameBinaryLinkCases
   def self.cases(way, ref)
     forms = (H::PROBE.get_utility.codec || {})["multipart"].respond_to?(:call)
     can = { form: forms, end: !ref.complete.nil?, again: ref.kind != "record" }
-    ALL[way].select { |_, needs, _| needs.all? { |one| one.is_a?(String) ? H.has?(one) : can.fetch(one) { H.featured?(one.to_s) } } }
+    FEATURES.each { |name| can[name] = H.featured?(name.to_s) }
+    ALL[way].select { |_, needs, _| needs.all? { |one| one.is_a?(String) ? H.has?(one) : can.fetch(one) } }
       .map do |name, needs, run|
         more = { "fields" => needs.include?(:form) ? "link.fields" : nil, "complete" => needs.include?(:end) ? ref.complete : nil }
         [name, ref, more, run]
