@@ -269,8 +269,15 @@ class PlanBody:
     def _walk(self) -> Iterator[bytes]:
         for part in self._plan.parts:
             if is_source(part):
-                for chunk in part.open(self._ctx):
-                    yield self._counted(to_bytes(chunk))
+                chunks = part.open(self._ctx)
+                try:
+                    for chunk in chunks:
+                        yield self._counted(to_bytes(chunk))
+                finally:
+                    # Python 3.12 leaves them open when this generator is closed.
+                    close = getattr(chunks, "close", None)
+                    if callable(close):
+                        close()
             elif 0 < len(part):
                 yield bytes(part)
 
