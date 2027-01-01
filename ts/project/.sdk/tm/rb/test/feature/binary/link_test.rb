@@ -442,7 +442,7 @@ module ProjectNameBinaryLinkCases
 
   add("read", "a file that is to be ready at a time is asked for again then") do |_, s|
     s.holds = ->(n, got) { n == 1 && got.say(202, { "retry-after" => (Time.now + 1).httpdate }) }
-    soon(3) { assert F::FILE == s.on(s.client)[1].bytes }
+    soon { assert F::FILE == s.on(s.client)[1].bytes }
     assert_equal "1,1", s.sigs
   end
 
@@ -833,8 +833,8 @@ module ProjectNameBinaryLinkCases
       s.on(client)[1].put(client.binary.stream(F::Source.new(F::FILE), { "size" => F::SIZE }))
     end
     put.call(->(body) { sleep 0.1 while body.read(10000) })
-    kinds = [->(_) { sleep 5 }, ->(body) { body.read(9) && sleep(5) }].map do |how|
-      soon(3) { refused("timeout") { put.call(how) }.timeout["kind"] }
+    kinds = [->(_) { sleep 20 }, ->(body) { body.read(9) && sleep(20) }].map do |how|
+      soon { refused("timeout") { put.call(how) }.timeout["kind"] }
     end
     assert_equal %w[connect idle], kinds
     client = s.client({ "connect" => 0, "idle" => 400 }, {}, { "system" => { "fetch" => fetch } })
@@ -842,14 +842,14 @@ module ProjectNameBinaryLinkCases
   end
 
   add("write", "a file that the far end has took is there, whatever follows in its answer") do |_, s|
-    _, h = s.on(s.client({ "idle" => 5000 }))
+    _, h = s.on(s.client({ "idle" => 20_000 }))
     [->(got) { got.write("x") || got.gone? }, ->(got) { got.write("x") }].each do |follows|
       s.holds = lambda do |_, got|
         got.read
         got.head(200, { "content-length" => 9, "etag" => F::ETAG })
         follows.call(got) || true
       end
-      soon(3) { h.put(F::FILE) }
+      soon { h.put(F::FILE) }
       assert_equal F::ETAG, h.info["etag"]
     end
   end

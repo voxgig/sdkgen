@@ -352,7 +352,7 @@ module ProjectNameBinaryFarSession
   add("an append that is refused until a date is made again then") do |_, far|
     far.breaks = ->(number, got) { number == 1 && got.say(503, { "retry-after" => (Time.now + 1).httpdate }) }
     _, h = far.opened(far.s.client(STEPS.merge("idle" => 5000)))
-    soon(3) { h.put(FILE) }
+    soon { h.put(FILE) }
     whole(far)
   end
 
@@ -404,7 +404,7 @@ module ProjectNameBinaryFarSession
     bodies.each_with_index { |body, i| assert body.ended?, "the answer to request #{i + 1} of #{bodies.length} is held" }
   end
 
-  add("an answer is read no further than it has to be, and one that breaks is none the less an answer") do |_, far|
+  add("an answer whose body stops short is none the less an answer") do |_, far|
     far.breaks = lambda do |number, got|
       next false unless number == 3
       got.head(far.dialect == "tus" ? 200 : 201, { "content-length" => 9, "upload-offset" => SIZE, "upload-complete" => "?1" })

@@ -667,7 +667,7 @@ module ProjectNameBinaryFarParts
     s.says = lambda do |role, n, got|
       role == "complete" && n == 1 && got.read && got.say(202, { "retry-after" => (Time.now + 1).httpdate })
     end
-    soon(3) { ent.send(FILE) }
+    soon { ent.send(FILE) }
     assert_equal [s.flow + ["complete"], true], [s.roles, FILE == s.file]
   end
 

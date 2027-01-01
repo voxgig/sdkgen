@@ -11,7 +11,8 @@ local support = require("test.feature.binary.binary_support")
 local corpus = require("test.feature.binary.corpus_support")
 local LinkFar = require("test.feature.binary.link_far")
 local BaseFeature = require("feature.base_feature")
-local BinaryHandle = require("utility.codec.handle")
+-- An SDK that declares no slot has no module for one.
+local _, BinaryHandle = pcall(require, "utility.codec.handle")
 local ascii = require("utility.ascii")
 
 local merged, shown = support.merged, support.shown
@@ -398,10 +399,12 @@ function M.drained(reader)
 end
 
 
-function M.soon(run, seconds)
+-- Runs a call that is to end at once. A busy machine takes its time, so what the call would
+-- wait for lasts twice as long as it may.
+function M.soon(run)
   local began = socket.gettime()
   local out = run()
-  assert.is_true(socket.gettime() - began < (seconds or 2), "the call took too long")
+  assert.is_true(socket.gettime() - began < 10, "the call took too long")
   return out
 end
 

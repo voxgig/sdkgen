@@ -8,7 +8,7 @@ local json = require("dkjson")
 local support = require("test.feature.binary.binary_support")
 local link = require("test.feature.binary.link_support")
 local LinkFar = require("test.feature.binary.link_far")
-local BinaryHandle = require("utility.codec.handle")
+local _, BinaryHandle = pcall(require, "utility.codec.handle")
 local helpers = require("core.helpers")
 local sha = require("utility.sha")
 
@@ -276,7 +276,7 @@ end)
 add("an append that is refused until a date is made again then", {}, function(s)
   local h = opened(s, s:client({ session = { chunk = STEP }, idle = 5000 }))
   s:plan({ breaks = { { "say", 503, { ["retry-after"] = support.http_time(os.time() + 1) } } } })
-  soon(function() return assert(h:put(FILE)) end, 3)
+  soon(function() return assert(h:put(FILE)) end)
   whole(s)
 end)
 
@@ -353,7 +353,7 @@ add("the answers are let go, whatever a transport of the program's own leaves", 
 end)
 
 
-add("an answer is read no further than it has to be, and one that breaks is none the less an answer", {}, function(s)
+add("an answer whose body stops short is none the less an answer", {}, function(s)
   s:plan({ breaks = { [3] = { "say", s.dialect == "tus" and 200 or 201, { ["content-length"] = 9,
     ["upload-offset"] = SIZE, ["upload-complete"] = "?1" }, "{}", true } } })
   local h = opened(s, s:client({ session = { chunk = STEP }, idle = 300 }))

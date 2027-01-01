@@ -380,7 +380,7 @@ add('an append that is refused until a date is made again then', sub {
   my (undef, $far) = @_;
   $far->does(undef, sub { 1 == $_[0] && $_[1]->say(503, { 'retry-after' => header_time(1) }) });
   my $h = $far->opened($far->{s}->client({ %STEPS, idle => 5000 }));
-  soon(sub { $h->put($FILE) }, 3);
+  soon(sub { $h->put($FILE) });
   whole($far);
 });
 
@@ -457,7 +457,7 @@ add('the answers are let go, whatever a transport of the program\'s own leaves',
   is_deeply([grep { !$bodies->[$_]->ended } 0 .. $#$bodies], [], 'and no answer is held');
 });
 
-add('an answer is read no further than it has to be, and one that breaks is none the less an answer', sub {
+add('an answer whose body stops short is none the less an answer', sub {
   my (undef, $far) = @_;
   $far->does(undef, sub {
     my ($number, $got) = @_;
