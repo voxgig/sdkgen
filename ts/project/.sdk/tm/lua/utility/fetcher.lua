@@ -446,8 +446,7 @@ local function raised(err)
   return tostring(type(err) == "table" and err[1] or err)
 end
 
-local function stream_once(http, fullurl, method, headers, body_str, body_source, create, idle_limit,
-    signal, plain)
+local function stream_once(http, fullurl, method, headers, source, create, idle_limit, signal, plain)
   local idle_after = idle_limit or IDLE
   local url = require("socket.url")
   local parsed = url.parse(fullurl, { path = "/", scheme = "http" })
@@ -462,7 +461,6 @@ local function stream_once(http, fullurl, method, headers, body_str, body_source
   end
   send["host"] = parsed.host .. ((port == 80 or port == 443) and "" or ":" .. port)
   send["connection"] = "close"
-  local source = body_source or (body_str and require("ltn12").source.string(body_str)) or nil
   if source ~= nil and send["content-length"] == nil then
     send["transfer-encoding"] = "chunked"
   end
@@ -654,6 +652,7 @@ local function send_once(fullurl, fetchdef, trust, most)
   end
 
   local limits = transfer.limits_of(fetchdef)
+  local source = body_source or (body_str and transfer.moving(ltn12.source.string(body_str), limits)) or nil
   if limits ~= nil then
     create = transfer.timed_create(create or require("socket").tcp, limits)
   elseif type(fetchdef["deadline"]) == "number" then
@@ -662,7 +661,7 @@ local function send_once(fullurl, fetchdef, trust, most)
   -- A file sent to a link is answered as a stream too: little of its answer is read.
   local mark = type(fetchdef["transfer"]) == "table" and fetchdef["transfer"] or {}
   if (mark.direction == "read" or mark.via == "link") and type(http.open) == "function" then
-    return stream_once(http, fullurl, method, headers, body_str, body_source, create,
+    return stream_once(http, fullurl, method, headers, source, create,
       limits ~= nil and limits.idle > 0 and limits.idle / 1000 or nil, fetchdef["signal"],
       mark.direction ~= "read")
   end
@@ -708,7 +707,7 @@ local function send_once(fullurl, fetchdef, trust, most)
     url = fullurl,
     method = method,
     headers = headers,
-    source = body_source or (body_str and ltn12.source.string(body_str)) or nil,
+    source = source,
     sink = ltn12.sink.table(parts),
     step = step,
     redirect = false,

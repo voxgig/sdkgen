@@ -79,9 +79,57 @@ end
 `
 
 
+// Files over TLS: one sent in two halves, one never finished, and a path that is never answered.
+const TLS_FILE_SERVER = String.raw`
+const https = require('node:https')
+const fs = require('node:fs')
+const [cert, key] = process.argv.slice(2)
+const file = Buffer.alloc(100000, 'f')
+const server = https.createServer({ cert: fs.readFileSync(cert), key: fs.readFileSync(key) }, (req, res) => {
+  req.resume()
+  if (req.url.startsWith('/mute/')) return
+  if ('GET' !== req.method) {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    return req.on('end', () => setTimeout(() => res.end('{}'), 1000))
+  }
+  res.writeHead(200, { 'content-type': 'image/png', 'content-length': file.length })
+  res.write(file.subarray(0, 50000))
+  if (req.url.startsWith('/slow/')) setTimeout(() => res.end(file.subarray(50000)), 500)
+})
+server.listen(0, '127.0.0.1', () => console.log('listening ' + server.address().port))
+`
+
+
+// Five file transfers by the lua SDK against TLS_BASE, a line for each.
+const TLS_FILE_LUA_PROBE = String.raw`
+local sdk = require("demo_sdk")
+local function file(path, connect, idle)
+  local client = sdk.new({ base = os.getenv("TLS_BASE") .. path,
+    feature = { binary = { active = true, connect = connect, idle = idle } } })
+  local ent = client:Artwork()
+  ent:data_set({ id = "a1" })
+  ent:match_set({ id = "a1" })
+  return ent:binary()
+end
+local function say(name, out, err)
+  local limit = type(err) == "table" and err.timeout or {}
+  print("tls-file: " .. name .. " " .. (err == nil and "ok " .. (type(out) == "string" and #out or "") or
+    table.concat({ tostring(err.code), tostring(limit.kind), tostring(limit.ms) }, " ")))
+end
+local bytes = string.rep("x", 200000)
+say("paused", file("/slow", 5000, 5000):bytes())
+say("stalled", file("/stall", 5000, 400):bytes())
+say("unanswered", file("/mute", 400, 5000):bytes())
+say("written", file("", 900, 5000):put(bytes))
+say("unheard", file("/mute", 5000, 400):put(bytes))
+`
+
+
 export {
   TLS_EOF_LUA_PROBE,
   TLS_EOF_SERVER,
+  TLS_FILE_LUA_PROBE,
+  TLS_FILE_SERVER,
   TLS_PROBE,
   TLS_SERVER,
 }

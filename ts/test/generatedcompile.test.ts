@@ -61,7 +61,9 @@ import { FOLLOW_CASES, FOLLOW_FEATURES, FOLLOW_MODEL } from './followcases'
 import { LINK_CASES, LINK_SESSION_CASES } from './linkcases'
 import { PARTS_CASES } from './partscases'
 import { ALLOW_OUTCOMES, ALLOW_PROBES, allowOutcomes } from './allowprobes'
-import { TLS_EOF_LUA_PROBE, TLS_EOF_SERVER, TLS_PROBE, TLS_SERVER } from './tlsprobes'
+import {
+  TLS_EOF_LUA_PROBE, TLS_EOF_SERVER, TLS_FILE_LUA_PROBE, TLS_FILE_SERVER, TLS_PROBE, TLS_SERVER,
+} from './tlsprobes'
 import { TLS_CASES, TLS_PIN_PROBES, tlsOutcomes } from './tlspinprobes'
 import type { TlsCase } from './tlspinprobes'
 import { TLS_PROXY_CASES, TLS_PROXY_PROBES, TLS_PROXY_SERVER } from './tlsproxyprobes'
@@ -3762,35 +3764,32 @@ int main(void) {
   })
 
 
-  // OpenSSL reports a close without close_notify as an error; the lua
-  // transport reads it as the end of a body that runs to the close, as curl
-  // and every other target's client do.
-  test('lua: a TLS close without close_notify ends the body', async (t) => {
+  // What the lua probe says of a server whose certificate it is told to trust, or why not.
+  async function luaOverTls(name: string, server: string, probe: string, extra?: string, features?: string[]):
+    Promise<{ skip?: string, out?: string }> {
     const openssl = toolchain('openssl')
     const lua = mediaLua()
     if (null == openssl || null == lua) {
-      return t.skip('needs openssl and a lua with the dkjson rock (openssl: ' + openssl +
-        ', lua: ' + lua + ')')
+      return { skip: 'needs openssl and a lua with the dkjson rock (openssl: ' + openssl + ', lua: ' + lua + ')' }
     }
     if (!probeOk(lua, ['-e', 'require "socket.http"; require "ssl.https"'])) {
-      return t.skip('lua: luasocket and luasec are not both installed here')
+      return { skip: 'lua: luasocket and luasec are not both installed here' }
     }
 
-    const sdkroot = Path.join(tmp, 'lua-tls-eof')
-    await generateTo('lua', sdkroot)
-    Fs.writeFileSync(Path.join(sdkroot, 'tls_eof_probe.lua'), TLS_EOF_LUA_PROBE)
+    const sdkroot = Path.join(tmp, name)
+    await generateTo('lua', sdkroot, extra, features)
+    Fs.writeFileSync(Path.join(sdkroot, 'tls_probe.lua'), probe)
 
-    const certs = Path.join(tmp, 'lua-tls-eof-certs')
+    const certs = Path.join(tmp, name + '-certs')
     Fs.mkdirSync(certs, { recursive: true })
     const made = run(openssl, ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
       '-subj', '/CN=localhost', '-addext', 'subjectAltName=IP:127.0.0.1',
-      '-keyout', 'eof.key', '-out', 'eof.pem'], certs)
-    if (!made.ok) return t.skip('lua: openssl cannot make a test certificate:\n' + tail(made.out, 5))
+      '-keyout', 'own.key', '-out', 'own.pem'], certs)
+    if (!made.ok) return { skip: 'lua: openssl cannot make a test certificate:\n' + tail(made.out, 5) }
 
-    const file = Path.join(certs, 'tls-eof-server.cjs')
-    Fs.writeFileSync(file, TLS_EOF_SERVER)
-    const proc = spawn(process.execPath,
-      [file, Path.join(certs, 'eof.pem'), Path.join(certs, 'eof.key')],
+    const file = Path.join(certs, 'server.cjs')
+    Fs.writeFileSync(file, server)
+    const proc = spawn(process.execPath, [file, Path.join(certs, 'own.pem'), Path.join(certs, 'own.key')],
       { stdio: ['ignore', 'pipe', 'inherit'] })
     try {
       const port = await new Promise<number>((resolve, reject) => {
@@ -3806,16 +3805,40 @@ int main(void) {
           }
         })
       })
-      const probe = run(lua, ['tls_eof_probe.lua'], sdkroot, {
-        ...process.env, TLS_BASE: 'https://127.0.0.1:' + port,
-        DEMO_CA_BUNDLE: Path.join(certs, 'eof.pem'),
-      })
-      ok(/^tls-eof: ok tls$/m.test(probe.out),
-        'lua: a body ended by a close without close_notify was not read:\n' + tail(probe.out))
+      return { out: run(lua, ['tls_probe.lua'], sdkroot, {
+        ...process.env, TLS_BASE: 'https://127.0.0.1:' + port, DEMO_CA_BUNDLE: Path.join(certs, 'own.pem'),
+      }).out }
     }
     finally {
       proc.kill('SIGKILL')
     }
+  }
+
+
+  // OpenSSL reports a close without close_notify as an error; the lua
+  // transport reads it as the end of a body that runs to the close, as curl
+  // and every other target's client do.
+  test('lua: a TLS close without close_notify ends the body', async (t) => {
+    const { skip, out } = await luaOverTls('lua-tls-eof', TLS_EOF_SERVER, TLS_EOF_LUA_PROBE)
+    if (null != skip) return t.skip(skip)
+    ok(/^tls-eof: ok tls$/m.test(out!),
+      'lua: a body ended by a close without close_notify was not read:\n' + tail(out!))
+  })
+
+
+  // luasec has words of its own for a wait that ran out, at which a download
+  // looks up ten times a second.
+  test('lua: a file transfer over TLS outlives a pause, and is held to its limits', async (t) => {
+    const { skip, out } = await luaOverTls('lua-tls-file', TLS_FILE_SERVER, TLS_FILE_LUA_PROBE,
+      laneModel('lua'), ['test', 'binary'])
+    if (null != skip) return t.skip(skip)
+    deepStrictEqual(out!.split(/\r?\n/).filter((line) => line.startsWith('tls-file: ')).map((line) => line.trim()), [
+      'tls-file: paused ok 100000',
+      'tls-file: stalled timeout idle 400',
+      'tls-file: unanswered timeout connect 400',
+      'tls-file: written ok',
+      'tls-file: unheard timeout idle 400',
+    ], tail(out!))
   })
 
 

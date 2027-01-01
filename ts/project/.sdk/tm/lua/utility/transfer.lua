@@ -779,18 +779,44 @@ function M.held_create(create, until_at)
 end
 
 
+-- A source whose every chunk moves the transfer on that it is sent for.
+---@param source function
+---@param limits table?
+---@return function
+function M.moving(source, limits)
+  if limits == nil then
+    return source
+  end
+  return function(...)
+    local chunk, err = source(...)
+    if limits.moved then
+      limits.moved()
+    else
+      limits.phase = "idle"
+    end
+    return chunk, err
+  end
+end
+
+
 -- A socket under a transfer's limits: the connect limit until the first byte
 -- moves either way (a request body chunk pulled or a response byte read),
 -- then the idle limit on every read and write. luasocket bounds each socket
 -- call, so the limits are socket timeouts; the phase a timeout falls in is
--- kept on the limits for the error.
----@param create fun(): any, any
+-- kept on the limits for the error. A connection and its handshake, which
+-- `create` is given the time for, have the connect limit between them.
+---@param create fun(left?: fun(): number, string): any, any
 ---@param limits table
 ---@return fun(): any, any
 function M.timed_create(create, limits)
   local seconds = function(ms) return ms > 0 and ms / 1000 or nil end
+  local gettime = require("socket").gettime
   return function()
-    local sock, err = create()
+    local until_at = limits.connect > 0 and gettime() + limits.connect / 1000 or nil
+    local left = until_at and function()
+      return math.max(until_at - gettime(), 0) + STEP, "t"
+    end or nil
+    local sock, err = create(left)
     if sock == nil then
       return nil, err
     end
@@ -810,8 +836,20 @@ function M.timed_create(create, limits)
       return 1
     end
     proxy.connect = function(_, host, port)
-      sock:settimeout(seconds(limits.connect))
-      return sock:connect(host, port)
+      if left then
+        sock:settimeout(left())
+      end
+      local ok, made, why = pcall(sock.connect, sock, host, port)
+      if ok and made then
+        sock:settimeout(nil, "t")
+        sock:settimeout(seconds(limits.connect))
+      elseif until_at ~= nil and until_at <= gettime() then
+        limits.expired = limits.expired or "connect"
+      end
+      if not ok then
+        error(made, 0)
+      end
+      return made, why
     end
     proxy.receive = function(_, ...)
       local data, rerr, partial = sock:receive(...)
@@ -849,26 +887,15 @@ function M.timed_transfer(ctx, fetchdef, send)
     return send(fetchdef)
   end
   local limits = { connect = connect, idle = idle, phase = "connect" }
-  local tick = function(source)
-    return function(...)
-      local chunk, err = source(...)
-      if limits.moved then
-        limits.moved()
-      else
-        limits.phase = "idle"
-      end
-      return chunk, err
-    end
-  end
   local def = {}
   for k, v in pairs(fetchdef) do
     def[k] = v
   end
   if type(fetchdef["body"]) == "function" then
-    def["body"] = tick(fetchdef["body"])
+    def["body"] = M.moving(fetchdef["body"], limits)
   end
   if type(fetchdef["reopen"]) == "function" then
-    def["reopen"] = function() return tick(fetchdef["reopen"]()) end
+    def["reopen"] = function() return M.moving(fetchdef["reopen"](), limits) end
   end
   LIMITS[def] = limits
 
