@@ -1961,7 +1961,8 @@ class BinaryTest extends TestCase
     // sends its whole body at once; `took` says whether each request came
     // whole; `coded` refuses with a compressed text longer than a preview, then
     // with one that only says it is compressed, then with one whose preview is
-    // all that ever comes; `unread` answers an upload without reading it.
+    // all that ever comes; `unread` answers an upload without reading it; `late`
+    // answers one a while after it has come whole, and says what came.
     private static function listener(string $kind): string
     {
         if (isset(self::$listeners[$kind])) {
@@ -2002,6 +2003,14 @@ class BinaryTest extends TestCase
                     fwrite(\$sock, "HTTP/1.1 \$said\\r\\ncontent-type: application/json\\r\\ncontent-length: 2\\r\\n\\r\\n{}");
                     stream_socket_shutdown(\$sock, STREAM_SHUT_WR);
                     usleep(300000);
+                } elseif ('late' === '{$kind}') {
+                    stream_set_timeout(\$sock, 1, 500000);
+                    \$body = '';
+                    while ('' !== (\$part = (string)fread(\$sock, 65536))) { \$body .= \$part; }
+                    \$size = preg_match('/^content-length: *(\\d+)/im', \$head, \$m) ? \$m[1] : 'none';
+                    fwrite(STDOUT, "ASK \$size " . md5(\$body) . "\\n");
+                    fflush(STDOUT);
+                    @fwrite(\$sock, "HTTP/1.1 200 OK\\r\\ncontent-type: application/json\\r\\ncontent-length: 2\\r\\nconnection: close\\r\\n\\r\\n{}");
                 } elseif ('took' === '{$kind}') {
                     stream_set_timeout(\$sock, 2);
                     \$body = (string)stream_get_contents(\$sock);
@@ -2137,7 +2146,7 @@ class BinaryTest extends TestCase
             $names[] = 'H34 multipart';
         }
         if ([] !== $found['write']) {
-            array_push($names, 'H34 raw body', 'early answer');
+            array_push($names, 'H34 raw body', 'early answer', 'upload from memory', 'no connection');
             if (self::has('stream')) {
                 $names[] = 'failed source';
             }
@@ -3533,6 +3542,26 @@ class BinaryTest extends TestCase
                         // Elsewhere than on Linux a reset can take the answer with it before it is read.
                         $this->assertContains($got, 'Linux' === PHP_OS_FAMILY ? [$status] : [$status, -1], "$path $n");
                     }
+                }
+                return;
+            case 'upload from memory':
+                // It runs on past the connect limit while it moves.
+                $bytes = substr(str_repeat('0123456789abcde', 14000), 0, 200000);
+                $sdk = $client(self::listener('late'), ['connect' => 1000, 'idle' => 20000]);
+                self::h($sdk, self::writeSlot())->put($bytes);
+                $this->assertSame(['200000 ' . md5($bytes)], self::asks('late'));
+                $sdk = $client(self::listener('late'), ['connect' => 20000, 'idle' => 300]);
+                $err = self::refused(fn () => self::h($sdk, self::writeSlot())->put($bytes), 'timeout');
+                $this->assertSame(['kind' => 'idle', 'ms' => 300], $err->timeout);
+                return;
+            case 'no connection':
+                // One that is never made ends at the connect limit.
+                $sdk = $client(str_replace('http:', 'https:', self::listener('late')), ['connect' => 300, 'idle' => 20000]);
+                $sources = ['FILE', ...self::has('stream') ?
+                    [$sdk->binary()->stream(new \ArrayIterator(['FILE']), ['size' => 4])] : []];
+                foreach ($sources as $source) {
+                    $err = self::refused(fn () => self::h($sdk, self::writeSlot())->put($source), 'timeout');
+                    $this->assertSame(['kind' => 'connect', 'ms' => 300], $err->timeout);
                 }
                 return;
             case 'failed source':
