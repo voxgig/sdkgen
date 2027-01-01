@@ -567,8 +567,12 @@ const shared = (way: Way): Case[] => {
     ], { fact: { origins: ['#OTHER'] } }),
 
     one('a link relative to the API is asked as the API is', [
-      go([ask({ url: '/files/take?sig=#SIG1' }), at_(undefined, { to: 'api', op: 'file' })]),
+      go([ask({ url: '/files/take?sig=#SIG1' }), at_(undefined, { to: 'api', url: '#API/files/take?sig=#SIG1' })]),
     ]),
+
+    one('a link that names its host alone takes no port of the API\'s', [
+      go([ask({ url: '//#FARHOST/files/take?sig=#SIG1' }), at_(undefined, { url: at(1) })]),
+    ], { origin: { api: 'https://api.example.test:8443' } }),
 
     one('a link relative to the path of its answer is asked for at each call', [
       { do: 'call', wire: [ask({ url: 'take.bin' })] },
@@ -594,6 +598,11 @@ const shared = (way: Way): Case[] => {
     one('a redirect to another origin that hosts names is followed, and is as bare there', [
       go([ask(), at_(elsewhere), at_(undefined, { to: 'other', url: '#OTHER/take' })]),
     ], { feature: [binary({ hosts: ['#FARHOST', '#OTHERHOST'] })] }),
+
+    one('a redirect that names its host alone takes no port of the link\'s', [
+      go([ask(), at_({ status: 307, headers: { location: '//#OTHERHOST/take' } }),
+        at_(undefined, { to: 'other', url: '#OTHER/take' })]),
+    ], { origin: { far: 'https://files.example.test:8443' }, feature: [binary({ hosts: ['#FARHOST', '#OTHERHOST'] })] }),
 
     one('a redirect from one origin that the model declares to another keeps what the client sends to the API', [
       go([ask(), at_(elsewhere, { bare: false, headers: { cookie: '#ANY' } }),
@@ -2055,7 +2064,7 @@ const common = (t: Talk, session: string): Case[] => {
     ], { ...ONCE, fact: [{ url: 'link.href' }, { url: 'link.single', session: null }] }),
 
     ...[['at an origin that the model declares', {}, {}, { origins: ['#FAR'] }],
-      ['relative to the API', { url: '/files/take?sig=#SIG1' }, { to: 'api', op: 'file' }, {}]].map(
+      ['relative to the API', { url: '/files/take?sig=#SIG1' }, { to: 'api', url: '#API/files/take?sig=#SIG1' }, {}]].map(
       ([name, link, req, fact]: any) => one('a session ' + name + ' is asked as the API is', [
         put([ask(link, { headers: { 'x-call': 'c1' } }), ...each([reads(), first(), second(), last()],
           { 'x-call': 'c1', 'idempotency-key': null }, { bare: false, ...req })], {
