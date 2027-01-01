@@ -701,6 +701,127 @@ var linkReads = []linkTest{
 		}
 	}},
 
+	{name: "an answer that no file is read from is let go", run: func(t *testing.T, s *linkWorld) {
+		client := s.client(t, nil, nil)
+		held := heldBodies(client, s.far, nil)
+		refusing(s, 202, 403)
+		_, h := s.on(t, client)
+		if _, err := h.Bytes(bg(), nil, nil); (0 == s.asks()) != (nil != err) || 0 < len(held()) {
+			t.Errorf("%v, and the answers %v are held", err, held())
+		}
+		held = heldBodies(client, s.far, errors.New("lost"))
+		if _, err := h.Bytes(bg(), nil, nil); nil == err || 0 < len(held()) {
+			t.Errorf("%v, and the answers %v are held", err, held())
+		}
+	}},
+
+	{name: "an error shows no bytes of an answer, nor a place that it names", run: func(t *testing.T, s *linkWorld) {
+		s.holds = func(_ int, w http.ResponseWriter, _ *http.Request) bool {
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Location", s.far+"/files/other?sig="+signature(7))
+			w.WriteHeader(500)
+			w.Write([]byte("BYTES of a take"))
+			return true
+		}
+		_, h := s.on(t, s.client(t, nil, nil))
+		_, err := h.Bytes(bg(), nil, nil)
+		if text := errText(err) + jsonText(err); 500 != statusOfErr(err) ||
+			strings.Contains(text, "BYTES") || strings.Contains(text, signature(7)) {
+			t.Errorf("it shows %s", text)
+		}
+	}},
+
+	{name: "a save is held to the digest that its link states, over each part of the file", needs: resumes, run: func(t *testing.T, s *linkWorld) {
+		onLinks(t, s.ref, map[string]any{"digest": "link.digest"}, func(s *linkWorld) {
+			for wrong, file := range [][]byte{linkFile, linkFile[1:]} {
+				s.clear()
+				s.states = func(int) map[string]any { return map[string]any{"digest": sha("sha-256", file)} }
+				s.holds = func(n int, w http.ResponseWriter, _ *http.Request) bool { return 1 == n && broken(w) }
+				path, _, err := s.save(t, nil, nil)
+				if 1 == wrong {
+					refused(t, err, "binary_digest_mismatch")
+				} else if nil != err {
+					t.Error(err)
+				} else {
+					mustEqualFile(t, path, linkFile)
+				}
+			}
+		})
+	}},
+
+	{name: "a link asked for again goes under another key of the feature's own", feature: "idempotency", again: true, run: func(t *testing.T, s *linkWorld) {
+		refusing(s, 403)
+		made, method := 0, fmt.Sprint(vsGet(s.ref.point, "method"))
+		_, h := s.on(t, s.client(t, nil, map[string]any{"idempotency": map[string]any{"active": true, "header": "X-Once",
+			"methods": []any{method}, "keygen": func() string { made++; return "key" + strconv.Itoa(made) }}}))
+		if _, err := h.Bytes(bg(), nil, nil); nil != err {
+			t.Fatal(err)
+		}
+		asked := s.seen(&s.asked)
+		if one, other := asked[0].headers.Get("X-Once"), asked[1].headers.Get("X-Once"); "key1" != one || "key2" != other {
+			t.Errorf("asked under %q, then %q", one, other)
+		}
+	}},
+
+	{name: "a link is found in the answer to each request, in a header too", again: true, run: func(t *testing.T, s *linkWorld) {
+		onLinks(t, s.ref, map[string]any{"url": "header:x-link"}, func(s *linkWorld) {
+			refusing(s, 403)
+			_, h := s.on(t, s.client(t, nil, nil))
+			if got, err := h.Bytes(bg(), nil, nil); nil != err || !bytes.Equal(got, linkFile) || "1,2" != s.sigs() {
+				t.Errorf("%d byte(s), %v, by the links %s", len(got), err, s.sigs())
+			}
+		})
+	}},
+
+	{name: "a link relative to its answer is at the place that a redirect led its request to", again: true, run: func(t *testing.T, s *linkWorld) {
+		s.hands = func(_ int, w http.ResponseWriter, r *http.Request) bool {
+			at := r.URL.Path
+			if !strings.HasPrefix(at, "/moved/") {
+				http.Redirect(w, r, "/moved"+at, http.StatusTemporaryRedirect)
+			} else if strings.HasSuffix(at, "/take") {
+				w.Write(linkFile)
+			}
+			return !strings.HasPrefix(at, "/moved/") || strings.HasSuffix(at, "/take")
+		}
+		s.states = func(n int) map[string]any { return map[string]any{"url": "take?sig=" + signature(n)} }
+		_, h := s.on(t, s.client(t, nil, nil))
+		if got, err := h.Bytes(bg(), nil, nil); nil != err || !bytes.Equal(got, linkFile) {
+			t.Errorf("%d byte(s), %v", len(got), err)
+		}
+	}},
+
+	{name: "at the API what a link states is in place of the client's own, and no hosts hold it", run: func(t *testing.T, s *linkWorld) {
+		s.states = func(n int) map[string]any {
+			return map[string]any{"url": s.api + "/files/take?sig=" + signature(n), "headers": map[string]any{"X-Canary": "mine"}}
+		}
+		_, h := s.on(t, s.client(t, map[string]any{"hosts": []any{"files.example.test"}}, nil))
+		if _, err := h.Bytes(bg(), nil, nil); nil != err {
+			t.Fatal(err)
+		}
+		if got := s.seen(&s.took)[0].headers; "[mine]" != fmt.Sprint(got["X-Canary"]) || "sid="+ownCookie != got.Get("Cookie") {
+			t.Errorf("it is asked with %v", got)
+		}
+	}},
+
+	{name: "a wrapper that builds each request anew leaves the file's outside the deadline", feature: "timeout", run: func(t *testing.T, s *linkWorld) {
+		client := s.client(t, nil, map[string]any{"timeout": map[string]any{"active": true, "ms": 400}})
+		utility := client.GetRootCtx().Utility
+		next := utility.Fetcher
+		utility.Fetcher = func(ctx *core.Context, url string, def map[string]any) (any, error) {
+			anew := maps.Clone(def)
+			delete(anew, "transfer")
+			return next(ctx, url, anew)
+		}
+		s.holds = func(int, http.ResponseWriter, *http.Request) bool { time.Sleep(700 * time.Millisecond); return false }
+		for _, at := range []string{s.far, s.api} {
+			s.states = func(n int) map[string]any { return map[string]any{"url": at + "/files/take?sig=" + signature(n)} }
+			_, h := s.on(t, client)
+			if got, err := h.Bytes(bg(), nil, nil); nil != err || !bytes.Equal(got, linkFile) {
+				t.Errorf("%d byte(s), %v", len(got), err)
+			}
+		}
+	}},
+
 	{name: "calls of one client at once take a link each", run: func(t *testing.T, s *linkWorld) {
 		client := s.client(t, nil, nil)
 		var wg sync.WaitGroup
@@ -827,6 +948,45 @@ var linkReads = []linkTest{
 			t.Errorf("requests %v", s.counts())
 		}
 	}},
+
+	{name: "in test mode a plain call answers the link as data, its end as the model names it", run: func(t *testing.T, s *linkWorld) {
+		lasts := func(from, to int64) func(any) bool {
+			return func(value any) bool { n := int64(asInt(value)); return from < n && n <= to }
+		}
+		now := time.Now().Unix()
+		forms := map[string]func(any) bool{"link.expires_in": lasts(0, 86400), "link.until": func(value any) bool {
+			at, err := time.Parse(time.RFC3339, fmt.Sprint(value))
+			return nil == err && lasts(now, now+86400)(at.Unix())
+		}}
+		for _, field := range vsGet(binaryConfig, "entity", s.ref.entity, "fields").([]any) {
+			if kind := fmt.Sprint(vsGet(field, "type")); "`$INTEGER`" == kind || "`$NUMBER`" == kind {
+				forms[fmt.Sprint(vsGet(field, "name"))] = lasts(now, now+86400)
+			}
+		}
+		for path, fits := range forms {
+			onLinks(t, s.ref, map[string]any{"url": "header:x-link", "expires": path}, func(s *linkWorld) {
+				client := s.offline(nil)
+				got, err := core.RunBinaryOp(entityOf(client, s.ref.accessor), s.ref.op,
+					merged(callArgs(s.ref.slot), map[string]any{"id": "p1"}), nil)
+				if nil != err {
+					t.Fatal(err)
+				}
+				if list, ok := got.([]any); ok {
+					got = list[0]
+				}
+				ent := got.(sdk.ProjectNameEntityBase)
+				if value := vsGet(ent.Data(), strings.Split(path, ".")...); !fits(value) {
+					t.Errorf("%s is %v", path, value)
+				}
+				if "record" != s.ref.kind {
+					_, h := s.on(t, client)
+					if got, err := h.Bytes(bg(), nil, nil); nil != err || !bytes.Equal(got, linkFile) {
+						t.Errorf("by a header: %d byte(s), %v", len(got), err)
+					}
+				}
+			})
+		}
+	}},
 }
 
 // A save goes on with these.
@@ -905,7 +1065,7 @@ func hugeSources(t *testing.T, client *sdk.ProjectNameSDK) map[string]core.Binar
 }
 
 // The headers of a request that carries a file by a link.
-var fileHeaders = []string{"Accept-Encoding", "Content-Length", "Content-Type"}
+var fileHeaders = []string{"Content-Length", "Content-Type"}
 
 var linkWrites = []linkTest{
 	{name: "each thing that holds a file is sent as it is, with its length", run: func(t *testing.T, s *linkWorld) {
@@ -929,8 +1089,16 @@ var linkWrites = []linkTest{
 				t.Errorf("%s: info %v", given.name, info)
 			}
 		}
-		for _, text := range []string{"héllo", ""} {
-			if _, err := h.Put(bg(), text, nil, nil); nil != err {
+		texts := map[any]string{"héllo": "héllo", "": ""}
+		if has["stream"] {
+			empty, err := client.Binary.Stream(strings.NewReader(""), map[string]any{"size": 0})
+			if nil != err {
+				t.Fatal(err)
+			}
+			texts[empty] = ""
+		}
+		for source, text := range texts {
+			if _, err := h.Put(bg(), source, nil, nil); nil != err {
 				t.Fatal(err)
 			}
 			took := s.seen(&s.took)
@@ -938,6 +1106,16 @@ var linkWrites = []linkTest{
 			if text != string(req.body) || int64(len(text)) != req.length || strconv.Itoa(len(text)) != req.headers.Get("Content-Length") {
 				t.Errorf("%q is sent as %q of %d", text, req.body, req.length)
 			}
+		}
+	}},
+
+	{name: "the answer to each request is let go", run: func(t *testing.T, s *linkWorld) {
+		client := s.client(t, nil, nil)
+		held := heldBodies(client, s.far, nil)
+		refusing(s, 403)
+		_, h := s.on(t, client)
+		if _, err := h.Put(bg(), linkFile, nil, nil); (0 == s.asks()) != (nil != err) || 0 < len(held()) {
+			t.Errorf("%v, and the answers %v are held", err, held())
 		}
 	}},
 
@@ -1278,10 +1456,14 @@ var linkWrites = []linkTest{
 		})
 		ent, h := s.on(t, client)
 		done = nil
-		if got, err := h.Put(bg(), linkFile, nil, map[string]any{"headers": map[string]any{"x-call": "c1"}}); nil != err || ent != got {
+		ctrl := map[string]any{"headers": map[string]any{"x-call": "c1"}, "explain": map[string]any{}}
+		if got, err := h.Put(bg(), linkFile, nil, ctrl); nil != err || ent != got {
 			t.Fatal(err)
 		}
 		asked := s.seen(&s.asked)
+		if explained := vsGet(ctrl["explain"], "fetchdef", "url"); strings.HasSuffix(fmt.Sprint(explained), asked[len(asked)-1].url) {
+			t.Errorf("it explains %v", explained)
+		}
 		if "[PrePoint:0 PreDone:1 PrePoint:1 PreDone:1]" != fmt.Sprint(done) || "c1" != asked[len(asked)-1].headers.Get("X-Call") {
 			t.Errorf("stages %v, the last request %v", done, asked[len(asked)-1])
 		}
@@ -1376,6 +1558,9 @@ func modelLinks(t *testing.T, s *linkWorld) {
 	fact, client := s.facts[0], s.client(t, nil, nil)
 	_, h := s.on(t, client)
 	names := slices.Clone(fileHeaders)
+	if "read" == s.ref.way {
+		names = []string{"Accept-Encoding"}
+	}
 	for _, stated := range []any{vsGet(fact, "headers"), vsGet(fact, "send", "headers")} {
 		for name := range core.ToMapAny(stated) {
 			names = append(names, http.CanonicalHeaderKey(name))
@@ -1550,6 +1735,21 @@ var ownLinks = []kase{
 			if info := told(t, by.Info); size != asInt(info["size"]) || etag != info["etag"] {
 				t.Errorf("%s: info %v", given.name, info)
 			}
+		}
+	})},
+
+	{"its end is a time, or counts from when the link was made", ownLink(func(t *testing.T, s *linkWorld, url string) {
+		client := s.client(t, nil, nil)
+		for _, ends := range []any{3600, time.Now().Add(time.Hour), time.Now().Add(-time.Hour)} {
+			got, err := linkTo(t, client, url, map[string]any{"expires": ends}).Bytes(bg(), nil, nil)
+			if at, ok := ends.(time.Time); ok && at.Before(time.Now()) {
+				refused(t, err, "binary_link_expired")
+			} else if nil != err || !bytes.Equal(got, linkFile) {
+				t.Errorf("with %v: %d byte(s), %v", ends, len(got), err)
+			}
+		}
+		if 2 != s.counts()[1] {
+			t.Errorf("%d request(s)", s.counts()[1])
 		}
 	})},
 

@@ -1,9 +1,12 @@
 package binarytest
 
 import (
+	"io"
+	"net/http"
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 
 	vs "github.com/voxgig/struct"
 
@@ -115,4 +118,41 @@ func stating[T any](ref linkSlot, facts []any, run func() T) T {
 // Each link's own signature, a secret by its length.
 func signature(n int) string {
 	return "Zq8tLmW2xYb4Rk0c" + strconv.Itoa(n)
+}
+
+// Answers the storage's first requests with these, each a refusal or a 202 to ask again.
+func refusing(s *linkWorld, statuses ...int) {
+	s.holds = func(n int, w http.ResponseWriter, _ *http.Request) bool {
+		if len(statuses) < n {
+			return false
+		}
+		w.Header().Set("Retry-After", "0")
+		w.WriteHeader(statuses[n-1])
+		return true
+	}
+}
+
+// Gives each answer from `base` beside an error, if any, and says which are still held.
+func heldBodies(client *sdk.ProjectNameSDK, base string, beside error) func() []int {
+	utility, bodies := client.GetRootCtx().Utility, []*closingBody{}
+	next := utility.Fetcher
+	utility.Fetcher = func(ctx *core.Context, url string, def map[string]any) (any, error) {
+		got, err := next(ctx, url, def)
+		answer, ok := got.(map[string]any)
+		if !ok || !strings.HasPrefix(url, base) {
+			return got, err
+		}
+		body := &closingBody{Reader: answer["body"].(io.Reader)}
+		answer["body"], bodies = body, append(bodies, body)
+		return answer, beside
+	}
+	return func() []int {
+		held := []int{}
+		for i, body := range bodies {
+			if !body.wasClosed() {
+				held = append(held, i)
+			}
+		}
+		return held
+	}
 }

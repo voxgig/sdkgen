@@ -500,16 +500,8 @@ var sessionTests = []sessionTest{
 
 	{name: "the answers and the file are let go, whatever a transport of the program's own leaves", run: func(t *testing.T, s *sessionWorld) {
 		client := s.client(t, onceOnly, nil)
-		utility, bodies := client.GetRootCtx().Utility, []*closingBody{}
+		utility, held := client.GetRootCtx().Utility, heldBodies(client, s.far, nil)
 		next := utility.Fetcher
-		utility.Fetcher = func(ctx *core.Context, url string, def map[string]any) (any, error) {
-			got, err := next(ctx, url, def)
-			if answer, ok := got.(map[string]any); ok && strings.HasPrefix(url, s.far) {
-				body := &closingBody{Reader: answer["body"].(io.Reader)}
-				answer["body"], bodies = body, append(bodies, body)
-			}
-			return got, err
-		}
 		_, h := s.opened(t, client)
 		var token map[string]any
 		if _, err := h.Put(bg(), takeFile, nil, map[string]any{"progress": func(map[string]any) {
@@ -522,10 +514,11 @@ var sessionTests = []sessionTest{
 		if err := client.Binary.Abort(bg(), token, nil); nil != err {
 			t.Error(err)
 		}
-		for i, body := range bodies {
-			if !body.wasClosed() {
-				t.Errorf("the answer to request %d of %d is held", i+1, len(bodies))
-			}
+		if 0 < len(held()) {
+			t.Errorf("the answers %v are held", held())
+		}
+		if text := fmt.Sprint(utility.Clean(client.GetRootCtx(), token["url"])); strings.Contains(text, signature(1)) {
+			t.Errorf("once its call is over the client shows %s", text)
 		}
 
 		utility.Fetcher = func(ctx *core.Context, url string, def map[string]any) (any, error) {
@@ -755,6 +748,22 @@ var sessionTests = []sessionTest{
 		}
 		if want := fmt.Sprintf("[put 0 put %d delete 0]", grains["google"]); want != fmt.Sprint(lengths) {
 			t.Errorf("the lengths are %v, not %s", lengths, want)
+		}
+	}},
+
+	{name: "a token of a slot is none of an entity's own session", run: func(t *testing.T, s *sessionWorld) {
+		client := s.client(t, inSteps, nil)
+		_, h := s.opened(t, client)
+		s.halved(t, h, nil)
+		for name, accessor := range accessors(client) {
+			driver := sessionOf(entityOf(client, accessor))
+			if !driver.v.MethodByName("Resume").IsValid() {
+				continue
+			}
+			_, err := driver.resume(merged(told(t, h.Token), map[string]any{"entity": name}))
+			if refused(t, err, "binary_resume_invalid"); !strings.Contains(err.Error(), "slot") {
+				t.Errorf("%s: %v", name, err)
+			}
 		}
 	}},
 
