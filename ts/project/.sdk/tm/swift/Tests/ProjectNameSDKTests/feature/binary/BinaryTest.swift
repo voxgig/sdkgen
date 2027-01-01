@@ -616,6 +616,11 @@ final class BinaryTest: XCTestCase {
         headers[String(line[..<colon]).lowercased()] =
           String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
       }
+      // Node's server and nginx refuse a request that states both.
+      if headers["content-length"] != nil && headers["transfer-encoding"] != nil {
+        answer(conn, 400, [], Data())
+        return
+      }
       let method = first.first ?? ""
       let target = 1 < first.count ? first[1] : ""
       let url = target.components(separatedBy: "?").first ?? target
