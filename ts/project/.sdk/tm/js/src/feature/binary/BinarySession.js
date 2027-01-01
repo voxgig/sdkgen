@@ -862,9 +862,8 @@ class BinarySessions {
   // session already holds, as far as a digest of them was kept.
   async #verify(ctx, state, cursor, offset) {
     const hash = sha256()
-    if (null == hash) return
-    cursor.prefix = new Prefix(hash)
-    if (null != state.sha256 && whole(state.offset) && cursor.replayable) {
+    cursor.prefix = null == hash ? undefined : new Prefix(hash)
+    if (null != cursor.prefix && null != state.sha256 && whole(state.offset) && cursor.replayable) {
       if (!await cursor.prefix.settle(ctx, cursor, state.offset) ||
         state.sha256 !== cursor.prefix.digest()) {
         throw ctx.error('binary_resume_invalid', 'The source is not the file the session ' +
