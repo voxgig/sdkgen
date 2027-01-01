@@ -179,7 +179,8 @@ sub bare_of {
   my ($ctx, $url, $fetchdef) = @_;
   return $fetchdef->{bare} if is_bare($fetchdef);
   my $out = Voxgig::Struct::ismap($ctx) && Voxgig::Struct::ismap($ctx->{out}) ? $ctx->{out} : {};
-  my ($live, $ended) = map { Voxgig::Struct::islist($_) ? $_ : [] } @$out{qw(bare bared)};
+  my ($live, $ended) = @$out{qw(bare bared)};
+  $_ = Voxgig::Struct::islist($_) ? $_ : [] for $live, $ended;
   my @calls = reverse @$ended, @$live;
   my ($same) = grep { defined $url && $url eq $_->{url} } @calls;
   return $same if defined $same || !@calls;

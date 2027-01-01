@@ -82,9 +82,9 @@ sub resumed {
     unless grep { $_ eq ($token->{dialect} // '') } @$dialects;
   die invalid($ctx, 'it is for another record')
     unless ProjectNameUtilities::same_match($ctx, $token->{match}, $entity->match_get);
-  my ($offset, $size) = map { ProjectNameBinarySession::whole($_) ? $_ : undef } @$token{qw(offset size)};
-  die invalid($ctx, 'it holds no whole offset within a whole size')
-    unless defined $offset && defined $size && $offset <= $size;
+  my ($offset, $size) = @$token{qw(offset size)};
+  die invalid($ctx, 'it holds no whole offset within a whole size') unless ProjectNameBinarySession::whole($offset)
+    && ProjectNameBinarySession::whole($size) && $offset <= $size;
   my $sha = $token->{sha256};
   die invalid($ctx, 'it holds a digest that is no SHA-256')
     if defined $sha && (ref $sha || $sha !~ $ProjectNameBinarySession::DIGEST);

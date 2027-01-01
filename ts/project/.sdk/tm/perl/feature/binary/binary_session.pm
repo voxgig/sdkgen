@@ -741,7 +741,8 @@ sub _run {
   };
 
   my $first = $read->();
-  my @known = grep { $whole->($_) } $given->{size}, $cursor->source->size, $state->{size}, $first->{size};
+  my @sizes = ($given->{size}, $cursor->source->size, $state->{size}, $first->{size});
+  my @known = grep { $whole->($_) } @sizes;
   die $ctx->make_error('binary_source_refused', $way->call_name . ' needs the size of what it sends: '
     . 'give a source that knows it, or the size option.') unless @known;
   my $size = 0 + $known[0];

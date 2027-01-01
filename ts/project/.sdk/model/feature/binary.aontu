@@ -291,6 +291,7 @@ main: kit: feature: binary: {
       def: ts: { binarySessionParts: 'src/feature/binary/plugin/session-parts/PartsPlugin.ts' }
       def: js: { binarySessionParts: 'src/feature/binary/plugin/session-parts/PartsPlugin.js' }
       def: rb: { ProjectNameBinarySessionPartsPlugin: 'feature/binary/plugin/session-parts/parts_plugin.rb' }
+      def: perl: { binarySessionParts: 'feature/binary/plugin/session-parts/parts_plugin.pm' }
     }
   }
 

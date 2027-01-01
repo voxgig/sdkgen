@@ -3381,7 +3381,8 @@ sub sessions {
     my $sessioned = client('http://127.0.0.1:1')->$accessor();
     my $dialect = eval { $sessioned->token->{dialect} } // '';
     my $create = ((($CONFIG->{entity}{$ename}{op} || {})->{create} || {})->{points} || [])->[0];
-    next unless $create && '' ne $dialect;
+    # An upload in parts has a suite of its own.
+    next if !$create || '' eq $dialect || 'parts' eq $dialect;
     push @out, { entity => $ename, accessor => $accessor, dialect => $dialect,
       path => '/' . join('/', @{ $create->{parts} || [] }) };
   }

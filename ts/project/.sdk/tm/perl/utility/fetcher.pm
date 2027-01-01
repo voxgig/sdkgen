@@ -52,9 +52,13 @@ sub _http_client {
   }
 
   # A bare request carries the headers it states, and none that HTTP::Tiny adds
-  # of its own: a signature may cover each one that is sent.
+  # of its own: a signature may cover each one that is sent. HTTP::Tiny dies of a
+  # stated host: each request goes under that of its URL.
   sub _prepare_headers_and_cb {
     my ($self, $request, $args, @more) = @_;
+    my %stated = %{ $args->{headers} || {} };
+    delete @stated{ grep { 'host' eq lc } keys %stated };
+    $args = { %$args, headers => \%stated };
     my $done = $self->SUPER::_prepare_headers_and_cb($request, $args, @more);
     return $done unless $ProjectNameHTTPHandle::BARE;
     delete @{ $request->{headers} }{qw(user-agent content-type)};

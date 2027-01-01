@@ -784,7 +784,7 @@ sub _linked {
   my ($binary, $entity, $point) = ($ctx->{client}{_binary}, $ctx->{op}{entity}, $ctx->{point});
   my %headers;
   for my $record (grep { Voxgig::Struct::ismap($_) } Voxgig::Struct::islist($answer) ? @$answer : $answer) {
-    for my $fact (@{ $point->{links} }) {
+    for my $fact (@{ $point->{links} || [] }) {
       my ($url, $slot, $dir, $expires, $session, $fields) = @$fact{qw(url slot dir expires session fields)};
       my $held = sub { defined ProjectNameHelpers::gpath($record, $_[0]) };
       my $key = $self->_slot_key($entity, $record->{id}, $slot);
