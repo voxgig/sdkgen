@@ -155,8 +155,8 @@ class _World:
         return ProjectNameSDK.test({"entity": {name: {id: {} for id in ids} for name in self.beside()}}, at_path(
             {"feature": {"binary": {"active": True, **binary}, "retry": {"active": False}}}))
 
-    def fresh(self, client):
-        return getattr(client, ACCESSOR[self.entity])()
+    def fresh(self, client, entity=None):
+        return getattr(client, ACCESSOR[entity or self.entity])()
 
     # An entity whose upload is open, with the requests before it forgotten.
     def opened(self, client, more=None):
@@ -873,7 +873,7 @@ def _(s):
     for op in (s.facts["part"], s.facts.get("complete") or {}):
         if "create" == op.get("op"):
             own = op.get("entity") is None
-            other = s.fresh(client) if own else getattr(client, op["accessor"])()
+            other = s.fresh(client, op.get("entity"))
             named = {name: inside(ent.data_get(), path) for name, path in (op.get("fields") or {}).items()
                      if "{" not in path}
             listed = {} if op.get("list") is None else {op["list"]: []}
@@ -921,7 +921,7 @@ def _(s):
     key = ent.data_get()[key_of(s.entity)[1]]
     for name in UPLOADS:
         if name != s.entity:
-            getattr(client, ACCESSOR[name])().create(
+            s.fresh(client, name).create(
                 {**opening_of(name, {"file": {"part": PART}}), key_of(name)[1]: key})
     ent.send(TAPE)
     s.in_slot(client, ent)

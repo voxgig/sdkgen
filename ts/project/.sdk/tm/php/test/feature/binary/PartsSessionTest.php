@@ -288,6 +288,7 @@ class PartsSessionTest extends TestCase
             ['askEach', 'link', 'reads', 'loads'],
         'a call given up on ends with the request under way, and leaves a token to go on by' => ['sendGivenUp'],
         'the retry feature sends a part again by itself, which the upload does not count' => ['retried', 'retry'],
+        'explain has what ended an upload, in the context of its error' => ['explained'],
         'what an upload leaves on its client and its calls does not grow with its parts' => ['leaves'],
         'a plugin that an upload needs is named before any request, and no other is needed' => ['needs'],
         'a hash that the completion alone states needs its plugin before anything is loaded' =>
@@ -772,6 +773,15 @@ class PartsSessionTest extends TestCase
         }
     }
 
+    // Explain goes to a call by its value, so what it gathers is read from a context.
+    private function explained(PartsSite $s): void
+    {
+        $ent = $s->opened($s->client());
+        $s->refusing(422, 'part', 1, 2);
+        $err = self::refused(fn () => $ent->send(PartsFar::tape(), null, ['explain' => ['on' => true]]));
+        $this->assertSame($err->getMessage(), $err->ctx()->ctrl->explain['err']['message'] ?? null);
+    }
+
     private function leaves(PartsSite $s): void
     {
         $left = [];
@@ -866,7 +876,7 @@ class PartsSessionTest extends TestCase
         $ent = $s->opened($client, $s->naming('p1'));
         foreach ([$s->facts()['part'], $s->facts()['complete'] ?? []] as $op) {
             if ('create' === ($op['op'] ?? null)) {
-                $other = isset($op['entity']) ? $client->{$op['accessor']}() : $s->fresh($client);
+                $other = $s->fresh($client, $op['entity'] ?? null);
                 $this->assertSame($other, $other->create($s->byHand($op, $ent->data_get())));
             }
         }
