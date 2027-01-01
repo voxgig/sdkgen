@@ -4296,6 +4296,32 @@ public class FeatureFileTransferTest
     }
 
     [Fact]
+    public void ValidateHoldsAnActionToWhatItsOwnRouteTakes()
+    {
+        if (Fh.SkipWithout("validate")) return;
+        static Dictionary<string, object?> Map(params (string Key, object? Value)[] of) =>
+            of.ToDictionary(e => e.Key, e => e.Value);
+        var f = new ValidateFeature();
+        var h = Fh.Make(null, (f, null));
+        typeof(ValidateFeature).GetField("_spec", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(f,
+            Map(("doc", Map(
+                ("op", Map(("create", Map((Open, true), ("title", Str))))),
+                ("action", Map(("create", Map(("publish", Map(("title", "`$ANY`"), ("shelf", Str)))))))))));
+        foreach (var (action, given, lacks) in new[] { ("publish", "shelf", ""), ("publish", "title", "field shelf"),
+            ("", "shelf", "field title"), ("copy", "title", "") })
+        {
+            var ctx = h.Utility.MakeContext(new Dictionary<string, object?> { ["opname"] = "create" }, h.Rootctx);
+            ctx.Op = new Operation(Map(("entity", "doc"), ("name", "create")));
+            ctx.Point = "" == action ? Map() : Map(("select", Map(("$action", action))));
+            ctx.Reqdata = Map((given, "a"));
+            f.PreSpec(ctx);
+            var said = (ctx.Out.GetValueOrDefault("spec") as ProjectNameError)?.Message ?? "";
+            Assert.Equal("" == lacks, "" == said);
+            Assert.Contains(lacks, said);
+        }
+    }
+
+    [Fact]
     public void ValidateChecksABinaryFieldAsFileContent()
     {
         if (Fh.SkipWithout("validate")) return;

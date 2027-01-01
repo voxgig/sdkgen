@@ -63,6 +63,23 @@ static voxgig_value* validate_entity_spec(ValidateFeature* vf, Context* ctx) {
   return getp(vf->spec, validate_entity_name(ctx));
 }
 
+// An operation's spec, and for a call that selects an action what that
+// action's own route takes laid over it.
+static voxgig_value* validate_op_spec(ValidateFeature* vf, Context* ctx, const char* opname) {
+  voxgig_value* espec = validate_entity_spec(vf, ctx);
+  voxgig_value* plain = getp(getp(espec, "op"), opname);
+  const char* action = get_str(getp(ctx->point, "select"), "$action");
+  if (NULL == action || !voxgig_is_map(plain)) return plain;
+  voxgig_value* own = getp(getp(getp(espec, "action"), opname), action);
+  if (!voxgig_is_map(own)) return plain;
+  voxgig_value* laid = v_map();
+  voxgig_map* parts[] = { voxgig_as_map(plain), voxgig_as_map(own) };
+  for (size_t p = 0; p < 2; p++) {
+    for (size_t i = 0; i < parts[p]->len; i++) setp(laid, parts[p]->entries[i].key, parts[p]->entries[i].value);
+  }
+  return laid;
+}
+
 // The spec tree with every `$OPEN` marker removed, so an undeclared key is an
 // error rather than a pass. Rebuilt rather than mutated: shared_entityspec()
 // hands out a process-lifetime singleton every client reads.
@@ -298,7 +315,7 @@ static void validate_pre_spec(ValidateFeature* vf, Context* ctx) {
   if (!vf->active || !vf->request) return;
 
   const char* opname = validate_op_name(ctx);
-  voxgig_value* opspec = getp(getp(validate_entity_spec(vf, ctx), "op"), opname);
+  voxgig_value* opspec = validate_op_spec(vf, ctx, opname);
   if (v_is_noval(opspec) || v_is_null(opspec)) return;
 
   voxgig_value* errs = v_list();

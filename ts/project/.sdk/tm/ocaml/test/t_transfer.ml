@@ -298,6 +298,26 @@ let () =
     test "validate.required_still_required" (fun () ->
         let (errs, _) = check_lifted [] in
         check "required" (List.exists (fun e -> contains e "audio") errs));
+    test "validate.action_held_to_its_own_route" (fun () ->
+        let specs = Sdk_schema.entity_spec_value () in
+        setp specs "validate_action" (jo [
+            ("op", jo [("create", jo [("`$OPEN`", Bool true); ("title", Str "`$STRING`")])]);
+            ("action", jo [("create", jo [("publish", jo [("title", Str "`$ANY`"); ("shelf", Str "`$STRING`")])])])]);
+        let cl = Sdk_client.test () in
+        let f = Sdk_config.make_feature "validate" in
+        f.f_init (Option.get cl.cl_rootctx) (jo [("active", Bool true)]);
+        List.iter (fun (action, given, lacks) ->
+            let ctx = cl.cl_utility.u_make_context
+                { (Sdk_runtime.default_ctxspec ()) with cs_opname = Some "create"; cs_reqdata = Some (jo [(given, Str "a")]) }
+                cl.cl_rootctx in
+            ctx.c_op <- { ctx.c_op with op_entity = "validate_action"; op_name = "create" };
+            ctx.c_point <- (if action = "" then empty_map () else jo [("select", jo [("$action", Str action)])]);
+            f.f_hook "PreSpec" ctx;
+            let said = match Hashtbl.find_opt ctx.c_out "spec" with Some (OErr e) -> e.err_msg | _ -> "" in
+            check (action ^ " given " ^ given ^ ": " ^ said)
+              (if lacks = "" then said = "" else contains said ("field " ^ lacks)))
+          [("publish", "shelf", ""); ("publish", "title", "shelf"); ("", "shelf", "title"); ("copy", "title", "")];
+        ignore (delprop specs (Str "validate_action")));
     test "validate.source_outside_binary_refused_by_lift" (fun () ->
         let cl = Sdk_client.test () in
         let ctx = cl.cl_utility.u_make_context (Sdk_runtime.default_ctxspec ()) cl.cl_rootctx in

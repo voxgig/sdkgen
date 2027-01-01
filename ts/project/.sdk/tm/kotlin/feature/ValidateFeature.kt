@@ -92,7 +92,7 @@ class ValidateFeature : BaseFeature("validate", "0.0.1", true) {
     }
 
     val opname = opname(ctx)
-    val opspec = opSpec(entitySpec(ctx), opname) ?: return
+    val opspec = opSpec(ctx, opname) ?: return
 
     val payload = payload(ctx, opname, opspec)
     val contenterrs = mutableListOf<String>()
@@ -281,9 +281,17 @@ class ValidateFeature : BaseFeature("validate", "0.0.1", true) {
     return if (espec is MutableMap<*, *>) espec as MutableMap<String, Any?> else null
   }
 
-  private fun opSpec(espec: MutableMap<String, Any?>?, opname: String): Any? {
-    val ops = espec?.get("op")
-    return if (ops is MutableMap<*, *>) (ops as MutableMap<String, Any?>)[opname] else null
+  // An operation's spec, and for a call that selects an action what that
+  // action's own route takes laid over it.
+  private fun opSpec(ctx: Context, opname: String): Any? {
+    val espec = entitySpec(ctx)
+    val plain = Struct.getprop(Struct.getprop(espec, "op", null), opname, null)
+    val action = Struct.getprop(Struct.getprop(ctx.point, "select", null), "\$action", null)
+    val own = Struct.getprop(Struct.getprop(Struct.getprop(espec, "action", null), opname, null), action, null)
+    if (plain !is Map<*, *> || own !is Map<*, *>) {
+      return plain
+    }
+    return LinkedHashMap(plain).apply { putAll(own) }
   }
 
   private fun opname(ctx: Context): String = ctx.op.name

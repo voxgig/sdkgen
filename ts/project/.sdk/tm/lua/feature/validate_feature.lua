@@ -132,12 +132,7 @@ function ValidateFeature:PreSpec(ctx)
   end
 
   local opname = self:_opname(ctx)
-  local espec = self:_entity_spec(ctx)
-  local opspec = nil
-  if type(espec) == "table" and type(espec["op"]) == "table" then
-    opspec = espec["op"][opname]
-  end
-
+  local opspec = self:_op_spec(ctx, opname)
   if opspec == nil then
     return
   end
@@ -374,6 +369,26 @@ function ValidateFeature:_entity_spec(ctx)
     return nil
   end
   return self.spec[self:_entname(ctx)]
+end
+
+
+-- An operation's spec, and for a call that selects an action what that
+-- action's own route takes laid over it.
+function ValidateFeature:_op_spec(ctx, opname)
+  local espec = self:_entity_spec(ctx)
+  local plain = vs.getprop(vs.getprop(espec, "op"), opname)
+  local action = vs.getprop(vs.getprop(ctx.point, "select"), "$action")
+  local own = vs.getprop(vs.getprop(vs.getprop(espec, "action"), opname), action)
+  if plain == nil or own == nil then
+    return plain
+  end
+  local laid = {}
+  for _, part in ipairs({ plain, own }) do
+    for name, spec in pairs(part) do
+      laid[name] = spec
+    end
+  end
+  return laid
 end
 
 

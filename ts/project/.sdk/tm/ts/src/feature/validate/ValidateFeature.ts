@@ -51,8 +51,7 @@ class ValidateFeature extends BaseFeature {
     }
 
     const opname = (ctx.op && ctx.op.name) || ''
-    const spec = this._entitySpec(ctx)
-    const opspec = spec && spec.op ? spec.op[opname] : null
+    const opspec = this._opSpec(ctx, opname)
 
     if (null == opspec) {
       return
@@ -151,6 +150,16 @@ class ValidateFeature extends BaseFeature {
       }
     }
     return sent
+  }
+
+
+  // An operation's spec, and for a call that selects an action what that
+  // action's own route takes laid over it.
+  _opSpec(this: any, ctx: any, opname: string): any {
+    const spec = this._entitySpec(ctx)
+    const plain = spec?.op?.[opname]
+    const own = spec?.action?.[opname]?.[ctx.point?.select?.$action]
+    return null == plain || null == own ? plain : { ...plain, ...own }
   }
 
 

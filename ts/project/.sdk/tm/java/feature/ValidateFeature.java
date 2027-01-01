@@ -92,7 +92,7 @@ public class ValidateFeature extends BaseFeature {
     }
 
     String opname = opname(ctx);
-    Object opspec = opSpec(entitySpec(ctx), opname);
+    Object opspec = opSpec(ctx, opname);
     if (opspec == null) {
       return;
     }
@@ -327,12 +327,20 @@ public class ValidateFeature extends BaseFeature {
     return espec instanceof Map ? (Map<String, Object>) espec : null;
   }
 
-  private static Object opSpec(Map<String, Object> espec, String opname) {
-    if (espec == null) {
-      return null;
+  // An operation's spec, and for a call that selects an action what that
+  // action's own route takes laid over it.
+  private Object opSpec(Context ctx, String opname) {
+    Map<String, Object> espec = entitySpec(ctx);
+    Object plain = Struct.getprop(Struct.getprop(espec, "op", null), opname, null);
+    Object action = Struct.getprop(Struct.getprop(ctx.point, "select", null), "$action", null);
+    Object own = Struct.getprop(
+        Struct.getprop(Struct.getprop(espec, "action", null), opname, null), action, null);
+    if (!(plain instanceof Map) || !(own instanceof Map)) {
+      return plain;
     }
-    Object ops = espec.get("op");
-    return ops instanceof Map ? ((Map<String, Object>) ops).get(opname) : null;
+    Map<String, Object> laid = new LinkedHashMap<>((Map<String, Object>) plain);
+    laid.putAll((Map<String, Object>) own);
+    return laid;
   }
 
   private static String opname(Context ctx) {

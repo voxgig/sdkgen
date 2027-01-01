@@ -2487,6 +2487,25 @@ class FeatureTest < Minitest::Test
     assert_equal "binary_source_refused", ProjectNameUtilities.lift_sources(ctx).code
   end
 
+  def test_validate_holds_an_action_to_what_its_own_route_takes
+    skip_unless_feature("validate")
+    h = harness([])
+    v = ProjectNameFeatures.make_feature("validate")
+    v.init(h.rootctx, { "active" => true })
+    v.instance_variable_set(:@spec, { "episode" => {
+      "op" => { "create" => { "`$OPEN`" => true, "title" => "`$STRING`" } },
+      "action" => { "create" => { "publish" => { "title" => "`$ANY`", "shelf" => "`$STRING`" } } },
+    } })
+    [["publish", "shelf", nil], ["publish", "title", "shelf"], [nil, "shelf", "title"],
+     ["copy", "title", nil]].each do |action, given, lacks|
+      ctx = h.utility.make_context.call({ "opname" => "create", "entity" => H::FakeEntity.new("episode"),
+        "reqdata" => { given => "a" }, "point" => action ? { "select" => { "$action" => action } } : {} }, h.rootctx)
+      err = v.PreSpec(ctx)
+      assert_equal lacks.nil?, err.nil?, "#{action} given #{given}"
+      assert_includes err.message, "field #{lacks}" if lacks
+    end
+  end
+
 
   # === the test feature's byte store, at the mock transport ===
 

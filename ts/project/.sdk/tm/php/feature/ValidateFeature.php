@@ -89,9 +89,7 @@ class ProjectNameValidateFeature extends ProjectNameBaseFeature
         }
 
         $opname = $this->_opname($ctx);
-        $espec = $this->_entity_spec($ctx);
-        $ops = is_array($espec) ? ($espec['op'] ?? null) : null;
-        $opspec = is_array($ops) ? ($ops[$opname] ?? null) : null;
+        $opspec = $this->_op_spec($ctx, $opname);
 
         if ($opspec === null) {
             return;
@@ -338,6 +336,18 @@ class ProjectNameValidateFeature extends ProjectNameBaseFeature
             return $this->spec->{$entname} ?? null;
         }
         return null;
+    }
+
+    // An operation's spec, and for a call that selects an action what that
+    // action's own route takes laid over it.
+    private function _op_spec(ProjectNameContext $ctx, string $opname): mixed
+    {
+        // Each of these maps is an object where it is empty.
+        $espec = (array)$this->_entity_spec($ctx);
+        $plain = ((array)($espec['op'] ?? []))[$opname] ?? null;
+        $actions = (array)(((array)($espec['action'] ?? []))[$opname] ?? []);
+        $own = $actions[$ctx->point['select']['$action'] ?? ''] ?? null;
+        return null === $plain || null === $own ? $plain : array_replace((array)$plain, (array)$own);
     }
 
     private function _opname(ProjectNameContext $ctx): string

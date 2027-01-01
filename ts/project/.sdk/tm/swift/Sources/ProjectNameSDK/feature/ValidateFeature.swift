@@ -84,7 +84,7 @@ public final class ValidateFeature: BaseFeature {
     }
 
     let opname = ctx.op?.name ?? ""
-    let opspec = gp(gp(entitySpec(ctx), "op"), opname)
+    let opspec = opSpec(ctx, opname)
     if opspec.isAbsent {
       return
     }
@@ -284,6 +284,22 @@ public final class ValidateFeature: BaseFeature {
 
   private func entitySpec(_ ctx: Context) -> Value {
     gp(spec, entName(ctx))
+  }
+
+  // An operation's spec, and for a call that selects an action what that
+  // action's own route takes laid over it.
+  private func opSpec(_ ctx: Context, _ opname: String) -> Value {
+    let espec = entitySpec(ctx)
+    let plain = gp(gp(espec, "op"), opname)
+    guard let given = plain.asMap, let action = gp(gp(ctx.point, "select"), "$action").asString,
+      let own = gp(gp(gp(espec, "action"), opname), action).asMap else {
+      return plain
+    }
+    let laid = VMap(given.entries)
+    for (name, spec) in own.entries {
+      laid.entries[name] = spec
+    }
+    return .map(laid)
   }
 
   private func entName(_ ctx: Context) -> String {

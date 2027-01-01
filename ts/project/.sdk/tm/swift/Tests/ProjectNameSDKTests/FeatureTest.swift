@@ -3301,6 +3301,28 @@ final class FeatureFileTransferTest: XCTestCase {
     return (err: ctx.out["spec"].flatMap { $0 as? ProjectNameError }, invalid: seen.all)
   }
 
+  func testValidateHoldsAnActionToWhatItsOwnRouteTakes() {
+    if Fh.skipWithout("validate") { return }
+    let str = Value.string(FeatureFileTransferTest.str)
+    let f = ValidateFeature()
+    let h = Fh.make(nil, (f, nil))
+    f.spec = .map(vm(("doc", .map(vm(
+      ("op", .map(vm(("create", .map(vm((FeatureFileTransferTest.open, .bool(true)), ("title", str))))))),
+      ("action", .map(vm(("create", .map(vm(("publish", .map(vm(("title", .string("`$ANY`")),
+        ("shelf", str)))))))))))))))
+    for (action, given, lacks) in [("publish", "shelf", ""), ("publish", "title", "shelf"),
+      ("", "shelf", "title"), ("copy", "title", "")] {
+      let ctx = h.utility.makeContext(["opname": "create"], h.rootctx)
+      ctx.op = Operation(vm(("entity", .string("doc")), ("name", .string("create"))))
+      ctx.point = action.isEmpty ? VMap() : vm(("select", .map(vm(("$action", .string(action))))))
+      ctx.reqdata = vm((given, .string("a")))
+      f.preSpec(ctx)
+      let said = (ctx.out["spec"] as? ProjectNameError)?.message
+      XCTAssertEqual(said == nil, lacks.isEmpty, "\(action) given \(given)")
+      XCTAssertTrue(said?.contains("field " + lacks) != false, said ?? "")
+    }
+  }
+
   func testValidateChecksABinaryFieldAsFileContent() {
     if Fh.skipWithout("validate") { return }
     XCTAssertNil(FeatureFileTransferTest.validated(.nat(BinarySource.bytes("x"))).err)
