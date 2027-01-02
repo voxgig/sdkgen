@@ -8927,6 +8927,10 @@ These faults are gone as well:
   Java 19 and later. The HTTP client of an older Java adds one by itself.
 - In `kotlin`, a `progress` callback that throws a checked exception, such as
   an `IOException`, does not end the transfer.
+- In `scala`, `save()` works where Java cannot name the mount of its
+  destination, as in some containers. It failed with `binary_path_refused`.
+- In `scala`, the caller's signal ends a call whose `system.fetch` is still
+  running. The call waited for that function to return.
 - In `rb`, on a Ruby whose `uri` library is older than 0.13.2, a redirect or a
   page link that begins with `//` goes to the usual port of the host that it
   names. It kept the API's own port, and the user name and password of the
