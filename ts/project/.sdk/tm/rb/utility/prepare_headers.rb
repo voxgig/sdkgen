@@ -183,10 +183,10 @@ module ProjectNameUtilities
       (given.call(query) + path_query(path).map(&:first)).map { |name| placed("query", name) }
   end
 
-  # The names a call passes itself: in its headers, in the header and cookie
-  # arguments its operation declares, and in the query of a direct call or of
-  # the path. A query argument gives way to the client's credential: the types
-  # name it, so a call may pass a placeholder there.
+  # The names a call passes itself: in its headers, its declared header and
+  # cookie arguments, the query of a direct call or of the path, and the headers
+  # that its link states. A query argument gives way to the client's credential:
+  # the types name it, so a call may pass a placeholder there.
   # @param ctx [ProjectNameContext]
   # @return [Array<String>]
   def self.own_names(ctx)
@@ -194,7 +194,8 @@ module ProjectNameUtilities
     direct = (ctx.respond_to?(:out) && ctx.out.is_a?(Hash) ? ctx.out["direct"] : nil) || {}
     carried_args(ctx, "header").map { |_name, wire, _val| placed("header", wire) } +
       cookie_names(cookie_keep(cookies.join(";"), [])) +
-      names_in(call_headers(ctx), direct["query"], direct["path"] || ProjectNameStruct.getprop(ctx.point, "orig"))
+      names_in(call_headers(ctx), direct["query"], direct["path"] || ProjectNameStruct.getprop(ctx.point, "orig")) +
+      names_in(direct["headers"], nil, nil)
   end
 
   # @param ctx [ProjectNameContext]

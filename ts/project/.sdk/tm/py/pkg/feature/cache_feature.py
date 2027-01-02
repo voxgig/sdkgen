@@ -14,7 +14,7 @@ from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.core.helpers import copy_value
 from projectname_sdk.utility.media import TextJson, has_body, header_value, is_json_media, json_text
 from projectname_sdk.utility.origin import bare_of
-from projectname_sdk.utility.plain import header_text
+from projectname_sdk.utility.plain import digits_number, header_text
 from projectname_sdk.utility.transfer import cancel_body
 
 
@@ -302,7 +302,7 @@ def cache_lifetime(headers, ttl):
             return 0
         age = MAX_AGE.match(directive)
         if age is not None:
-            life = min(life, int(age.group(1)) * 1000)
+            life = min(life, digits_number(age.group(1)) * 1000)
     return life
 
 

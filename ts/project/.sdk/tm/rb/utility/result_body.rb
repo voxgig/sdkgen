@@ -243,7 +243,8 @@ module ProjectNameUtilities
 
   BODY_PREVIEW_LENGTH = 160
 
-  # A body's first `max` bytes as text; the rest is never read.
+  # A body's first `max` bytes as text; the rest is never read, nor anything
+  # after a read that fails.
   BoundedText = ->(response, max) {
     source = response.stream.nil? ? response.body : response.stream
     return source.b.byteslice(0, max) if source.is_a?(String)
@@ -251,13 +252,13 @@ module ProjectNameUtilities
     unless source.nil?
       each = source.respond_to?(:each) ? source.to_enum(:each) : nil
       if each.nil? && source.respond_to?(:read)
-        out << source.read(max).to_s.b
+        out << (source.read(max) rescue nil).to_s.b
       elsif !each.nil?
         loop do
           break if max <= out.bytesize
           chunk = begin
             each.next
-          rescue StopIteration
+          rescue StandardError
             break
           end
           out << ProjectNameUtilities.to_bytes(chunk)
@@ -305,6 +306,20 @@ module ProjectNameUtilities
       ctx.make_error("response_content_type", "response: expected JSON, got #{ctype} (#{detail})")
     end
   }
+
+  # What an answer that carries no file says of it: the start of a text body,
+  # and none of any other.
+  # @param ctx [ProjectNameContext]
+  # @param response [ProjectNameResponse]
+  # @return [String]
+  def self.answer_detail(ctx, response)
+    type = header_value(response.headers, "content-type")
+    quoted = !binary_response?(nil, type)
+    text = quoted ? BoundedText.call(response, ERROR_BODY_MAX) : ""
+    cancel_body(response) unless quoted
+    shown = BodyPreview.call(ctx, text)
+    "HTTP #{response.status}, content-type #{type.empty? ? 'none' : type}#{shown.empty? ? '' : ", body: #{shown}"}"
+  end
 
   # What a transport's json raised, as a call reports it.
   # @param ctx [ProjectNameContext]

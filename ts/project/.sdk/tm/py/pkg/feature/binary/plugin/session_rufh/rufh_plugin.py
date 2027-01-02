@@ -11,6 +11,7 @@ import re
 
 from projectname_sdk.feature.binary.BinarySession import reading
 from projectname_sdk.utility.media import header_value
+from projectname_sdk.utility.plain import digits_number
 from projectname_sdk.utility.transfer import MAX_SAFE_INTEGER, header_integer
 
 
@@ -103,8 +104,9 @@ class _RufhPlugin:
     def limit_of(self, headers):
         for item in header_value(headers, "upload-limit").split(","):
             m = _LIMIT.fullmatch(item)
-            if m is not None and 0 < int(m.group(1)) <= MAX_SAFE_INTEGER:
-                return int(m.group(1))
+            most = 0 if m is None else digits_number(m.group(1))
+            if 0 < most <= MAX_SAFE_INTEGER:
+                return most
         return None
 
 

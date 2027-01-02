@@ -25,9 +25,9 @@ trait BinarySupport
         'idempotency-key', 'repr-digest', 'traceparent', 'user-agent', 'x-client-id', 'x-request-id',
         'x-span-id', 'x-trace-id'];
 
-    // The client's own secrets: its credential's values, what a refresh buys, and one in a header.
+    // The client's own secrets: its credential's values, what a refresh brings, and one in a header.
     protected const CANARY = 'canary-t7Yh3Kq9';
-    protected const SECRETS = ['cred-t5Rw8Zp1', 'cred-u6Sx9Aq2', 'cred-bought-m3Nj7', self::CANARY];
+    protected const SECRETS = ['cred-t5Rw8Zp1', 'cred-u6Sx9Aq2', 'cred-access-m3Nj7', self::CANARY];
 
     protected static array $dirs = [];
     protected static ?ProjectNameSDK $probe = null;

@@ -25,6 +25,17 @@ module ProjectNameUtilities
 
     utility.transform_response.call(ctx)
 
+    # A transfer that goes on from what this answer holds, such as a link.
+    answered = (ProjectNameUtilities.call_transfer(ctx) || {})["answered"]
+    if result.err.nil? && answered.respond_to?(:call)
+      begin
+        answered.call(ctx)
+      rescue StandardError => e
+        aborted = ProjectNameUtilities.binary_cancelled?(ctx)
+        result.err = aborted ? ctx.make_error("request_aborted", "request aborted") : e
+      end
+    end
+
     result.ok = true if result.err.nil?
     ctx.ctrl.explain["result"] = result if ctx.ctrl.explain
 

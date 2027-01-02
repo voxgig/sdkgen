@@ -206,6 +206,14 @@ function linkSlots(sessions: string[] = []): LinkSlot[] {
 }
 
 
+// The first of these slots that takes a file of any size at its own endpoint, by no link.
+function takesAny(slots: Slot[]): Slot | undefined {
+  const linked = has('indirect') ? linkSlots(['graph', 'google', 'ietf', 'tus']) : []
+  return slots.find(({ entity, slot }) => !linked.some((one) =>
+    'write' === one.way && entity === one.entity && slot === one.slot))
+}
+
+
 // The operations that move the slot's bytes themselves, each with the type it declares.
 function directWays(entity: string, slot: string, way: string): { op: string, media?: string }[] {
   const side = 'read' === way ? 'response' : 'body'
@@ -350,7 +358,7 @@ const inFuture = (ms: number) => new Date(Date.now() + ms).toISOString()
 
 // The credential the client's scheme sends, as the scheme places it.
 const AUTH = null != atHome(CONFIG.options)?.auth
-const SECRETS = ['cred-t5Rw8Zp1', 'cred-u6Sx9Aq2', 'cred-bought-m3Nj7', CANARY]
+const SECRETS = ['cred-t5Rw8Zp1', 'cred-u6Sx9Aq2', 'cred-access-m3Nj7', CANARY]
 
 function credentialed(extra: any = {}): any {
   const opts: any = AUTH ? credential(SECRETS[0], SECRETS[1]) : {}
@@ -458,6 +466,7 @@ export {
   signature,
   stating,
   strange,
+  takesAny,
   tmpdir,
   TRANSFER_HEADERS,
   turnedOn,

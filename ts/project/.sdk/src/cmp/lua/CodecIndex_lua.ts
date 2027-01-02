@@ -1,6 +1,6 @@
 import {
   cmp, File, Folder, Content,
-  codecsUsed,
+  codecsUsed, linkedSlotOptions,
 } from '@voxgig/sdkgen'
 
 import { luaPackage } from './utility_lua'
@@ -10,9 +10,10 @@ import { luaPackage } from './utility_lua'
 // points use, so the index naming them is written per model.
 const CodecIndex = cmp(function CodecIndex(props: any) {
   const { model } = props.ctx$
+  const { target } = props
 
   const own = luaPackage(model)
-  const used = codecsUsed(model)
+  const used = codecsUsed(model, linkedSlotOptions(model, target))
 
   const requires: string[] = []
   const entries: string[] = []

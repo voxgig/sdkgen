@@ -327,7 +327,7 @@ sub option_index {
   return if @ENTRIES;
   my $option = option_table();
   require(Cwd::abs_path("$DIR/../config.pm")) unless ProjectNameConfig->can('make_config');
-  my $config = ProjectNameConfig::make_config();
+  my $config = ProjectNameConfig::shared_config();
   my ($sets, $schemes) = ($config->{sets}, $config->{schemes});
   @BOUND = 'ARRAY' eq ref $sets && 'HASH' eq ref $sets->[0] ? set_ids($sets->[0])
     : slot_ids('ARRAY' eq ref $schemes ? $schemes->[0] : undef);
@@ -673,12 +673,15 @@ sub walk {
   return $node;
 }
 
+# The name of the set that options choose, by those options: a client says it.
+my %CHOSEN;
+
 # The set a client of these options (at their paths) uses, and the scheme of
 # a set of one. A set is chosen by the values its schemes' slots hold too.
 sub set_of {
   my ($opts) = @_;
   $opts = {} unless 'HASH' eq ref $opts;
-  my $sets = ProjectNameConfig::make_config()->{sets} // [];
+  my $sets = ProjectNameConfig::shared_config()->{sets} // [];
   my %seen;
   my @ids = grep { defined $_ && !ref $_ && !$seen{$_}++ } ('auth.active', 'auth.scheme', 'server.name', 'base',
     map { values %{ 'HASH' eq ref $_->{slot} ? $_->{slot} : {} } }
@@ -688,7 +691,10 @@ sub set_of {
     my $val = walk($opts, path_of($id));
     place($scope, path_of($id), $val) if defined $val;
   }
-  my $name = walk(ProjectNameSDK->test(undef, $scope)->options(), path_of('auth.scheme'));
+  my $asked = Voxgig::Struct::jsonify($scope, { indent => 0 });
+  $CHOSEN{$asked} = walk(ProjectNameSDK->test(undef, $scope)->options(), path_of('auth.scheme'))
+    unless exists $CHOSEN{$asked};
+  my $name = $CHOSEN{$asked};
   return undef unless defined $name;
   my ($set) = grep { 'HASH' eq ref $_ && ($_->{name} // '') eq $name } @$sets;
   return $set;
@@ -699,7 +705,7 @@ sub scheme_of {
   my $schemes = defined $set && 'ARRAY' eq ref $set->{scheme} ? $set->{scheme} : [];
   return undef unless 1 == @$schemes;
   my ($scheme) = grep { 'HASH' eq ref $_ && ($_->{name} // '') eq ($schemes->[0]{name} // '') }
-    @{ ProjectNameConfig::make_config()->{schemes} // [] };
+    @{ ProjectNameConfig::shared_config()->{schemes} // [] };
   return $scheme;
 }
 
@@ -744,7 +750,7 @@ sub keyed {
   my ($opts, $kinds) = @_;
   $opts = {} unless 'HASH' eq ref $opts;
   my %kind = map { ($_ => 1) } @{ $kinds // PLACING };
-  my $config = ProjectNameConfig::make_config();
+  my $config = ProjectNameConfig::shared_config();
   my $schemes = $config->{schemes} // [];
   my $set = set_of($opts);
   return $opts unless defined $set;
@@ -797,7 +803,7 @@ use constant UNRAW => 'this SDK declares no scheme sending a key as given where 
 sub signed {
   my ($opts) = @_;
   $opts = {} unless 'HASH' eq ref $opts;
-  my $features = ProjectNameConfig::make_config()->{feature};
+  my $features = ProjectNameConfig::shared_config()->{feature};
   return $opts unless 'HASH' eq ref $features && defined $features->{hmac} && signs($opts);
   my %feature = ('HASH' eq ref $opts->{feature} ? %{ $opts->{feature} } : ());
   my %hmac = ('HASH' eq ref $feature{hmac} ? %{ $feature{hmac} } : (), 'active' => 1);

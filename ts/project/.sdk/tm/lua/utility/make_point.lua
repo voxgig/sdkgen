@@ -153,24 +153,33 @@ local function select_point(ctx)
   local op = ctx.op
 
   local allow_op = optionmod.option(ctx, optionmod.DERIVED.allowop)
-  local admitted = false
-  for _, key in ipairs(op_key.op_keys(ctx)) do
-    if optionmod.allows(allow_op, key) then
-      admitted = true
-      break
+  for _, held in ipairs(op_key.ops_held(ctx)) do
+    local admitted = false
+    for _, key in ipairs(op_key.op_keys(ctx, held)) do
+      admitted = admitted or optionmod.allows(allow_op, key)
     end
-  end
-  if not admitted then
-    local action = op_key.op_action(ctx)
-    return nil, ctx:make_error("point_op_allow",
-      'Operation "' .. op.name .. (action == nil and "" or ":" .. action) ..
-      '" not allowed by SDK option ' .. optionmod.OPTION["allow.op"].path .. ' value: "' ..
-      optionmod.listed(optionmod.option(ctx, optionmod.OPTION["allow.op"])) .. '"')
+    if not admitted then
+      return nil, ctx:make_error("point_op_allow",
+        'Operation "' .. held.op .. (held.action == nil and "" or ":" .. held.action) ..
+        '" not allowed by SDK option ' .. optionmod.OPTION["allow.op"].path .. ' value: "' ..
+        optionmod.listed(optionmod.option(ctx, optionmod.OPTION["allow.op"])) .. '"')
+    end
   end
 
   if #op.points == 0 then
     return nil, ctx:make_error("point_no_points",
       'Operation "' .. op.name .. '" has no endpoint definitions.')
+  end
+
+  local transfer = type(ctx.transfer) == "table" and ctx.transfer or {}
+  local points = op.points
+  if transfer.linking ~= nil then
+    points = {}
+    for _, cand in ipairs(op.points) do
+      if transfer.linking(cand) then
+        points[#points + 1] = cand
+      end
+    end
   end
 
   local reqselector, selector
@@ -184,17 +193,17 @@ local function select_point(ctx)
 
   -- A lone point still needs the call's action to agree with its own; the
   -- selection below refuses a mismatch either way.
-  if #op.points == 1 and
+  if #points == 1 and
       vs.getprop(reqselector, "$action") ==
-        vs.getprop(vs.getprop(op.points[1], "select"), "$action") then
-    ctx.point = op.points[1]
+        vs.getprop(vs.getprop(points[1], "select"), "$action") then
+    ctx.point = points[1]
   else
     -- Of the points the call satisfies, the one whose path it names most
     -- closely; the first of equals.
     local point = nil
     local best = -1
-    for i = 1, #op.points do
-      local cand = op.points[i]
+    for i = 1, #points do
+      local cand = points[i]
       local select_def = helpers.to_map(vs.getprop(cand, "select"))
       local found = true
 
@@ -232,6 +241,9 @@ local function select_point(ctx)
     -- nothing matches — fall back to the entity's own route rather than
     -- whichever point came last.
     if not matched then
+      -- A link that a record or a token holds needs no request, so no route.
+      local held = transfer.held
+
       -- A request naming an action reaches here only because that action's
       -- own point failed its exist test, so it is unbuildable whatever we
       -- pick. Refuse it BEFORE choosing a fallback: the guard below compares
@@ -242,10 +254,14 @@ local function select_point(ctx)
         unmatched_action = vs.getprop(reqselector, "$action")
       end
       local acting = {}
-      for _, cand in ipairs(unmatched_action ~= nil and op.points or {}) do
+      for _, cand in ipairs(unmatched_action ~= nil and points or {}) do
         if unmatched_action == vs.getprop(vs.getprop(cand, "select"), "$action") then
           acting[#acting + 1] = cand
         end
+      end
+      if #acting > 0 and held then
+        ctx.point = acting[1]
+        return ctx.point, nil
       end
       if #acting > 0 then
         local missing, seen = {}, {}
@@ -273,8 +289,8 @@ local function select_point(ctx)
       -- A call without an action falls back to a point without one, as
       -- generation does, and only to a route the call can fill.
       local plain = {}
-      for i = 1, #op.points do
-        local cand = op.points[i]
+      for i = 1, #points do
+        local cand = points[i]
         if vs.getprop(helpers.to_map(vs.getprop(cand, "select")), "$action") == nil then
           plain[#plain + 1] = cand
         end
@@ -286,7 +302,7 @@ local function select_point(ctx)
       end
       local fillable = {}
       for _, cand in ipairs(plain) do
-        if #unfilled(ctx, cand) == 0 then
+        if held or #unfilled(ctx, cand) == 0 then
           fillable[#fillable + 1] = cand
         end
       end

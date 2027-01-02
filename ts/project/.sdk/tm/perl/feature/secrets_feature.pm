@@ -453,7 +453,9 @@ sub transport {
 
   # A call that passes the client's one credential itself needs nothing
   # resolved or refreshed for it.
-  my @own = ProjectNameUtilities::own_names($ctx);
+  my $transfer = ProjectNameUtilities::transfer_of($ctx, $fetchdef);
+  my $names = ref $transfer eq 'HASH' ? $transfer->{names} : undef;
+  my @own = $names ? @$names : ProjectNameUtilities::own_names($ctx);
   my $owned = defined $self->{target} && $self->_owns(\@own, $self->{target});
   if (!defined $self->{initerr} && $self->{lone} && $owned) {
     ProjectNameUtilities::register_query($self->{ctx}, $url);

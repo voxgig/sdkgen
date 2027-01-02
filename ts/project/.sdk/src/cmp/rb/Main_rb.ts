@@ -7,6 +7,7 @@ import {
   inactiveFeatureExcludes,
   pluginExcludes,
   codecExcludes,
+  linkedSlotOptions,
   stationLibrary,
   targetFeatures,
   TEST_CONTROL_EXCLUDE,
@@ -60,7 +61,7 @@ const Main = cmp(async function Main(props: any) {
     // plugin group, whose `path` entries are relative to this Copy's root.
     exclude: [LICENSE_EXCLUDE, /src\//, TEST_CONTROL_EXCLUDE,
       ...inactiveFeatureExcludes(props.ctx$, target), ...pluginExcludes(model),
-      ...codecExcludes(model)],
+      ...codecExcludes(model, linkedSlotOptions(model, target))],
     replace: {
       ...props.ctx$.stdrep,
       ...ownLibraries(model),

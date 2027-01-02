@@ -631,6 +631,28 @@ func TestFeatureTimeout(t *testing.T) {
 		}
 	})
 
+	t.Run("a-deadline-ends-the-retry-beneath-it", func(t *testing.T) {
+		fhSkipWithout(t, "retry")
+		var asked int64
+		server := func(ctx *sdk.Context, url string, fetchdef map[string]any) (any, error) {
+			atomic.AddInt64(&asked, 1)
+			select {
+			case <-fetchdef["signal"].(context.Context).Done():
+			case <-time.After(5 * time.Second):
+			}
+			return nil, errors.New("the request was ended")
+		}
+		h := fhMake(server, fhF(feat.NewRetryFeature(), map[string]any{"minDelay": 1}),
+			fhF(feat.NewTimeoutFeature(), map[string]any{"ms": 30}))
+		if res := h.op(fhOpSpec{op: "load"}); fhErrCode(res.err) != "timeout" {
+			t.Errorf("expected timeout error, got %v", res.err)
+		}
+		time.Sleep(100 * time.Millisecond)
+		if n := atomic.LoadInt64(&asked); 1 != n {
+			t.Errorf("expected 1 request, got %d", n)
+		}
+	})
+
 	t.Run("fast-request-passes", func(t *testing.T) {
 		h := fhMake(nil, fhF(feat.NewTimeoutFeature(), map[string]any{"ms": 1000}))
 		if res := h.op(fhOpSpec{op: "load"}); !res.ok {

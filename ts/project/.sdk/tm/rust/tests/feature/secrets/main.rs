@@ -1651,7 +1651,7 @@ fn a_refused_stream_goes_out_again_from_a_fresh_copy_or_not_at_all() {
     assert_eq!(once, "binary_source_spent FILE 2");
     assert!(failed.contains("(status 401)"), "{}", failed);
     client.direct(jo(vec![("path", Value::str("/thing"))])).expect("direct");
-    assert_eq!(wire.token().len(), 2, "the next call buys no token");
+    assert_eq!(wire.token().len(), 2, "the next call refreshes no token");
     credential_is(call_auth(&wire.api(), 1), "ACCESS02");
 
     assert_eq!(sent(None).0, "200 none,none 2");

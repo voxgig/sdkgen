@@ -411,6 +411,36 @@ class ProjectNameOriginTest < Minitest::Test
       "with a base, the URL direct() was given is the API's"
   end
 
+  # --- a reference against the URL it was read at -------------------------------
+
+  def test_joined
+    [
+      ["https://api.example.test:8443/a/b?c=1", "//files.example.test/x", "https://files.example.test/x"],
+      ["https://user:pw@api.example.test/a/b", "//files.example.test/x", "https://files.example.test/x"],
+      ["http://user:pw@api.example.test:8080/a", "//files.example.test:99/x", "http://files.example.test:99/x"],
+      ["https://api.example.test:8443/a/b?c=1", "/path", "https://api.example.test:8443/path"],
+      ["https://api.example.test:8443/a/b?c=1", "?q=1", "https://api.example.test:8443/a/b?q=1"],
+      ["https://api.example.test:8443/a/b?c=1", "x/y", "https://api.example.test:8443/a/x/y"],
+      ["https://user:pw@api.example.test:8443/a", "https://other.example.test/z", "https://other.example.test/z"],
+      ["https://api.example.test:8443/a", "///x", "https://api.example.test:8443/x"],
+    ].each do |base, reference, whole|
+      assert_equal whole, ProjectNameUtilities.joined(base, reference).to_s, "#{reference} at #{base}"
+      assert_equal whole, ProjectNameUtilities.joined(URI.parse(base), reference).to_s, "#{reference} at #{base}"
+    end
+  end
+
+  def test_redirect_to_a_host_alone
+    sent = []
+    fetch = lambda do |url, _fetchdef|
+      sent << url
+      [self.class.response(1 == sent.length ? 302 : 200, { "location" => "//files.example.test/landed" }), nil]
+    end
+    from = "https://user:pw@api.example.test:8443/x"
+    res, err = ProjectNameUtilities.follow_redirects(stack.ctx, fetch, from, { "method" => "GET", "headers" => {} })
+    ok("moved", res, err)
+    assert_equal [from, "https://files.example.test/landed"], sent
+  end
+
   def test_trust_holds
     s = stack(options: { "base" => "https://api.example.test" })
     api, files, moved = "https://api.example.test/x", "https://files.example.test/f", "https://eu.example.test/x"

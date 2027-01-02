@@ -25,14 +25,51 @@ function M.op_action(ctx)
 end
 
 
+---@param val any
+---@return string?
+local function part(val)
+  return type(val) == "string" and val ~= "" and val or nil
+end
+
+
+-- The operation a call runs, as `op` and `action`.
+---@param ctx ProjectNameContext
+---@return table
+function M.op_called(ctx)
+  local op = ctx ~= nil and helpers.to_map(ctx.op) or {}
+  return { op = part(op.name) or "_", action = M.op_action(ctx) }
+end
+
+
+-- A file that a link moves is filed as its slot's own operation.
+---@param ctx ProjectNameContext
+---@return table
+function M.op_filed(ctx)
+  local transfer = ctx ~= nil and ctx.transfer or nil
+  local filed = type(transfer) == "table" and transfer.filed or nil
+  if type(filed) == "table" and part(filed.op) ~= nil then
+    return { op = filed.op, action = part(filed.action) }
+  end
+  return M.op_called(ctx)
+end
+
+
+---@param ctx ProjectNameContext
+---@return table[]
+function M.ops_held(ctx)
+  return { M.op_called(ctx), M.op_filed(ctx) }
+end
+
+
 -- The keys an operation is looked up and filed by, most specific first:
 -- `<entity>.<op>:<action>`, `<entity>.<op>`, `<op>`, `*`.
 ---@param ctx ProjectNameContext
+---@param filed table?
 ---@return string[]
-function M.op_keys(ctx)
+function M.op_keys(ctx, filed)
+  filed = filed or M.op_called(ctx)
   local op = ctx ~= nil and helpers.to_map(ctx.op) or {}
-  local name = (type(op.name) == "string" and op.name ~= "") and op.name or "_"
-  local entity = (type(op.entity) == "string" and op.entity ~= "") and op.entity or nil
+  local entity = part(op.entity)
   if entity == nil and ctx ~= nil and ctx.entity ~= nil then
     if type(ctx.entity.get_name) == "function" then
       entity = ctx.entity:get_name()
@@ -43,12 +80,11 @@ function M.op_keys(ctx)
       entity = nil
     end
   end
-  local base = (entity or "_") .. "." .. name
-  local action = M.op_action(ctx)
-  if action == nil then
-    return { base, name, "*" }
+  local base = (entity or "_") .. "." .. filed.op
+  if filed.action == nil then
+    return { base, filed.op, "*" }
   end
-  return { base .. ":" .. action, base, name, "*" }
+  return { base .. ":" .. filed.action, base, filed.op, "*" }
 end
 
 
@@ -58,8 +94,8 @@ end
 ---@param ctx ProjectNameContext
 ---@return string
 function M.op_file_key(ctx)
-  local keys = M.op_keys(ctx)
-  local action = M.op_action(ctx)
+  local filed = M.op_filed(ctx)
+  local keys, action = M.op_keys(ctx, filed), filed.action
   if action == nil then
     return keys[1]
   end

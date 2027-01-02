@@ -20,7 +20,7 @@ const IDEMPOTENT = ['GET', 'HEAD', 'OPTIONS', 'PUT', 'DELETE', 'TRACE']
 
 const NULL_BODY_STATUS = [101, 103, 204, 205, 304]
 
-const TIMED: WeakSet<object> = new WeakSet()
+const TIMED: WeakMap<object, (clock: TransferClock) => void> = new WeakMap()
 
 
 // The transfer record a request carries: the fetch definition's mark, else
@@ -418,7 +418,8 @@ async function cancelBody(res: any): Promise<void> {
 
 
 // Each chunk that passes is a byte moved; a lapse fails the read waiting on it.
-// `waiting` brackets each read, where only a pending read is timed.
+// `waiting` brackets each read, where only a pending read is timed. Without it,
+// nothing is read ahead: a request's body waits for its connection.
 function ticking(source: any, moved: () => void, lapse: Promise<never>, stopped: () => any,
   done?: () => void, waiting?: (pending: boolean) => void): ReadableStream<Uint8Array> {
   let reader: any
@@ -460,7 +461,7 @@ function ticking(source: any, moved: () => void, lapse: Promise<never>, stopped:
       await (reader ? reader.cancel(reason) : null != iterator ? iterator.return?.() :
         letGo(source, reason))?.catch?.(() => undefined)
     },
-  })
+  }, { highWaterMark: null == waiting ? 0 : 1 })
 }
 
 
@@ -516,17 +517,31 @@ async function replayed(source: any, max: number, lapse: Promise<any>):
 }
 
 
+const PIECE = 65536
+const MAX_TIMER = 2147483647
+
+type TransferClock = { moved?: () => void }
+
+
+function unseenPieces(transfer: any, body: any): number {
+  return null == body || isStream(body) ? 0 :
+    Math.ceil(Number(transfer?.total ?? body.size ?? body.byteLength ?? body.length ?? 0) / PIECE)
+}
+
+
 // Runs one exchange of a file transfer under its connect and idle limits:
 // connect until the first byte moves either way, then idle between bytes
 // sent and while a read of the response body waits on the network, never
-// while the reader has not asked for more. Each expiry aborts the exchange
-// and fails it with `timeout`.
+// while the reader has not asked for more. Without a `clock` nothing tells
+// how far a body held in memory gets, so the time its bytes may take counts.
 async function timedTransfer(
-  ctx: any, fetchdef: any, send: (def: any) => Promise<any>
+  ctx: any, fetchdef: any, send: (def: any) => Promise<any>, clock?: TransferClock
 ): Promise<any> {
   const { connect, idle } = transferLimits(ctx)
-  if (TIMED.has(fetchdef) || (0 >= connect && 0 >= idle) ||
+  const running = TIMED.get(fetchdef)
+  if (null != running || (0 >= connect && 0 >= idle) ||
     'function' !== typeof (globalThis as any).AbortController) {
+    null != clock && running?.(clock)
     return send(fetchdef)
   }
 
@@ -543,7 +558,7 @@ async function timedTransfer(
   const lapse = new Promise<never>((_resolve, reject) => { fail = reject })
   lapse.catch(() => undefined)
 
-  const arm = (kind: 'connect' | 'idle') => {
+  const arm = (kind: 'connect' | 'idle', times = 1, more = 0) => {
     clearTimeout(timer)
     const ms = 'connect' === kind ? connect : idle
     if (null == expired && 0 < ms) {
@@ -551,11 +566,12 @@ async function timedTransfer(
         expired = timeoutError(ctx, kind, ms)
         controller.abort(expired)
         fail(expired)
-      }, ms)
+      }, Math.min(ms * times + more, MAX_TIMER))
       timer?.unref?.()
     }
   }
-  const moved = () => arm('idle')
+  let answered = false
+  const moved = () => answered ? undefined : arm('idle')
   const stopped = () => expired
   const settle = () => {
     clearTimeout(timer)
@@ -569,9 +585,15 @@ async function timedTransfer(
   if ('function' === typeof fetchdef.reopen) {
     def.reopen = () => ticking(fetchdef.reopen(), moved, lapse, stopped)
   }
-  TIMED.add(def)
+  // The transport may sit below another clock's start: it tells that one then.
+  const hear = (teller: TransferClock) => {
+    teller.moved = moved
+    arm('connect')
+  }
+  TIMED.set(def, hear)
 
-  arm('connect')
+  const unseen = unseenPieces(transferOf(ctx, fetchdef), def.body)
+  null != clock ? hear(clock) : 0 < unseen ? arm('idle', unseen, connect) : arm('connect')
   let sent: any
   let res: any
   try {
@@ -597,6 +619,7 @@ async function timedTransfer(
     settle()
     return res
   }
+  answered = true
   clearTimeout(timer)
 
   const raw = res.stream ?? res.body
@@ -747,7 +770,10 @@ function faultyBody(ctx: any, raw: any, apply: Record<string, any>, sleep: (ms: 
 }
 
 
+export type { TransferClock }
+
 export {
+  PIECE,
   TRANSFER_CONNECT,
   answeredFile,
   bodyFailure,

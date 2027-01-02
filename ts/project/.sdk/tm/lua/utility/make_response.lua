@@ -1,5 +1,8 @@
 -- ProjectName SDK utility: make_response
 
+local Control = require("core.control")
+local transfermod = require("utility.transfer")
+
 ---@param ctx ProjectNameContext
 ---@return ProjectNameResponse?
 ---@return ProjectNameError?
@@ -38,6 +41,16 @@ local function make_response_util(ctx)
   utility.graphql_errors(ctx)
 
   utility.transform_response(ctx)
+
+  -- A transfer that goes on from what this answer holds, such as a link.
+  local transfer = transfermod.call_transfer(ctx) or {}
+  if result.err == nil and type(transfer.answered) == "function" then
+    local ok, err = pcall(transfer.answered, ctx)
+    if not ok then
+      result.err = Control.cancelled(ctx.ctrl.signal)
+        and ctx:make_error("request_aborted", "request aborted") or err
+    end
+  end
 
   if result.err == nil then
     result.ok = true

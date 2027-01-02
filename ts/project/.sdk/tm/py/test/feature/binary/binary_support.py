@@ -248,6 +248,13 @@ def link_slots(sessions=()):
     return out
 
 
+# The first of these slots that takes a file of any size at its own endpoint, by no link.
+def takes_any(slots):
+    linked = [(one["entity"], one["slot"]) for one in link_slots(("graph", "google", "ietf", "tus"))
+              if "write" == one["way"]] if has("indirect") else []
+    return next((slot for slot in slots if (slot["entity"], slot["slot"]) not in linked), None)
+
+
 # The operations that move the slot's bytes themselves.
 def direct_ops(ref):
     side, ops = ("response", ("load",)) if "read" == ref["way"] else ("body", ("create", "update", "patch"))
@@ -279,7 +286,7 @@ def signature(n):
 
 # The credential the client's scheme sends, as the scheme places it.
 CANARY = "canary-t7Yh3Kq9"
-SECRETS = ("cred-t5Rw8Zp1", "cred-u6Sx9Aq2", "cred-bought-m3Nj7", CANARY)
+SECRETS = ("cred-t5Rw8Zp1", "cred-u6Sx9Aq2", "cred-access-m3Nj7", CANARY)
 BASIC = base64.b64encode((SECRETS[0] + ":" + SECRETS[1]).encode()).decode()
 AUTH = (at_home(CONFIG.get("options") or {}) or {}).get("auth") is not None
 

@@ -255,21 +255,16 @@ function CostFeature:_finish(ctx, done)
   end
 
   local entity = "_"
-  local opname = "_"
-  if ctx.op ~= nil then
-    if type(ctx.op.entity) == "string" and ctx.op.entity ~= "" then
-      entity = ctx.op.entity
-    end
-    if type(ctx.op.name) == "string" and ctx.op.name ~= "" then
-      opname = ctx.op.name
-    end
+  if ctx.op ~= nil and type(ctx.op.entity) == "string" and ctx.op.entity ~= "" then
+    entity = ctx.op.entity
   end
 
+  local filed = op_key.op_filed(ctx)
   self:_commit(ctx, pending, {
     key = op_key.op_file_key(ctx),
     entity = entity,
-    op = opname,
-    action = op_key.op_action(ctx),
+    op = filed.op,
+    action = filed.action,
   })
 end
 
@@ -342,7 +337,8 @@ end
 function CostFeature:_price(ctx, res, url)
   local header = self.options["header"]
   local answered = type(res) == "table" and type(res.url) == "string" and res.url ~= "" and res.url or url
-  local foreign = originmod.url_origin(answered) ~= nil and not originmod.api_origin(ctx, answered)
+  local foreign = originmod.url_origin(answered) ~= nil
+    and not originmod.api_origin(ctx, answered, originmod.link_of(ctx))
   if type(header) == "string" and header ~= "" and not foreign then
     local v = self:_header(res, header)
     if v ~= nil then
