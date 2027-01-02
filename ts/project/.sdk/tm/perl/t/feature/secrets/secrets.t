@@ -1339,7 +1339,7 @@ SKIP: {
     ['binary_source_spent', ['FILE'], 2], 'exchange: a stream without one is sent once');
   like("$err", qr/\(status 401\)/, 'exchange: the error names the refusal');
   $sdk->direct({ 'path' => '/thing' });
-  is(scalar @{ token_calls($stub) }, 2, 'exchange: the next call buys no token');
+  is(scalar @{ token_calls($stub) }, 2, 'exchange: the next call refreshes no token');
   credential_is(api_calls($stub)->[1]{auth}, 'ACCESS02', 'exchange: and carries the new one');
 
   ($sdk, $stub, $bodies, $res) = $sent->();

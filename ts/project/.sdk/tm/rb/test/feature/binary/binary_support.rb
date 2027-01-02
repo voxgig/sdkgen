@@ -178,7 +178,7 @@ module ProjectNameBinarySupport
   CANARY = "canary-t7Yh3Kq9"
   # The credential the client's scheme sends, as the scheme places it.
   AUTH = !(Runner.at_home(CONFIG["options"] || {}) || {})["auth"].nil?
-  SECRETS = ["cred-t5Rw8Zp1", "cred-u6Sx9Aq2", "cred-bought-m3Nj7", CANARY].freeze
+  SECRETS = ["cred-t5Rw8Zp1", "cred-u6Sx9Aq2", "cred-access-m3Nj7", CANARY].freeze
   BASIC = ["#{SECRETS[0]}:#{SECRETS[1]}"].pack("m0")
 
   def self.credentialed(extra = {})

@@ -1213,18 +1213,18 @@ describe('binary: linked sessions', { skip: lacking('linked sessions', OFF) }, (
   })
 
   if (featured('secrets') && AUTH && undefined !== keyed({})) {
-    add('a refusal at a session elsewhere buys no token, and one that the API\'s buys does not go there', async () => {
+    add('a refusal at a session elsewhere refreshes no token, and one refreshed for the API does not go there', async () => {
       const token = json(200, { access_token: SECRETS[2] })
-      const bought = () => asked.filter((req) => '/token' === req.url).length
+      const refreshed = () => asked.filter((req) => '/token' === req.url).length
       const refresh = (statuses: number[]) => client(base, chunked({ attempts: 2 }),
         keyed(credentialed({ refresh: 'cred-w8Vz4Cs6' })), { ...turnedOn({ secrets: {
           exchange: { active: true, url: base + '/token', statuses } } }), ...unretried() })
       plan = { api: (req) => '/token' === req.url ? token : undefined, far: (_req, n) => 2 === n ? { status: 401 } : undefined }
       await (await opened(refresh([401]))).h.put(FILE)
-      deepStrictEqual([bought(), gets.map(said)], [0, [reading(), appends()[0], reading(), ...appends()]])
+      deepStrictEqual([refreshed(), gets.map(said)], [0, [reading(), appends()[0], reading(), ...appends()]])
       gets.forEach((req) => bare(req))
       if ('record' === current.kind) return
-      // The API's own refusal buys one before the link is had.
+      // The API's own refusal refreshes the token before the link is had.
       cleared()
       plan = { api: (req, n) => '/token' === req.url ? token : 1 === n ? { status: 401 } : undefined }
       const sdk = refresh([401])
@@ -1232,7 +1232,7 @@ describe('binary: linked sessions', { skip: lacking('linked sessions', OFF) }, (
       let kept: any
       await h.put(FILE, undefined, { progress: () => { kept = kept ?? h.token() } })
       await sdk.binary.abort(kept)
-      deepStrictEqual([bought(), gets.length], [1, 5])
+      deepStrictEqual([refreshed(), gets.length], [1, 5])
       gets.forEach((req) => bare(req))
     })
   }

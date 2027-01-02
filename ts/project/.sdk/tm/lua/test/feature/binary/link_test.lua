@@ -562,7 +562,7 @@ end)
 
 -- Where the client's own credential goes, a link's may as well, but not in a header that the
 -- client signs.
-add("read", "a refusal of the credential that a link states for itself buys no token", { "secrets" }, function(s)
+add("read", "a refusal of the credential that a link states for itself refreshes no token", { "secrets" }, function(s)
   local client = sdk.new(runner.at_path(support.credentialed({ base = s.api, path = { prefix = "", suffix = "" },
     feature = { binary = { active = true }, retry = support.featured("retry") and { active = false } or nil,
       secrets = { active = true, exchange = { active = true, url = s.api .. "/token", statuses = { 401 } } } },

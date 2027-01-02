@@ -434,7 +434,7 @@ def _(s):
     assert 1 == sent.names.count("x-canary")
 
 
-@READS.add("a link's own credential is sent as it states it, and its refusal buys no token", "secrets")
+@READS.add("a link's own credential is sent as it states it, and its refusal refreshes no token", "secrets")
 def _(s):
     if not AUTH:
         pytest.skip("this SDK declares no credential")
@@ -447,7 +447,7 @@ def _(s):
     client, secrets = ProjectNameSDK(own), (BASIC, *SECRETS[:2])
     # Where the client's own credential goes, a link's can as well.
     client.direct({"path": "/files/take"})
-    sent, bought = s.took[0], []
+    sent, refreshed = s.took[0], []
 
     def theirs(text):
         return functools.reduce(lambda at, secret: at.replace(secret, "cred-x9Kd2Lm5"), secrets, text)
@@ -457,14 +457,14 @@ def _(s):
 
     def hands(_n, at):
         if "/token" == at.path:
-            bought.append(at.path)
+            refreshed.append(at.path)
             return at.say(200, None, {"access_token": "cred-y1Le3Mn6"})
     s.states, s.hands = lambda _n: {"url": s.api + url, "headers": headers}, hands
     s.holds = lambda _n, at: at.say(401)
     _ent, h = s.on(client)
     s.clear()
     refused(h.bytes, "binary_link_expired")
-    assert ([], 1 + s.asks()) == (bought, len(s.took))
+    assert ([], 1 + s.asks()) == (refreshed, len(s.took))
     for req in s.took:
         assert url == req.url and headers == {name: req.headers.get(name) for name in headers}
         assert not any(secret in json.dumps(req.headers) for secret in secrets)

@@ -358,7 +358,7 @@ const inFuture = (ms: number) => new Date(Date.now() + ms).toISOString()
 
 // The credential the client's scheme sends, as the scheme places it.
 const AUTH = null != atHome(CONFIG.options)?.auth
-const SECRETS = ['cred-t5Rw8Zp1', 'cred-u6Sx9Aq2', 'cred-bought-m3Nj7', CANARY]
+const SECRETS = ['cred-t5Rw8Zp1', 'cred-u6Sx9Aq2', 'cred-access-m3Nj7', CANARY]
 
 function credentialed(extra: any = {}): any {
   const opts: any = AUTH ? credential(SECRETS[0], SECRETS[1]) : {}
