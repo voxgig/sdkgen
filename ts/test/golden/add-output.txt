@@ -22,7 +22,7 @@ src/cmp/c/PrepareAuth_c.ts e6f9eb8d5b7b
 src/cmp/c/ReadmeEntity_c.ts df252114fe3f
 src/cmp/c/ReadmeExamplesTest_c.ts 6243e4dfae2d
 src/cmp/c/ReadmeExplanation_c.ts 7190bfead84c
-src/cmp/c/ReadmeHowto_c.ts 6d438e09355e
+src/cmp/c/ReadmeHowto_c.ts 63b6c369fd14
 src/cmp/c/ReadmeInstall_c.ts 6a883fc7dd3d
 src/cmp/c/ReadmeIntro_c.ts fbf6f4645d7f
 src/cmp/c/ReadmeModel_c.ts d7a9de990d91
@@ -109,7 +109,7 @@ tm/c/utility/feature_hook.c cfcb3dae375e
 tm/c/utility/feature_init.c a09beb54a91a
 tm/c/utility/fetcher.c e9d36796f53b
 tm/c/utility/graphql.c cd3aec010c7a
-tm/c/utility/http.c 98037a605579
+tm/c/utility/http.c 8373a14eb3d5
 tm/c/utility/jsonparse.c b5c6184ff6be
 tm/c/utility/make_context.c 1ab52f590bf9
 tm/c/utility/make_error.c 22aa6a631b8e

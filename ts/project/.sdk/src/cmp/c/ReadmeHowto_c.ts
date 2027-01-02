@@ -22,7 +22,7 @@ const lit = (text: any): string => stringLiteral(LANG, String(text))
 // deciding to replace it.
 function transportText(model: any, target: any): string {
   const env = envName(model)
-  const proxy = null != targetFeatures(model, target).proxy
+  const { proxy, binary } = targetFeatures(model, target)
   // Each option named where the model sets it.
   const fetch = optionPath(model, 'system.fetch')
   const pin = optionPath(model, 'tls.fingerprint')
@@ -49,7 +49,9 @@ socket, one request per connection. It reads a response framed by
 \`Content-Length\`, by chunks or by the connection closing, gives up on an
 exchange 30 seconds after it starts to connect, refuses a response larger
 than 32 MiB, and follows no redirect. Looking up the host comes before those
-30 seconds, and is bounded by the system resolver alone. A failure to
+30 seconds, and is bounded by the system resolver alone.${binary ? `
+A file that moves through a handle has the limits of the \`binary\` feature in
+place of both bounds.` : ''} A failure to
 connect, send or read is a \`fetch_transport\` error. On Windows there is no
 default transport, and a request fails with \`fetch_no_transport\`${null == fetch ? '.' : `:
 supply \`options.${fetch}\`, described next.`}
