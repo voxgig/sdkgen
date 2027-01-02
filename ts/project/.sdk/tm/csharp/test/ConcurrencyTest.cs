@@ -56,13 +56,13 @@ public class ConcurrencyTest
         }));
     }
 
-    // Runs body on Width threads released together, and returns what they threw.
-    private static List<Exception> AtOnce(Action<int> body)
+    // Runs body on width threads released together, and returns what they threw.
+    private static List<Exception> AtOnce(Action<int> body, int width = Width)
     {
-        var start = new Barrier(Width);
+        var start = new Barrier(width);
         var thrown = new ConcurrentQueue<Exception>();
         var threads = new List<Thread>();
-        for (var i = 0; i < Width; i++)
+        for (var i = 0; i < width; i++)
         {
             var n = i;
             var thread = new Thread(() =>
@@ -722,6 +722,109 @@ public class ConcurrencyTest
             Assert.True(followed.Wait(10000), "the transfer was not sent on");
             Assert.False(utility.CleanSecret(call, "x-note", link), "the caller masks the link it was sent on to");
         }
+    }
+
+    // More requests than the pool has threads.
+    private const int Crowd = 64;
+
+    // A client whose feature takes these options, over this transport.
+    private static ProjectNameSDK CrowdClient(string feature, Dictionary<string, object?> options,
+        Action transport)
+    {
+        var features = Bare();
+        features["retry"] = new Dictionary<string, object?> { ["active"] = false };
+        features[feature] = options;
+        return new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
+        {
+            ["auth"] = new Dictionary<string, object?> { ["active"] = false },
+            ["base"] = "http://concurrency.test/api",
+            ["feature"] = features,
+            ["system"] = new Dictionary<string, object?>
+            {
+                ["fetch"] = (Func<string, Dictionary<string, object?>, Dictionary<string, object?>>)(
+                    (url, fetchdef) =>
+                    {
+                        transport();
+                        return ListAnswer("")(url, fetchdef);
+                    }),
+            },
+        }));
+    }
+
+    // Requests whose transport answers none: each ends at its own deadline,
+    // however many threads their attempts hold.
+    [Fact]
+    public void ConcurrentDeadlinesHold()
+    {
+        var accessor = HeldLister("limits", "feature.timeout.ms");
+        if (null == accessor)
+        {
+            return;
+        }
+        var released = new ManualResetEventSlim();
+        var client = CrowdClient("timeout", new() { ["active"] = true, ["ms"] = 50 }, () => released.Wait());
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var ended = 0;
+        AtOnce(_ =>
+        {
+            var err = Assert.Throws<ProjectNameError>(() => ListWith(client, accessor));
+            if ("timeout" == err.Code && clock.Elapsed < TimeSpan.FromSeconds(10))
+            {
+                Interlocked.Increment(ref ended);
+            }
+        }, Crowd);
+        released.Set();
+        Console.WriteLine("limits: " + ended + " of " + Crowd + " calls ended at their deadline");
+        Assert.Equal(Crowd, ended);
+    }
+
+    // Requests answered once all of them are sent: none reaches its limit
+    // while it waits for a thread.
+    private static void SentAtOnce(string name, string feature, Dictionary<string, object?> options,
+        Action<ProjectNameSDK> send)
+    {
+        var sent = new CountdownEvent(Crowd);
+        var client = CrowdClient(feature, options, () =>
+        {
+            sent.Signal();
+            sent.Wait(20000);
+        });
+        var thrown = AtOnce(_ => send(client), Crowd);
+        Console.WriteLine(name + ": " + (Crowd - thrown.Count) + " of " + Crowd + " sent at once");
+        Assert.True(0 == thrown.Count, thrown.Count + " failed: " + thrown.FirstOrDefault()?.Message);
+    }
+
+    [Fact]
+    public void ConcurrentAttemptsAreSentAtOnce()
+    {
+        var accessor = HeldLister("attempts", "feature.timeout.ms");
+        if (null == accessor)
+        {
+            return;
+        }
+        SentAtOnce("attempts", "timeout", new() { ["active"] = true, ["ms"] = 5000 },
+            client => ListWith(client, accessor));
+    }
+
+    [Fact]
+    public void ConcurrentTransfersAreSentAtOnce()
+    {
+        if (Lacking(new[] { "feature.binary.connect", "system.fetch" }) is { } lacking)
+        {
+            Console.WriteLine("transfers: skipped, this SDK takes no " + lacking + " option");
+            return;
+        }
+        SentAtOnce("transfers", "binary", new() { ["connect"] = 5000 }, client =>
+        {
+            var utility = client.GetUtility();
+            utility.Fetcher(utility.MakeContext(new Dictionary<string, object?> { ["opname"] = "load" },
+                client.GetRootCtx()), "http://concurrency.test/api/e1", new Dictionary<string, object?>
+            {
+                ["method"] = "GET",
+                ["headers"] = new Dictionary<string, object?>(),
+                ["transfer"] = new Dictionary<string, object?> { ["slot"] = "file", ["direction"] = "read" },
+            });
+        });
     }
 
     // The attempts the client's cost feature charged, at a price of 1 each:

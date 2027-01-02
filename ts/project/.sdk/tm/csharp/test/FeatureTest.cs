@@ -884,11 +884,6 @@ public class FeatureTimeoutBodyTest
 {
     private static readonly string Fill = new('x', 20);
 
-    // A worker whose attempt the deadline gave up keeps its thread until the
-    // transport returns. The pool adds one at a time beyond its minimum, too
-    // slowly for the deadlines here.
-    static FeatureTimeoutBodyTest() => ThreadPool.SetMinThreads(64, 64);
-
     private static Dictionary<string, object?> Map(params (string Name, object? Value)[] entries) =>
         entries.ToDictionary(entry => entry.Name, entry => entry.Value);
 
