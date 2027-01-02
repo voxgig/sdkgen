@@ -1,12 +1,14 @@
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
+use crate::core::helpers::{cancelled, getp, setp, vfn};
 use crate::core::types::{Feature, FetcherFn};
 use crate::feature::support::*;
+use crate::utility::prepare_headers::copied;
 use crate::utility::transfer::transfer_of;
 use crate::utility::voxgigstruct::Value;
 
@@ -75,10 +77,18 @@ fn with_timeout(
     fetchdef: &Value,
     inner: &FetcherFn,
 ) -> Result<Value, ProjectNameError> {
-    let ms = fopt_int(options, "ms", 30000);
     // A file transfer is held to its connect and idle limits by the
     // transport itself, never to a deadline on the whole exchange.
-    if ms <= 0 || transfer_of(ctx).is_some() {
+    if let Some(transfer) = transfer_of(ctx) {
+        let over = Rc::new(Cell::new(false));
+        let outer = transfer.borrow_mut().over.replace(over.clone());
+        let out = inner(ctx, url, &ending(fetchdef, move || over.get()));
+        transfer.borrow_mut().over = outer;
+        return out;
+    }
+
+    let ms = fopt_int(options, "ms", 30000);
+    if ms <= 0 {
         return inner(ctx, url, fetchdef);
     }
 
@@ -86,7 +96,7 @@ fn with_timeout(
     let start = now();
     let until = Instant::now() + Duration::from_millis(ms as u64);
     let outer = ctx.until.replace(Some(until));
-    let out = inner(ctx, url, fetchdef);
+    let out = inner(ctx, url, &ending(fetchdef, move || until <= Instant::now()));
     ctx.until.set(outer);
 
     // The transport gives up at the deadline itself.
@@ -101,4 +111,13 @@ fn with_timeout(
     }
 
     out
+}
+
+// The definition with a signal that is done as well once the time is over, so
+// that a retry beneath neither waits nor sends again.
+fn ending(fetchdef: &Value, over: impl Fn() -> bool + 'static) -> Value {
+    let signal = getp(fetchdef, "signal");
+    let def = copied(fetchdef);
+    setp(&def, "signal", vfn(move |_| Value::Bool(over() || cancelled(&signal))));
+    def
 }

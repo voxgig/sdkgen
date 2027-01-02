@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::Read;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -54,6 +54,8 @@ pub struct Transfer {
     // Polled between chunks, beside the call's signal.
     pub cancel: Option<Arc<AtomicBool>>,
     pub signal: Option<Value>,
+    // Set once a limit has ended the transfer.
+    pub over: Option<Rc<Cell<bool>>>,
     pub chunks: Option<Box<dyn Read>>,
     pub streamed: bool,
     // A save's resume: the validator its range is conditional on, whether a

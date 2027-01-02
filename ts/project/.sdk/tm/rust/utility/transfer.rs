@@ -3,17 +3,21 @@
 // deadline, a retry that never replays a spent stream, and the count of bytes
 // it moved.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crate::core::context::Context;
 use crate::core::control::{ByteRange, Transfer};
 use crate::core::error::ProjectNameError;
-use crate::core::helpers::{get_str, getp, jo};
+use crate::core::helpers::{cancelled, get_str, getp, jo};
 use crate::core::response::header_value;
-use crate::utility::binary::{io_error, sdk_error};
+use crate::utility::binary::{aborted, io_error, sdk_error};
 use crate::utility::clean::{clean_add_call, clean_key};
 use crate::utility::option::{feature_option, feature_options};
 use crate::utility::voxgigstruct::Value;
@@ -695,36 +699,265 @@ pub fn timeout_error(ctx: &Context, kind: &str, ms: u64) -> ProjectNameError {
     err
 }
 
-pub fn lapsed(e: &std::io::Error) -> bool {
-    matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock)
+const PIECE: usize = 65536;
+// How often a wait looks at a signal, which nothing else can tell of.
+const WATCH: Duration = Duration::from_millis(20);
+
+/// An answer whose body is still to be read.
+pub struct Answer {
+    pub status: u16,
+    pub status_text: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Box<dyn Read>,
 }
 
-// A response body under the idle limit: a socket read that lapses fails as
-// the transfer's own timeout, and nothing is read after it.
-pub struct IdleReader {
-    inner: Box<dyn Read>,
-    lapse: ProjectNameError,
-    lapsed: bool,
-}
-
-impl IdleReader {
-    pub fn new(ctx: &Context, inner: Box<dyn Read>, idle: u64) -> IdleReader {
-        IdleReader { inner, lapse: timeout_error(ctx, "idle", idle), lapsed: false }
+impl Answer {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(known, _)| known.eq_ignore_ascii_case(name)).map(|(_, value)| value.as_str())
     }
 }
 
-impl Read for IdleReader {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if self.lapsed {
-            return Err(io_error(self.lapse.clone()));
+impl From<ureq::Response> for Answer {
+    fn from(resp: ureq::Response) -> Answer {
+        let Head { status, status_text, headers } = Head::of(&resp);
+        Answer { status, status_text, headers, body: resp.into_reader() }
+    }
+}
+
+struct Head {
+    status: u16,
+    status_text: String,
+    headers: Vec<(String, String)>,
+}
+
+impl Head {
+    fn of(resp: &ureq::Response) -> Head {
+        let text = |name: String| resp.header(&name).map(|value| (name.clone(), value.to_string()));
+        Head {
+            status: resp.status(),
+            status_text: resp.status_text().to_string(),
+            headers: resp.headers_names().into_iter().filter_map(text).collect(),
         }
-        match self.inner.read(buf) {
-            Err(e) if lapsed(&e) => {
-                self.lapsed = true;
-                Err(io_error(self.lapse.clone()))
+    }
+}
+
+/// A server may refuse a write that does not state its body's length.
+pub fn send_bare(req: ureq::Request) -> Result<ureq::Response, ureq::Error> {
+    if matches!(req.method(), "POST" | "PUT" | "PATCH") {
+        req.send_bytes(&[])
+    } else {
+        req.call()
+    }
+}
+
+// What the thread of an exchange tells that of its call.
+enum Told {
+    Moved,
+    Want,
+    Head(Head),
+    Lost(String),
+    Piece(std::io::Result<Vec<u8>>),
+}
+
+enum Silence {
+    Lapsed,
+    Stopped,
+    Gone,
+}
+
+struct Watch {
+    signals: Vec<Value>,
+    cancel: Option<Arc<AtomicBool>>,
+    over: Option<Rc<Cell<bool>>>,
+}
+
+impl Watch {
+    fn of(ctx: &Context) -> Watch {
+        let own = ctx.transfer();
+        let mut signals = vec![ctx.ctrl.borrow().borrow().signal.clone()];
+        signals.extend(own.as_ref().and_then(|own| own.borrow().signal.clone()));
+        signals.retain(|signal| matches!(signal, Value::Func(_)));
+        Watch {
+            signals,
+            cancel: own.and_then(|own| own.borrow().cancel.clone()),
+            over: transfer_of(ctx).and_then(|transfer| transfer.borrow().over.clone()),
+        }
+    }
+
+    fn stopped(&self) -> bool {
+        self.cancel.as_ref().map_or(false, |flag| flag.load(Ordering::SeqCst)) || self.signals.iter().any(cancelled)
+    }
+
+    // The thread's next word, for which there are `ms` from `since`, or all the time where 0.
+    fn hear(&self, told: &Receiver<Told>, ms: u64, since: Instant) -> Result<Told, Silence> {
+        let asleep = self.cancel.is_none() && self.signals.is_empty();
+        loop {
+            if self.stopped() {
+                return Err(Silence::Stopped);
             }
-            other => other,
+            let left = if 0 < ms {
+                Duration::from_millis(ms).saturating_sub(since.elapsed())
+            } else {
+                Duration::MAX
+            };
+            match told.recv_timeout(if asleep { left } else { left.min(WATCH) }) {
+                Ok(told) => return Ok(told),
+                Err(RecvTimeoutError::Disconnected) => return Err(Silence::Gone),
+                Err(RecvTimeoutError::Timeout) if asleep || left <= WATCH => {
+                    self.over.iter().for_each(|over| over.set(true));
+                    return Err(Silence::Lapsed);
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+            }
         }
+    }
+}
+
+// Runs one exchange of a file transfer under its connect and idle limits:
+// connect until the first byte moves either way, then idle from each byte to
+// the next. ureq has one limit for all that a connection reads, and none on one
+// of its pool, so the exchange has a thread of its own, which takes the body
+// from the call's and gives it the answer's as it is asked for.
+pub fn timed_transfer(
+    ctx: &Context,
+    req: ureq::Request,
+    mut body: Option<&mut dyn Read>,
+    (connect, idle): (u64, u64),
+) -> Result<Answer, ProjectNameError> {
+    let lost = |why: String| ProjectNameError::new("fetch_transport", &why);
+    let (give, given) = channel();
+    let (tell, told) = channel();
+    let bodied = body.is_some();
+    std::thread::Builder::new()
+        .spawn(move || exchange(req, bodied, &tell, &given))
+        .map_err(|e| lost(e.to_string()))?;
+
+    let watch = Watch::of(ctx);
+    let (mut kind, mut ms, mut since) = ("connect", connect, Instant::now());
+    loop {
+        match watch.hear(&told, ms, since) {
+            Ok(Told::Want) => {
+                let mut piece = vec![0; PIECE];
+                let read = body.as_mut().map_or(Ok(0), |body| body.read(&mut piece));
+                let n = read.map_err(|e| sdk_error(&e).unwrap_or_else(|| lost(e.to_string())))?;
+                piece.truncate(n);
+                if 0 < n {
+                    (kind, ms) = ("idle", idle);
+                }
+                // A thread that has ended says so itself.
+                let _ = give.send(piece);
+            }
+            Ok(Told::Head(Head { status, status_text, headers })) => {
+                let lapse = timeout_error(ctx, "idle", idle);
+                let body = TickingReader { give, told, watch, idle, lapse, over: None, piece: Vec::new(), at: 0, ended: false };
+                return Ok(Answer { status, status_text, headers, body: Box::new(body) });
+            }
+            Ok(Told::Lost(why)) => return Err(lost(why)),
+            Ok(Told::Moved) | Ok(Told::Piece(_)) => {}
+            Err(Silence::Lapsed) => return Err(timeout_error(ctx, kind, ms)),
+            Err(Silence::Stopped) => return Err(aborted()),
+            Err(Silence::Gone) => return Err(lost("the request ended without an answer".to_string())),
+        }
+        if "idle" == kind {
+            since = Instant::now();
+        }
+    }
+}
+
+fn exchange(req: ureq::Request, bodied: bool, tell: &Sender<Told>, given: &Receiver<Vec<u8>>) {
+    let sent = if bodied {
+        req.send(Given { tell, given, piece: Vec::new(), at: 0 })
+    } else {
+        send_bare(req)
+    };
+    let resp = match sent {
+        Ok(resp) | Err(ureq::Error::Status(_, resp)) => resp,
+        Err(e) => {
+            let _ = tell.send(Told::Lost(e.to_string()));
+            return;
+        }
+    };
+    if tell.send(Told::Head(Head::of(&resp))).is_err() {
+        return;
+    }
+    let mut body = resp.into_reader();
+    while let Ok(mut piece) = given.recv() {
+        piece.resize(PIECE, 0);
+        let read = loop {
+            match body.read(&mut piece) {
+                Err(e) if std::io::ErrorKind::Interrupted == e.kind() => {}
+                read => break read,
+            }
+        };
+        let last = !matches!(read, Ok(n) if 0 < n);
+        let piece = read.map(|n| {
+            piece.truncate(n);
+            piece
+        });
+        if tell.send(Told::Piece(piece)).is_err() || last {
+            return;
+        }
+    }
+}
+
+// A request's body as the call's thread gives it. ureq reads on once it has
+// written what it read before.
+struct Given<'a> {
+    tell: &'a Sender<Told>,
+    given: &'a Receiver<Vec<u8>>,
+    piece: Vec<u8>,
+    at: usize,
+}
+
+impl Read for Given<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let gone = || std::io::Error::from(std::io::ErrorKind::BrokenPipe);
+        if self.at < self.piece.len() {
+            self.tell.send(Told::Moved).map_err(|_| gone())?;
+        } else {
+            self.tell.send(Told::Want).map_err(|_| gone())?;
+            self.piece = self.given.recv().map_err(|_| gone())?;
+            self.at = 0;
+        }
+        let n = (&self.piece[self.at..]).read(buf)?;
+        self.at += n;
+        Ok(n)
+    }
+}
+
+// An answer's body, whose idle limit runs only while a read of it waits on
+// the network. Nothing is read after a limit or the signal has ended it.
+struct TickingReader {
+    give: Sender<Vec<u8>>,
+    told: Receiver<Told>,
+    watch: Watch,
+    idle: u64,
+    lapse: ProjectNameError,
+    over: Option<ProjectNameError>,
+    piece: Vec<u8>,
+    at: usize,
+    ended: bool,
+}
+
+impl Read for TickingReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if let Some(over) = &self.over {
+            return Err(io_error(over.clone()));
+        }
+        if self.at == self.piece.len() && !self.ended {
+            let _ = self.give.send(std::mem::take(&mut self.piece));
+            self.at = 0;
+            self.piece = match self.watch.hear(&self.told, self.idle, Instant::now()) {
+                Ok(Told::Piece(piece)) => piece?,
+                Err(Silence::Lapsed) => return Err(io_error(self.over.insert(self.lapse.clone()).clone())),
+                Err(Silence::Stopped) => return Err(io_error(self.over.insert(aborted()).clone())),
+                _ => return Err(std::io::ErrorKind::BrokenPipe.into()),
+            };
+            self.ended = self.piece.is_empty();
+        }
+        let n = (&self.piece[self.at..]).read(buf)?;
+        self.at += n;
+        Ok(n)
     }
 }
 

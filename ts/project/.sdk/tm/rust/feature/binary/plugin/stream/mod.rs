@@ -64,7 +64,12 @@ impl Read for Declared {
         if buf.is_empty() {
             return Ok(0);
         }
-        let n = if self.ended { 0 } else { self.inner.read(buf)? };
+        let n = loop {
+            match if self.ended { Ok(0) } else { self.inner.read(buf) } {
+                Err(e) if std::io::ErrorKind::Interrupted == e.kind() => {}
+                read => break read?,
+            }
+        };
         self.count += n as u64;
         // A request is whole with the bytes declared, so the last go once the source has ended.
         if 0 < n && Some(self.count) == self.size {

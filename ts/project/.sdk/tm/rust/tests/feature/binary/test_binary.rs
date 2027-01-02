@@ -96,17 +96,21 @@ fn percent(name: &str) -> String {
         .collect()
 }
 
+// A connection that ends before its request's empty line has asked for nothing.
 fn read_request(reader: &mut BufReader<TcpStream>) -> std::io::Result<Arrived> {
-    let mut line = String::new();
-    reader.read_line(&mut line)?;
+    let mut read = || -> std::io::Result<String> {
+        let mut line = String::new();
+        reader.read_line(&mut line)?;
+        let whole = line.strip_suffix('\n').ok_or(std::io::ErrorKind::UnexpectedEof)?;
+        Ok(whole.trim_end().to_string())
+    };
+    let line = read()?;
     let mut words = line.split(' ');
     let method = words.next().unwrap_or("").to_string();
     let url = words.next().unwrap_or("").split('?').next().unwrap_or("").to_string();
     let mut headers = Vec::new();
     loop {
-        let mut h = String::new();
-        reader.read_line(&mut h)?;
-        let h = h.trim_end().to_string();
+        let h = read()?;
         if h.is_empty() {
             break;
         }
@@ -405,6 +409,22 @@ fn has(plugin: &str) -> bool {
         "session-rufh" => p.session_rufh.is_some(),
         _ => p.digest.is_some(),
     }
+}
+
+fn featured(name: &str) -> bool {
+    !getp(&getp(&make_config(), "feature"), name).is_nullish()
+}
+
+// These features on, and a retry only where it is one of them.
+fn unretried(on: &[&str]) -> Value {
+    let features = Value::empty_map();
+    if featured("retry") {
+        setp(&features, "retry", o(vec![("active", Value::Bool(false))]));
+    }
+    for name in on {
+        setp(&features, name, o(vec![("active", Value::Bool(true))]));
+    }
+    o(vec![("feature", features)])
 }
 
 // The listener finds a file by its route, to which a project may add a prefix.
@@ -2998,7 +3018,7 @@ fn transport_cases(found: &Found) -> Vec<(String, Box<dyn Fn() -> R>)> {
         }
 
         // Only where the SDK has netsim: a body fault touches a transfer alone.
-        if !getp(&getp(&make_config(), "feature"), "netsim").is_nullish() {
+        if featured("netsim") {
             let (rd, net) = (read.clone(), listen(vec![(url_of(&read.point), media.clone())]));
             add("H38: a simulated body fault touches a transfer and nothing else", Box::new(move || {
                 let faults = o(vec![("cut", o(vec![("after", n(10))])), ("corrupt", o(vec![("at", n(2))]))]);
@@ -3202,6 +3222,334 @@ fn transport_cases(found: &Found) -> Vec<(String, Box<dyn Fn() -> R>)> {
     out
 }
 
+// Takes every request whole, and answers the first of a connection under /late/
+// after a while and under /once/ at once, and no other.
+struct Slow {
+    at: String,
+    came: Arc<Mutex<Vec<Vec<u8>>>>,
+}
+
+impl Slow {
+    fn base(&self, way: &str) -> String {
+        format!("http://{}{}", self.at, way)
+    }
+
+    fn made(&self) -> usize {
+        self.came.lock().unwrap().len()
+    }
+
+    // What came on each connection whose first request went under `way`.
+    fn came(&self, way: &str) -> Vec<Vec<u8>> {
+        let under = format!(" {}/", way);
+        let first = |got: &&Vec<u8>| String::from_utf8_lossy(&got[..got.len().min(256)]).split("\r\n").next().unwrap().contains(&under);
+        self.came.lock().unwrap().iter().filter(first).cloned().collect()
+    }
+}
+
+// How many bytes the head of a request has, its empty line among them.
+fn head_end(got: &[u8]) -> Option<usize> {
+    got.windows(4).position(|four| b"\r\n\r\n" == four).map(|at| at + 4)
+}
+
+fn slow_listener(media: String) -> Slow {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a local listener");
+    let at = listener.local_addr().unwrap().to_string();
+    let came: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+    let kept = came.clone();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let nth = {
+                let mut all = kept.lock().unwrap();
+                all.push(Vec::new());
+                all.len() - 1
+            };
+            let (kept, media) = (kept.clone(), media.clone());
+            std::thread::spawn(move || -> std::io::Result<()> {
+                let mut answered = false;
+                let mut chunk = vec![0u8; 65536];
+                loop {
+                    let k = stream.read(&mut chunk)?;
+                    if 0 == k {
+                        return Ok(());
+                    }
+                    let head = {
+                        let mut all = kept.lock().unwrap();
+                        all[nth].extend_from_slice(&chunk[..k]);
+                        head_end(&all[nth]).map(|end| String::from_utf8_lossy(&all[nth][..end]).into_owned())
+                    };
+                    let Some(head) = head.filter(|_| !answered) else {
+                        continue;
+                    };
+                    answered = true;
+                    let line = head.split("\r\n").next().unwrap_or("");
+                    let ty = if line.starts_with("GET ") { media.as_str() } else { "application/json" };
+                    let last = if line.contains(" /late/") { "connection: close\r\n" } else { "" };
+                    let reply = format!("HTTP/1.1 200 OK\r\n{}content-type: {}\r\ncontent-length: 2\r\n\r\n{{}}", last, ty);
+                    if line.contains(" /once/") {
+                        stream.write_all(reply.as_bytes())?;
+                    }
+                    if line.contains(" /late/") {
+                        let mut out = stream.try_clone()?;
+                        std::thread::spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_millis(2000));
+                            out.write_all(reply.as_bytes())?;
+                            out.shutdown(std::net::Shutdown::Write)
+                        });
+                    }
+                }
+            });
+        }
+    });
+    Slow { at, came }
+}
+
+// Answers the first request of a connection as its path asks. What states no
+// length has no end either, but for the one that the listener cuts.
+fn odd_listener(media: String) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a local listener");
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let say = |status: &str, headers: String, text: &[u8]| {
+        [format!("HTTP/1.1 {}\r\nconnection: close\r\ncontent-type: {}\r\n\r\n", status, headers).as_bytes(), text].concat()
+    };
+    let coded = |text: &[u8]| format!("application/json\r\ncontent-encoding: gzip\r\ncontent-length: {}", text.len());
+    let zipped = {
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        enc.write_all(WHY).unwrap();
+        enc.finish().unwrap()
+    };
+    let says = [
+        ("open", say("403 Forbidden", "application/json".into(), WHY)),
+        ("cut", say("403 Forbidden", "application/json\r\ncontent-length: 99".into(), WHY)),
+        ("coded", say("403 Forbidden", coded(&zipped), &zipped)),
+        ("false", say("403 Forbidden", coded(WHY), WHY)),
+        ("moved", say("302 Found", "application/json\r\nlocation: /file".into(), WHY)),
+        ("file", say("200 OK", format!("{}\r\ncontent-length: 4", media), b"FILE")),
+    ];
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for stream in listener.incoming().flatten() {
+            let Ok(req) = stream.try_clone().and_then(|s| read_request(&mut BufReader::new(s))) else {
+                continue;
+            };
+            let kind = req.url.split('/').nth(1).unwrap_or("").to_string();
+            let Some((_, text)) = says.iter().find(|(name, _)| *name == kind) else {
+                continue;
+            };
+            let _ = (&stream).write_all(text);
+            if "cut" == kind {
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+            }
+            held.push(stream);
+        }
+    });
+    base
+}
+
+const WHY: &[u8] = b"{\"why\":\"held\"}";
+
+fn limits(connect: u64, idle: u64) -> Value {
+    o(vec![("connect", n(connect)), ("idle", n(idle))])
+}
+
+fn lapse(e: &ProjectNameError) -> (String, String, Value) {
+    (e.code.clone(), get_str(&e.timeout, "kind").unwrap_or_default(), getp(&e.timeout, "ms"))
+}
+
+fn lapsed(kind: &str, ms: u64) -> (String, String, Value) {
+    ("timeout".to_string(), kind.to_string(), n(ms))
+}
+
+// The signal of a call in both of its forms, done once the flag is set.
+fn signals(stop: &Arc<AtomicBool>) -> [BinaryCtrl; 2] {
+    let flag = stop.clone();
+    let signal = RUSTCRATE::core::helpers::vfn(move |_| Value::Bool(flag.load(Ordering::SeqCst)));
+    [BinaryCtrl { cancel: Some(stop.clone()), ..Default::default() }, o(vec![("signal", signal)]).into()]
+}
+
+const ALIKE: [&[&str]; 3] = [&[], &["timeout"], &["retry", "timeout"]];
+
+fn limit_cases(found: &Found) -> Vec<(String, Box<dyn Fn() -> R>)> {
+    use std::time::{Duration, Instant};
+    let mut out: Vec<(String, Box<dyn Fn() -> R>)> = Vec::new();
+    let mut add = |name: &str, run: Box<dyn Fn() -> R>| out.push((name.to_string(), run));
+    let media = found.read.first().and_then(|read| get_str(&getp(&read.point, "response"), "media"))
+        .unwrap_or("application/octet-stream".into());
+    let slow = Rc::new(slow_listener(media.clone()));
+    let features = || ALIKE.into_iter().filter(|on| on.iter().all(|name| featured(name)));
+
+    if let Some(read) = found.read.first().cloned() {
+        let (rd, odd) = (read.clone(), odd_listener(media.clone()));
+        add("a refusal keeps its status and a redirect is followed, whatever becomes of their text", Box::new(move || {
+            let held = || o(vec![("why", Value::str("held"))]);
+            let reads = |path: &str, limit: u64| {
+                handle(&client_at(&format!("{}{}", odd, path), limits(limit, limit), unretried(&[])), &rd)
+                    .bytes(Value::Noval, BinaryCtrl::default())
+            };
+            for (path, body) in [("/open", held()), ("/cut", held()), ("/coded", held()), ("/false", Value::Noval)] {
+                let e = refused(reads(path, 1000))?;
+                eq((e.code.as_str(), e.status), ("request_status", 403), &format!("{}: {}", path, e.msg))?;
+                eq(getp(&e.result, "body"), body, path)?;
+            }
+            let (cl, _) = streamed_via(Value::Noval, |_, _, _| {
+                let broken = std::io::Cursor::new(WHY).chain(Counted { chunks: 0, size: 0, tally: Tally::default(), fail_after: Some("cut".into()) });
+                (answer(403, &[("content-type", "application/json")], None), Some(Box::new(broken)))
+            });
+            let e = refused(handle(&cl, &rd).bytes(Value::Noval, BinaryCtrl::default()))?;
+            eq((e.code.as_str(), e.status), ("request_status", 403), "a supplied fetch")?;
+            eq(getp(&e.result, "body"), held(), "a supplied fetch")?;
+            let began = Instant::now();
+            eq(reads("/moved", 20000).map_err(|e| e.msg)?, b"FILE".to_vec(), "the redirect")?;
+            check(began.elapsed() < Duration::from_secs(10), &format!("followed after {:?}", began.elapsed()))
+        }));
+
+        let (rd, slow) = (read.clone(), slow.clone());
+        add("a file asked for and never answered ends at the connect limit", Box::new(move || {
+            let reads = |way: &str, limits: Value, on: &[&str]| {
+                handle(&client_at(&slow.base(way), limits, unretried(on)), &rd).bytes(Value::Noval, BinaryCtrl::default())
+            };
+            for on in features() {
+                let way = format!("/never/r{}", on.len());
+                eq(lapse(&refused(reads(&way, limits(300, 20000), on))?), lapsed("connect", 300), &way)?;
+                eq(slow.came(&way).len(), 1, &format!("{} requests", way))?;
+            }
+            // The same on a connection that is kept from another request.
+            eq(reads("/once/r", limits(301, 20000), &[]).map_err(|e| e.msg)?, b"{}".to_vec(), "the first")?;
+            eq(lapse(&refused(reads("/once/r", limits(301, 20000), &[]))?), lapsed("connect", 301), "the next")?;
+            let came = slow.came("/once/r");
+            let asked: usize = came.iter().map(|got| String::from_utf8_lossy(got).matches("\r\n\r\n").count()).sum();
+            eq((came.len(), asked), (1, 2), "connections and requests")?;
+            // Until a byte has moved the idle limit does not run.
+            eq(reads("/late/r", limits(20000, 300), &[]).map_err(|e| e.msg)?, b"{}".to_vec(), "a late answer")
+        }));
+    }
+
+    for (way, slot) in [("read", found.read.first()), ("write", found.write.first())] {
+        let Some(slot) = slot.cloned() else { continue };
+        let slow = slow.clone();
+        add(&format!("a {} whose answer never comes ends with its caller's signal", way), Box::new(move || {
+            for nth in 0..2 {
+                let stop = Arc::new(AtomicBool::new(false));
+                let [flag, signal] = signals(&stop);
+                let ctrl = if 0 == nth { flag } else { signal };
+                let cl = client_at(&slow.base("/never/s"), limits(20000, 20000), unretried(&[]));
+                let began = Instant::now();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(200));
+                    stop.store(true, Ordering::SeqCst);
+                });
+                let h = handle(&cl, &slot);
+                let got = if "read" == way {
+                    h.bytes(Value::Noval, ctrl).map(|_| true)
+                } else {
+                    h.put(cl.binary().bytes("text", None, None), Value::Noval, ctrl)
+                };
+                eq(refused(got)?.code.as_str(), "request_aborted", "code")?;
+                check(began.elapsed() < Duration::from_secs(10), &format!("ended after {:?}", began.elapsed()))?;
+            }
+            Ok(())
+        }));
+    }
+
+    let Some(own) = found.write.first().cloned() else { return out };
+
+    let (wr, at) = (own.clone(), slow.clone());
+    add("an upload from memory runs on past the connect limit while it moves", Box::new(move || {
+        for (i, content) in [whole()[..CUT].to_vec(), "line\n".repeat(40000).into_bytes()].into_iter().enumerate() {
+            let put = |way: &str, limits: Value| {
+                let cl = client_at(&at.base(way), limits, unretried(&[]));
+                handle(&cl, &wr).put(cl.binary().bytes(content.clone(), None, None), Value::Noval, BinaryCtrl::default())
+            };
+            let way = format!("/late/{}", i);
+            put(&way, limits(1000, 20000)).map_err(|e| e.msg)?;
+            let came = at.came(&way);
+            eq(came.len(), 1, "connections")?;
+            let end = head_end(&came[0]).ok_or("no request came")?;
+            let head = String::from_utf8_lossy(&came[0][..end]).to_lowercase();
+            eq(head.matches("\r\ncontent-length: 200000\r\n").count(), 1, &head)?;
+            check(!head.contains("transfer-encoding"), &head)?;
+            check(content == came[0][end..], &format!("form {} arrived otherwise", i))?;
+            let e = refused(put(&format!("/never/{}", i), limits(20000, 300)))?;
+            eq(lapse(&e), lapsed("idle", 300), &e.msg)?;
+        }
+        Ok(())
+    }));
+
+    let wr = own.clone();
+    add("an upload from memory ends with its caller's signal", Box::new(move || {
+        for nth in 0..2 {
+            let stop = Arc::new(AtomicBool::new(false));
+            let [flag, signal] = signals(&stop);
+            let listener = TcpListener::bind("127.0.0.1:0").expect("a local listener");
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            // Reads bit by bit, and has the call cancelled by the first of them.
+            let slowly = std::thread::spawn(move || {
+                let mut took = 0;
+                let Ok((mut stream, _)) = listener.accept() else { return took };
+                let mut chunk = vec![0u8; 65536];
+                while let Ok(k) = stream.read(&mut chunk) {
+                    if 0 == k {
+                        break;
+                    }
+                    took += k;
+                    stop.store(true, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                took
+            });
+            let cl = client_at(&base, Value::Noval, unretried(&[]));
+            let source = cl.binary().bytes(vec![0u8; 1 << 24], None, None);
+            let e = refused(handle(&cl, &wr).put(source, Value::Noval, if 0 == nth { flag } else { signal }))?;
+            eq(e.code.as_str(), "request_aborted", &e.msg)?;
+            let took = slowly.join().map_err(|_| "the listener failed")?;
+            check(took < 1 << 24, &format!("{} bytes arrived", took))?;
+        }
+        Ok(())
+    }));
+
+    let (wr, at) = (own.clone(), slow.clone());
+    add("a connection that is never made ends at the connect limit", Box::new(move || {
+        for on in features() {
+            let cl = client_at(&format!("https://{}", at.at), limits(300, 20000), unretried(on));
+            let mut forms = vec![cl.binary().bytes("text", None, None)];
+            if has("stream") {
+                forms.push(cl.binary().stream(std::io::Cursor::new("text"), Some(4), None, None).map_err(|e| e.msg)?);
+            }
+            for form in forms {
+                let made = at.made();
+                let e = refused(handle(&cl, &wr).put(form, Value::Noval, BinaryCtrl::default()))?;
+                eq(lapse(&e), lapsed("connect", 300), &e.msg)?;
+                eq(at.made() - made, 1, &format!("connections with {:?}", on))?;
+            }
+        }
+        Ok(())
+    }));
+
+    if has("stream") {
+        add("a stream that is interrupted is read on", Box::new(move || {
+            struct Interrupted(u8);
+            impl Read for Interrupted {
+                fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                    self.0 += 1;
+                    match self.0 {
+                        2 => (&b"text"[..]).read(buf),
+                        1 | 3 => Err(std::io::ErrorKind::Interrupted.into()),
+                        _ => Ok(0),
+                    }
+                }
+            }
+            for size in [Some(4), None] {
+                let net = listen(Vec::new());
+                let cl = client(&net, Value::Noval, unretried(&[]));
+                let source = cl.binary().stream(Interrupted(0), size, None, None).map_err(|e| e.msg)?;
+                handle(&cl, &own).put(source, Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+                eq(net.arrivals()[0].body.clone(), b"text".to_vec(), "the body")?;
+            }
+            Ok(())
+        }));
+    }
+    out
+}
+
 #[test]
 fn binary_transport() {
     let _cleanup = Cleanup;
@@ -3209,7 +3557,9 @@ fn binary_transport() {
     if nothing(&found) || lacking("transport", only_sessions(&found)) {
         return;
     }
-    run_block("transport", transport_cases(&found));
+    let mut cases = transport_cases(&found);
+    cases.extend(limit_cases(&found));
+    run_block("transport", cases);
 }
 
 
@@ -4265,23 +4615,22 @@ fn resume_hardening_cases(read: &Slot) -> Vec<(String, Box<dyn Fn() -> R>)> {
         eq(stop.code.as_str(), "request_aborted", &stop.msg)?;
         expect(1 == f.get(), format!("aborted: released {}", f.get()));
 
-        // A socket read under the idle limit waits that long for a byte and
-        // lapses; the transport's own reader turns that into its timeout.
+        // A read that the idle limit has ended.
         let idle = 200;
         let (g, h2) = (tally(), tally());
         let stall_seen: Rc<RefCell<Vec<usize>>> = Rc::new(RefCell::new(Vec::new()));
         let (kit, tg, th, seen) = (k0.clone(), g.clone(), h2.clone(), stall_seen.clone());
         let (cl, _) = streamed_via(o(vec![("idle", n(idle))]), move |ctx, _, k| {
             if 1 == k {
+                let lapse = RUSTCRATE::utility::transfer::timeout_error(ctx, "idle", idle);
                 let body = script(Box::new(move |r| {
                     if 1 == r {
                         return Ok(rfull()[..head].to_vec());
                     }
                     std::thread::sleep(std::time::Duration::from_millis(idle));
-                    Err(std::io::ErrorKind::TimedOut.into())
+                    Err(RUSTCRATE::utility::binary::io_error(lapse.clone()))
                 }));
-                let timed: Streamed = Box::new(RUSTCRATE::utility::transfer::IdleReader::new(ctx, body, idle));
-                return held(kit.cut(head, vec![]), &tg, Some(timed));
+                return held(kit.cut(head, vec![]), &tg, Some(body));
             }
             seen.borrow_mut().push(tg.get());
             held(kit.rest(head, vec![], None), &th, None)

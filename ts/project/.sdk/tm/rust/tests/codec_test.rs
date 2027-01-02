@@ -1412,14 +1412,11 @@ fn kind(err: &RUSTCRATE::ProjectNameError) -> (String, String, Value) {
 fn binary_limits_at_the_transport() {
     let base = limits_listener();
 
-    // L1: ureq sees the connection, so a server that accepts and answers
-    // nothing has passed the connect phase: idle is what lapses.
-    let (out, _) = download(&limited(&base, 60.0, 60.0, vec![]), &base, "/silent");
-    assert_eq!(kind(&out.err().expect("L1")), ("timeout".to_string(), "idle".to_string(), Value::Num(60.0)));
+    // L1: a server that accepts and answers nothing has moved no byte.
+    let (out, _) = download(&limited(&base, 60.0, 5000.0, vec![]), &base, "/silent");
+    assert_eq!(kind(&out.err().expect("L1")), ("timeout".to_string(), "connect".to_string(), Value::Num(60.0)));
 
-    // L2, L3: the headers arrive; the body lapses. idle bounds the wait for
-    // the headers too, so it is several times the server's turnaround on a
-    // loaded machine, and shorter than the stall.
+    // L2, L3: the headers arrive; the body lapses, in less than the stall.
     for path in ["/stall-headers", "/stall-body"] {
         let (out, body) = download(&limited(&base, 10000.0, 1000.0, vec![]), &base, path);
         assert_eq!(status(&out.expect(path)), 200);

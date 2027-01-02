@@ -13,13 +13,15 @@ use crate::core::error::ProjectNameError;
 use crate::core::helpers::{call_vfn, get_str, getp, ja, jo, json_thunk, setp};
 use crate::core::response::header_value;
 use crate::core::types::OutVal;
-use crate::utility::binary::{aborted, io_error, BodyPlan};
+use crate::utility::binary::{aborted, sdk_error, BodyPlan};
 use crate::utility::option::{entry, feature_option, option, path};
 use crate::utility::origin::{
     api_origin, bare_calls, bare_checked, bared_calls, is_bare, link_of, mark_bare, trust_holds,
 };
 use crate::utility::prepare_headers::header_text;
-use crate::utility::transfer::{call_cancelled, next_hop, redirect_refused, transfer_of, Hop, HopAsk};
+use crate::utility::transfer::{
+    call_cancelled, next_hop, redirect_refused, send_bare, timed_transfer, transfer_of, Answer, Hop, HopAsk,
+};
 use crate::utility::voxgigstruct::Value;
 
 // One agent per `proxy` annotation (set by the proxy feature), TLS trust
@@ -50,18 +52,16 @@ fn agent_for(
     if let Some(trust) = trust {
         builder = builder.tls_config(tls_config(trust)?);
     }
-    // ureq sees the connection, so connect is the real connect phase and
-    // idle bounds each read and write from there on.
-    if let Some((connect, idle)) = limits {
-        if 0 < connect {
-            builder = builder.timeout_connect(std::time::Duration::from_millis(connect));
+    // timed_transfer holds the limits; these end the thread of an exchange it
+    // has given up on, where the connection is never closed.
+    builder = match limits {
+        Some((connect, idle)) if 0 < connect && 0 < idle => {
+            let late = Duration::from_millis(connect.max(idle).saturating_add(1000));
+            builder.timeout_connect(late).timeout_read(late).timeout_write(late)
         }
-        if 0 < idle {
-            builder = builder
-                .timeout_read(std::time::Duration::from_millis(idle))
-                .timeout_write(std::time::Duration::from_millis(idle));
-        }
-    }
+        Some(_) => builder.timeout_connect(Duration::from_secs(u32::MAX as u64)),
+        None => builder,
+    };
     let agent = builder.build();
     agents.insert(key, agent.clone());
     Ok(agent)
@@ -205,31 +205,6 @@ fn tls_config(trust: &TlsTrust) -> Result<Arc<rustls::ClientConfig>, ProjectName
     Ok(Arc::new(config))
 }
 
-// A send that lapsed: the connect phase, or a read or write within idle.
-fn lapse_of(ctx: &Context, err: &ureq::Error, limits: Option<(u64, u64)>) -> Option<ProjectNameError> {
-    let (connect, idle) = limits?;
-    let transport = match err {
-        ureq::Error::Transport(t) => t,
-        _ => return None,
-    };
-    let mut source = std::error::Error::source(transport);
-    let mut timed = false;
-    while let Some(e) = source {
-        if let Some(io) = e.downcast_ref::<std::io::Error>() {
-            timed = timed || crate::utility::transfer::lapsed(io);
-        }
-        source = e.source();
-    }
-    if !timed {
-        return None;
-    }
-    Some(if ureq::ErrorKind::ConnectionFailed == transport.kind() {
-        crate::utility::transfer::timeout_error(ctx, "connect", connect)
-    } else {
-        crate::utility::transfer::timeout_error(ctx, "idle", idle)
-    })
-}
-
 const GETONLY_ENV: &str = "VOXGIG_GETONLY_GUARD";
 
 // A GET-only live run refuses any other method before it is sent. The error
@@ -328,28 +303,20 @@ fn sign_hop(
 }
 
 
-// A file held in memory goes as it is read, so that the call's signal ends it
-// on its way.
-struct Pieces<'a> {
-    ctx: &'a Context,
-    left: &'a [u8],
-}
-
-impl std::io::Read for Pieces<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if call_cancelled(self.ctx) {
-            return Err(io_error(aborted()));
-        }
-        self.left.read(buf)
+// A file held in memory goes as a stream does, and states its length as bytes do.
+fn sized(req: ureq::Request, bytes: &[u8]) -> ureq::Request {
+    match req.header("content-length") {
+        Some(_) => req,
+        None => req.set("content-length", &bytes.len().to_string()),
     }
 }
 
-fn send_pieces(ctx: &Context, req: ureq::Request, bytes: &[u8]) -> Result<ureq::Response, ureq::Error> {
-    let req = match req.header("content-length") {
-        Some(_) => req,
-        None => req.set("content-length", &bytes.len().to_string()),
-    };
-    req.send(Pieces { ctx, left: bytes })
+// ureq reports a status that is no 2xx as an error, and it is an answer.
+fn answer_of(sent: Result<ureq::Response, ureq::Error>) -> Result<Answer, ProjectNameError> {
+    match sent {
+        Ok(resp) | Err(ureq::Error::Status(_, resp)) => Ok(resp.into()),
+        Err(e) => Err(ProjectNameError::new("fetch_transport", &format!("{}", e))),
+    }
 }
 
 // Default live transport: ureq (blocking, minimal). A redirect is followed
@@ -428,35 +395,25 @@ fn default_http_fetch(
         if let Some(plan) = &plan {
             plan.check_empty(ctx)?;
         }
-        let sent = match (&body, plan.take()) {
-            (_, Some(plan)) => req.send(plan.open(ctx)),
-            (Some(bytes), None) if transfer.is_some() => send_pieces(ctx, req, bytes),
-            (Some(bytes), None) => req.send_bytes(bytes),
-            // A server may refuse a write that does not state its body's length.
-            (None, None) if matches!(method.as_str(), "POST" | "PUT" | "PATCH") => {
-                req.send_bytes(&[])
+        let sent = match (&body, plan.take(), limits) {
+            (_, Some(plan), Some(limits)) => timed_transfer(ctx, req, Some(&mut plan.open(ctx)), limits),
+            (Some(bytes), None, Some(limits)) => {
+                timed_transfer(ctx, sized(req, bytes), Some(&mut bytes.as_slice()), limits)
             }
-            (None, None) => req.call(),
+            (None, None, Some(limits)) => timed_transfer(ctx, req, None, limits),
+            (_, Some(plan), None) => answer_of(req.send(plan.open(ctx))),
+            (Some(bytes), None, None) => answer_of(req.send_bytes(bytes)),
+            (None, None, None) => answer_of(send_bare(req)),
         };
-
-        // ureq reports non-2xx as Err(Status) — unwrap those back into normal
-        // responses so the result pipeline classifies them.
         let resp = match sent {
-            Ok(r) => r,
-            Err(ureq::Error::Status(_code, r)) => r,
             Err(_) if call_cancelled(ctx) => return Err(aborted()),
-            Err(e) => {
-                if let Some(lapse) = lapse_of(ctx, &e, limits) {
-                    return Err(lapse);
-                }
-                return Err(ProjectNameError::new("fetch_transport", &format!("{}", e)));
-            }
+            sent => sent?,
         };
 
         // A file transfer, or a request that carries a file, decides each
         // hop by the rule every transport shares.
         if governed && !manual {
-            let status = resp.status();
+            let status = resp.status;
             let location = resp.header("location").map(|l| l.to_string());
             let streamed = ctx.plan.borrow().clone();
             let ask = HopAsk {
@@ -507,7 +464,7 @@ fn default_http_fetch(
             None
         } else {
             resp.header("location").and_then(|location| {
-                let next_method = redirect_method(resp.status(), &method)?;
+                let next_method = redirect_method(resp.status, &method)?;
                 let (next, cross) = redirect_target(&agent, &url, location)?;
                 Some((next_method, next, cross))
             })
@@ -543,14 +500,12 @@ fn default_http_fetch(
         hops += 1;
     };
 
-    let status = resp.status() as i64;
-    let status_text = resp.status_text().to_string();
+    let status = resp.status as i64;
+    let status_text = resp.status_text.clone();
 
     let headers = Value::empty_map();
-    for name in resp.headers_names() {
-        if let Some(val) = resp.header(&name) {
-            setp(&headers, &name.to_lowercase(), Value::str(val));
-        }
+    for (name, value) in &resp.headers {
+        setp(&headers, name, Value::str(value));
     }
 
     // A file the binary feature reads, and whatever a link's URL answers, is
@@ -561,12 +516,7 @@ fn default_http_fetch(
         transfer.linked || (transfer.receive.is_some() && "read" == transfer.direction)
     });
     if streamed {
-        let reader = resp.into_reader();
-        let reader: Box<dyn std::io::Read> = match limits {
-            Some((_, idle)) if 0 < idle => Box::new(crate::utility::transfer::IdleReader::new(ctx, reader, idle)),
-            _ => reader,
-        };
-        *ctx.stream_in.borrow_mut() = Some(reader);
+        *ctx.stream_in.borrow_mut() = Some(resp.body);
         return Ok(jo(vec![
             ("url", Value::str(url)),
             ("status", Value::Num(status as f64)),
@@ -578,7 +528,7 @@ fn default_http_fetch(
     let events = !ctx.point.borrow().is_noval()
         && crate::utility::result_body::is_event_answer(ctx, status, &headers);
     if events || crate::utility::media::is_raw_response(&ctx.point.borrow()) {
-        let answer = raw_response(ctx, resp, status, status_text, headers, limits)?;
+        let answer = raw_response(ctx, resp, status, status_text, headers)?;
         setp(&answer, "url", Value::str(url));
         return Ok(answer);
     }
@@ -588,11 +538,11 @@ fn default_http_fetch(
     // whatever the request asked for.
     let encoding = resp.header("content-encoding").map(|v| v.trim().to_ascii_lowercase());
     let body_txt = match encoding.as_deref() {
-        Some("deflate") => read_deflate(resp.into_reader())?,
-        Some("gzip") | Some("x-gzip") => read_gzip(resp.into_reader())?,
-        _ => resp
-            .into_string()
-            .map_err(|e| ProjectNameError::new("fetch_body", &format!("{}", e)))?,
+        Some("deflate") => read_deflate(resp.body)?,
+        Some("gzip") | Some("x-gzip") => {
+            read_text(flate2::read::GzDecoder::new(resp.body), "response body is not valid gzip data: ")?
+        }
+        _ => read_text(resp.body, "")?,
     };
 
     let text = crate::utility::media::json_text(&body_txt);
@@ -621,11 +571,10 @@ fn default_http_fetch(
 // of byte values.
 fn raw_response(
     ctx: &Rc<Context>,
-    resp: ureq::Response,
+    resp: Answer,
     status: i64,
     status_text: String,
     headers: Value,
-    limits: Option<(u64, u64)>,
 ) -> Result<Value, ProjectNameError> {
     use std::io::Read;
     let max = crate::utility::binary::max_buffer(ctx);
@@ -633,15 +582,9 @@ fn raw_response(
     let encoding = resp.header("content-encoding").unwrap_or("").trim().to_ascii_lowercase();
     let mut bytes: Vec<u8> = Vec::new();
     if declared.map_or(true, |n| n <= max) {
-        let reader: Box<dyn Read> = match limits {
-            Some((_, idle)) if 0 < idle => {
-                Box::new(crate::utility::transfer::IdleReader::new(ctx, resp.into_reader(), idle))
-            }
-            _ => resp.into_reader(),
-        };
         let file = transfer_of(ctx).is_some()
             && getp(&getp(&ctx.point.borrow(), "response"), "binary") == Value::Bool(true);
-        let read = decoded(reader, &encoding).and_then(|r| r.take(max as u64 + 1).read_to_end(&mut bytes));
+        let read = decoded(resp.body, &encoding).and_then(|r| r.take(max as u64 + 1).read_to_end(&mut bytes));
         if let Err(e) = read {
             let declared = declared.map(|n| n as u64);
             return Err(match crate::utility::binary::sdk_error(&e) {
@@ -707,46 +650,34 @@ fn zlib_wrapped(head: &[u8]) -> bool {
         && ((u16::from(head[0]) << 8) | u16::from(head[1])) % 31 == 0
 }
 
-// A gzip body as text, bounded as ureq's into_string bounds one.
-fn read_gzip(reader: impl std::io::Read) -> Result<String, ProjectNameError> {
+// The most of a body that is read as text, as ureq's into_string has it.
+const TEXT_MAX: usize = 10 * 1_024 * 1_024;
+
+fn bounded(mut reader: impl std::io::Read, what: &str) -> Result<Vec<u8>, ProjectNameError> {
     use std::io::Read;
-    const LIMIT: usize = 10 * 1_024 * 1_024;
     let mut out: Vec<u8> = Vec::new();
-    flate2::read::GzDecoder::new(reader)
-        .take((LIMIT + 1) as u64)
-        .read_to_end(&mut out)
-        .map_err(|e| ProjectNameError::new("fetch_body", &format!("response body is not valid gzip data: {}", e)))?;
-    if out.len() > LIMIT {
+    reader.by_ref().take(TEXT_MAX as u64 + 1).read_to_end(&mut out).map_err(|e| {
+        sdk_error(&e).unwrap_or_else(|| ProjectNameError::new("fetch_body", &format!("{}{}", what, e)))
+    })?;
+    Ok(out)
+}
+
+fn read_text(reader: impl std::io::Read, what: &str) -> Result<String, ProjectNameError> {
+    let out = bounded(reader, what)?;
+    if out.len() > TEXT_MAX {
         return Err(ProjectNameError::new("fetch_body", "response too big for into_string"));
     }
     Ok(String::from_utf8_lossy(&out).to_string())
 }
 
-// A deflate body as text, bounded as ureq's into_string bounds one.
 fn read_deflate(reader: impl std::io::Read) -> Result<String, ProjectNameError> {
-    use std::io::Read;
-    const LIMIT: usize = 10 * 1_024 * 1_024;
-    let fail = |e: std::io::Error| {
-        ProjectNameError::new("fetch_body", &format!("response body is not valid deflate data: {}", e))
-    };
-    let mut raw: Vec<u8> = Vec::new();
-    reader.take((LIMIT + 1) as u64).read_to_end(&mut raw).map_err(fail)?;
-    let mut out: Vec<u8> = Vec::new();
+    let what = "response body is not valid deflate data: ";
+    let raw = bounded(reader, what)?;
     if zlib_wrapped(&raw) {
-        flate2::read::ZlibDecoder::new(&raw[..])
-            .take((LIMIT + 1) as u64)
-            .read_to_end(&mut out)
-            .map_err(fail)?;
+        read_text(flate2::read::ZlibDecoder::new(&raw[..]), what)
     } else {
-        flate2::read::DeflateDecoder::new(&raw[..])
-            .take((LIMIT + 1) as u64)
-            .read_to_end(&mut out)
-            .map_err(fail)?;
+        read_text(flate2::read::DeflateDecoder::new(&raw[..]), what)
     }
-    if out.len() > LIMIT {
-        return Err(ProjectNameError::new("fetch_body", "response too big for into_string"));
-    }
-    Ok(String::from_utf8_lossy(&out).to_string())
 }
 
 pub fn fetcher_util(

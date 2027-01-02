@@ -1,13 +1,13 @@
 
 mod common;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use common::origin::{declaring, priced, status_of, Case, Stack, World};
 use common::*;
 
-use RUSTCRATE::core::helpers::{call_json, get_bool, get_str, getp, ja, jo, setp, vfn};
+use RUSTCRATE::core::helpers::{call_json, cancelled, get_bool, get_str, getp, ja, jo, setp, vfn};
 use RUSTCRATE::feature::audit::AuditFeature;
 use RUSTCRATE::feature::cache::CacheFeature;
 use RUSTCRATE::feature::clienttrack::ClienttrackFeature;
@@ -771,6 +771,35 @@ fn feature_timeout_inactive_does_not_wrap() {
     let f = Rc::new(RefCell::new(TimeoutFeature::new()));
     let h = fh_make(None, vec![(fr(&f), jo(vec![("active", Value::Bool(false))]))]);
     assert!(h.op(opspec("load")).ok, "expected success");
+}
+
+#[test]
+fn feature_timeout_a_deadline_ends_the_retry_beneath_it() {
+    if !fh_present(&["timeout", "retry"]) {
+        return;
+    }
+    let asked = Rc::new(Cell::new(0));
+    let count = asked.clone();
+    // Waits for its signal, and not for ever, and fails.
+    let server: RUSTCRATE::FetcherFn = Rc::new(move |_c: &Rc<Context>, _u, fetchdef| {
+        count.set(count.get() + 1);
+        let signal = getp(fetchdef, "signal");
+        let began = std::time::Instant::now();
+        while !cancelled(&signal) && began.elapsed().as_secs() < 5 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        Err(RUSTCRATE::ProjectNameError::new("fetch_transport", "the request was ended"))
+    });
+    let h = fh_make(
+        Some(server),
+        vec![
+            (fr(&Rc::new(RefCell::new(RetryFeature::new()))), jo(vec![("minDelay", Value::Num(1.0))])),
+            (fr(&Rc::new(RefCell::new(TimeoutFeature::new()))), jo(vec![("ms", Value::Num(30.0))])),
+        ],
+    );
+    let res = h.op(opspec("load"));
+    assert_eq!(fh_err_code(&res.err), "timeout", "expected timeout error");
+    assert_eq!(asked.get(), 1, "requests");
 }
 
 // --- ratelimit ----------------------------------------------------------------
