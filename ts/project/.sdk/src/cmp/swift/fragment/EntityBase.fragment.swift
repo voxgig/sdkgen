@@ -14,17 +14,14 @@ open class ProjectNameEntityBase: Entity {
   var match = VMap()
   var entctx: Context!
 
-  // What the last transfer of each binary slot recorded: kept here, so it
-  // lives exactly as long as the entity.
-  var binaryInfo: [String: VMap] = [:]
-  // The resume token of each slot's last download kept partial.
-  var binaryTokens: [String: VMap] = [:]
-  // An upload session's record: where it is and how far it has gone, kept
-  // here, so it lives exactly as long as the entity.
-  var binarySessionState = VMap()
+  let binaryHeld = BinaryHeld()
 
-  // An upload session entity's dialect and operations; nil for every other.
+  // An upload session entity's dialect, and the operations that one which reads
+  // its offset from a server runs; nil for every other.
   open var binarySession: VMap? { nil }
+
+  // A new instance of another entity whose operation the upload runs, or nil.
+  func sessionEntity(_ name: String) -> ProjectNameEntityBase? { nil }
 
   // `active` is the one entity option; any other member of the accessor's
   // argument starts the match, so `client.Moon(VMap([("planet_id", ...)]))` names the parent.

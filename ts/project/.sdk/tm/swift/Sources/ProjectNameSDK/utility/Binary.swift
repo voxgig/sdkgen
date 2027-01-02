@@ -14,6 +14,16 @@ func bytesOf(_ value: Value) -> Data? {
   return nil
 }
 
+// What a write takes as a source: a value read piece by piece is none.
+func asSource(_ value: Any) -> BinarySourceBase? {
+  if let source = value as? BinarySourceBase { return source }
+  if let value = value as? Value {
+    return value.asString.map { BinarySource.bytes($0) } ?? value.asNative.flatMap { asSource($0) }
+  }
+  if let text = value as? String { return BinarySource.bytes(text) }
+  return bytesOf(.nat(value)).map { BinarySource.bytes($0) }
+}
+
 func toBytes(_ value: Value) -> Data {
   if let source = value.asNative as? BinarySource { return source.data }
   if let data = bytesOf(value) { return data }

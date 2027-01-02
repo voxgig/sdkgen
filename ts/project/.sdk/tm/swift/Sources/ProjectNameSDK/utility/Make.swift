@@ -72,6 +72,86 @@ private func pointNamed(_ reqselector: VMap, _ point: VMap) -> Int {
   }.count
 }
 
+private func actionOf(_ point: VMap) -> Value {
+  return gpath(point, "select", "$action")
+}
+
+private func sameAction(_ called: Value, _ declared: Value) -> Bool {
+  return isNil(called) ? isNil(declared) : called == declared
+}
+
+private func existKeys(_ point: VMap) -> [String] {
+  return (gpath(point, "select", "exist").asList?.items ?? []).map { $0.asString ?? stringify($0) }
+}
+
+// The select.exist keys that the points of an action ask for and no one gives.
+private func absentKeys(_ ctx: Context, _ reqselector: VMap, _ selector: VMap, _ acting: [VMap]) -> [String] {
+  var missing: [String] = []
+  for candidate in acting {
+    for key in existKeys(candidate)
+    where !pointHas(ctx, reqselector, selector, candidate, key) && !missing.contains(key) {
+      missing.append(key)
+    }
+  }
+  return missing
+}
+
+// A terminal parameter marks a record route (/boards/{id}); a cross-reference
+// ends in the relationship's name (/posts/{id}/author). Failing that, the
+// shallower path wins. The same rule runs at generation time, in
+// helpers/opShape.ts: both sides must move together.
+private func ownPoint(_ points: [VMap]) -> VMap {
+  let parts = { (point: VMap) in gp(point, "parts").asList?.items ?? [] }
+  let terminal = { (point: VMap) in parts(point).last?.asString?.hasPrefix("{") == true }
+  var best = points[0]
+  for candidate in points {
+    if terminal(candidate) != terminal(best) ? terminal(candidate) : parts(candidate).count < parts(best).count {
+      best = candidate
+    }
+  }
+  return best
+}
+
+// select.exist can list more than the params needed to pick a point, so
+// nothing matches: a call without an action falls back to the entity's own
+// route, as generation does, and only to one that the call can fill.
+private func fallbackPoint(_ ctx: Context, _ points: [VMap], _ reqselector: VMap, _ selector: VMap) throws
+  -> VMap
+{
+  let opname = ctx.op?.name ?? ""
+  // A link that a record or a token holds needs no request, so no route.
+  let held = gp(ctx.transfer, "held").asBool == true
+
+  let action = gp(reqselector, "$action")
+  if !isNil(action) {
+    let acting = points.filter { action == actionOf($0) }
+    guard let first = acting.first else {
+      throw ctx.makeError("point_action_invalid",
+        "Operation \"\(opname)\" action \"\(stringify(action))\" is not valid.")
+    }
+    if !held {
+      throw ctx.makeError("point_no_match",
+        "Operation \"\(opname)\" action \"\(stringify(action))\" has no endpoint whose required " +
+          "fields are all given (missing: " +
+          absentKeys(ctx, reqselector, selector, acting).joined(separator: ", ") + ").")
+    }
+    return first
+  }
+
+  let plain = points.filter { isNil(actionOf($0)) }
+  if plain.isEmpty {
+    throw ctx.makeError("point_action_required",
+      "Operation \"\(opname)\" has only action endpoints; pass $action to choose one.")
+  }
+  let fillable = plain.filter { held || unfilledParams(ctx, $0).isEmpty }
+  if fillable.isEmpty {
+    throw ctx.makeError("point_no_match",
+      "Operation \"\(opname)\" has no endpoint whose path parameters are all given (missing: " +
+        unfilledParams(ctx, ownPoint(plain)).joined(separator: ", ") + ").")
+  }
+  return ownPoint(fillable)
+}
+
 // Once the point is known, a body of bytes it answers is refused and the
 // sources its binary fields carry are lifted out of the data.
 func makePointUtil(_ ctx: Context) throws -> VMap? {
@@ -92,11 +172,11 @@ private func selectPoint(_ ctx: Context) throws -> VMap? {
   let op = ctx.op!
 
   let allowop = option(ctx, DERIVED.allowop)
-  if !opKeys(ctx).contains(where: { allows(allowop, $0) }) {
-    let action = opAction(ctx).map { ":" + $0 } ?? ""
+  for held in opsHeld(ctx) where !opKeys(ctx, held).contains(where: { allows(allowop, $0) }) {
+    let action = held.action.map { ":" + $0 } ?? ""
     let allowOp = listText(option(ctx, OPTION["allow.op"]))
     throw ctx.makeError("point_op_allow",
-      "Operation \"\(op.name)\(action)\" not allowed by SDK option " + optionPath("allow.op")
+      "Operation \"\(held.op)\(action)\" not allowed by SDK option " + optionPath("allow.op")
         + " value: \"\(allowOp)\"")
   }
 
@@ -105,150 +185,38 @@ private func selectPoint(_ ctx: Context) throws -> VMap? {
       "Operation \"\(op.name)\" has no endpoint definitions.")
   }
 
-  let reqselector: VMap
-  let selector: VMap
-  if op.input == "data" {
-    reqselector = ctx.reqdata
-    selector = ctx.data
-  } else {
-    reqselector = ctx.reqmatch
-    selector = ctx.match
+  var points = op.points
+  if let linking = gp(ctx.transfer, "linking").asNative as? (VMap) -> Bool {
+    points = points.filter(linking)
   }
+
+  let reqselector = op.input == "data" ? ctx.reqdata : ctx.reqmatch
+  let selector = op.input == "data" ? ctx.data : ctx.match
+  let reqAction = gp(reqselector, "$action")
 
   // A lone point still needs the call's action to agree with its own; the
   // selection below refuses a mismatch either way.
-  if op.points.count == 1 &&
-    gp(reqselector, "$action") == gp(gp(op.points[0], "select"), "$action") {
-    ctx.point = op.points[0]
-  } else {
-    // Of the points the call satisfies, the one whose path it names most
-    // closely; the first of equals.
-    var point: VMap? = nil
-    var best = -1
-    for candidate in op.points {
-      let selectDef = gp(candidate, "select").asMap
-      var found = true
-
-      if let selectDef = selectDef {
-        if let existList = gp(selectDef, "exist").asList {
-          for ek in existList.items {
-            if !pointHas(ctx, reqselector, selector, candidate, ek.asString ?? "") {
-              found = false; break
-            }
-          }
-        }
-      }
-
-      if found {
-        let reqAction = gp(reqselector, "$action")
-        let selectAction = gp(selectDef == nil ? .noval : .map(selectDef!), "$action")
-        if reqAction != selectAction { found = false }
-      }
-
-      if found && !pointOutdone(ctx, reqselector, candidate) {
-        let score = pointNamed(reqselector, candidate)
-        if best < score {
-          point = candidate
-          best = score
-        }
-      }
-    }
-    let matched = -1 < best
-
-    // select.exist can list more than the params needed to pick a point (for
-    // /boards/{id} it is Trello's 17 optional query-includes), so a plain
-    // {id} call matches NOTHING. Fall back to the entity's own route rather
-    // than whichever point came last.
-    if !matched {
-      // A request naming an action reaches here only because that action's
-      // own point failed its exist test, so it is unbuildable whatever we
-      // pick. Refuse it BEFORE choosing a fallback: the guard below compares
-      // the chosen point's $action and would wave the request through
-      // whenever the fallback lands on the action point itself.
-      let unmatchedAction = gp(reqselector, "$action")
-      let acting = isNil(unmatchedAction) ? [] :
-        op.points.filter { unmatchedAction == gp(gp($0, "select"), "$action") }
-      if !acting.isEmpty {
-        var missing: [String] = []
-        for cand in acting {
-          for ek in gp(gp(cand, "select"), "exist").asList?.items ?? [] {
-            let key = ek.asString ?? stringify(ek)
-            if !pointHas(ctx, reqselector, selector, cand, key) && !missing.contains(key) {
-              missing.append(key)
-            }
-          }
-        }
-        throw ctx.makeError("point_no_match",
-          "Operation \"\(op.name)\" action \"\(stringify(unmatchedAction))\" has no endpoint " +
-            "whose required fields are all given (missing: \(missing.joined(separator: ", "))).")
-      }
-      if !isNil(unmatchedAction) {
-        throw ctx.makeError("point_action_invalid",
-          "Operation \"\(op.name)\" action \"\(stringify(unmatchedAction))\" is not valid.")
-      }
-
-      // A terminal parameter marks a record route (/boards/{id}); a
-      // cross-reference ends in the relationship's name (/posts/{id}/author).
-      // Failing that, the shallower path wins. The same rule runs at
-      // generation time, in helpers/opShape.ts — both sides must move
-      // together.
-      func partsLen(_ p: VMap) -> Int {
-        return gp(p, "parts").asList?.items.count ?? 0
-      }
-      func terminalParam(_ p: VMap) -> Bool {
-        guard let items = gp(p, "parts").asList?.items, let last = items.last else {
-          return false
-        }
-        return (last.asString ?? "").hasPrefix("{")
-      }
-
-      func ownPoint(_ points: [VMap]) -> VMap {
-        var best = points[0]
-        for candidate in points {
-          let candTerm = terminalParam(candidate)
-          let bestTerm = terminalParam(best)
-          if candTerm != bestTerm {
-            if candTerm { best = candidate }
-          }
-          else if partsLen(candidate) < partsLen(best) {
-            best = candidate
-          }
-        }
-        return best
-      }
-
-      // A call without an action falls back to a point without one, as
-      // generation does, and only to a route the call can fill.
-      let plain = op.points.filter { isNil(gp(gp($0, "select"), "$action")) }
-      if plain.isEmpty {
-        throw ctx.makeError("point_action_required",
-          "Operation \"\(op.name)\" has only action endpoints; pass $action to choose one.")
-      }
-
-      let fillable = plain.filter { unfilledParams(ctx, $0).isEmpty }
-
-      if fillable.isEmpty {
-        throw ctx.makeError("point_no_match",
-          "Operation \"\(op.name)\" has no endpoint whose path parameters are all given (missing: " +
-          unfilledParams(ctx, ownPoint(plain)).joined(separator: ", ") + ").")
-      }
-
-      point = ownPoint(fillable)
-    }
-
-    let reqAction = gp(reqselector, "$action")
-    if !isNil(reqAction), let point = point {
-      let pointSelect = gp(point, "select").asMap
-      let pointAction = gp(pointSelect == nil ? .noval : .map(pointSelect!), "$action")
-      if reqAction != pointAction {
-        throw ctx.makeError("point_action_invalid",
-          "Operation \"\(op.name)\" action \"\(stringify(reqAction))\" is not valid.")
-      }
-    }
-
-    ctx.point = point
+  if points.count == 1 && sameAction(reqAction, actionOf(points[0])) {
+    ctx.point = points[0]
+    return ctx.point
   }
 
+  // Of the points the call satisfies, the one whose path it names most
+  // closely; the first of equals.
+  var point: VMap? = nil
+  var best = -1
+  for candidate in points {
+    let found = sameAction(reqAction, actionOf(candidate)) &&
+      existKeys(candidate).allSatisfy { pointHas(ctx, reqselector, selector, candidate, $0) }
+    if found && !pointOutdone(ctx, reqselector, candidate) {
+      let score = pointNamed(reqselector, candidate)
+      if best < score {
+        point = candidate
+        best = score
+      }
+    }
+  }
+  ctx.point = try point ?? fallbackPoint(ctx, points, reqselector, selector)
   return ctx.point
 }
 
@@ -544,7 +512,7 @@ func makeFetchDefUtil(_ ctx: Context) throws -> VMap {
     fetchdef.entries["signal"] = .nat(signal)
   }
 
-  if let transfer = ctx.transfer {
+  if let transfer = transferOf(ctx) {
     fetchdef.entries["transfer"] = .map(transfer)
 
     // The core read, without the binary feature, asks for the bytes as stored.
@@ -565,7 +533,7 @@ func makeFetchDefUtil(_ ctx: Context) throws -> VMap {
       throw ctx.makeError("binary_source_spent", "A stream source is read once, and this one " +
         "has been: build a new one to send it again.")
     }
-    planBody(ctx, plan, fetchdef)
+    planBody(ctx, plan, fetchdef, ctx.transfer)
   } else if !isNil(spec.body) {
     fetchdef.entries["body"] = requestBody(ctx.point, spec.body)
   }
@@ -584,8 +552,8 @@ private func dropUnusedType(_ ctx: Context, _ spec: Spec) {
 
 // A body streamed from its sources: sized where every part is, and opened
 // again for another attempt only where every source can be read again.
-private func planBody(_ ctx: Context, _ plan: BodyPlan, _ fetchdef: VMap) {
-  let reader: () throws -> Data? = plan.reader(ctx)
+func planBody(_ ctx: Context, _ plan: BodyPlan, _ fetchdef: VMap, _ transfer: VMap?) {
+  let reader: () throws -> Data? = plan.reader(ctx, transfer)
   fetchdef.entries["body"] = .nat(reader)
   let headers = VMap()
   for (key, value) in gp(fetchdef, "headers").asMap?.entries ?? [:] where key.lowercased() != "content-length" {
@@ -596,7 +564,7 @@ private func planBody(_ ctx: Context, _ plan: BodyPlan, _ fetchdef: VMap) {
   }
   fetchdef.entries["headers"] = .map(headers)
   if plan.replayable {
-    let reopen: () -> (() throws -> Data?) = { plan.reader(ctx) }
+    let reopen: () -> (() throws -> Data?) = { plan.reader(ctx, transfer) }
     fetchdef.entries["reopen"] = .nat(reopen)
   }
 }
@@ -643,29 +611,34 @@ func makeRequestUtil(_ ctx: Context) throws -> Response {
   spec.step = "prerequest"
 
   let url = gp(fetchdef, "url").asString ?? ""
+  let ask: () throws -> Value = { try utility.fetcher(ctx, url, fetchdef) }
 
   var fetched: Value = .noval
   var fetchErr: Error? = nil
   do {
     if ctx.ctrl.cancelled {
-      throw ctx.makeError("request_aborted", "request aborted")
+      throw abortError(ctx)
     }
-    fetched = try utility.fetcher(ctx, url, fetchdef)
+    if let ready = gp(ctx.ctrl.transfer, "ready").asNative
+      as? (Context, String, @escaping () throws -> Value) throws -> Value
+    {
+      fetched = try ready(ctx, spec.method, ask)
+    } else {
+      fetched = try ask()
+    }
   } catch {
     fetchErr = error
   }
 
-  // A request that failed once its signal cancelled failed because of it,
-  // whatever the transport threw for it.
-  if fetchErr != nil && ctx.ctrl.cancelled {
-    response.err = ctx.makeError("request_aborted", "request aborted")
-  } else if let fe = fetchErr {
-    response.err = fe
+  if let fe = fetchErr {
+    response.err = abortError(ctx, fe)
   } else if isNil(fetched) {
     let m = VMap()
     m.entries["err"] = .nat(ctx.makeError("request_no_response", "response: undefined"))
     response = Response(m)
   } else if let fm = fetched.asMap {
+    let answered = gp(fetched, "url").asString ?? ""
+    ctx.out["answerUrl"] = answered.isEmpty ? url : answered
     registerLocation(ctx, url, fetched)
     response = Response(fm)
   } else {
@@ -675,7 +648,7 @@ func makeRequestUtil(_ ctx: Context) throws -> Response {
   // A source that failed while the transport read it says why; the
   // transport's own report names only itself.
   if let plan = spec.body.asNative as? BodyPlan, let failure = plan.failure, response.err != nil,
-    ctx.ctrl.signal?() != true
+    !ctx.ctrl.cancelled
   {
     response.err = failure
   }
@@ -715,6 +688,15 @@ func makeResponseUtil(_ ctx: Context) throws -> Response {
   _ = utility.graphqlErrors(ctx)
 
   _ = utility.transformResponse(ctx)
+
+  // A transfer that goes on from what this answer holds, such as a link.
+  if result.err == nil, let answered = gp(ctx.ctrl.transfer, "answered").asNative as? (Context) throws -> Void {
+    do {
+      try answered(ctx)
+    } catch {
+      result.err = abortError(ctx, error)
+    }
+  }
 
   if result.err == nil {
     result.ok = true

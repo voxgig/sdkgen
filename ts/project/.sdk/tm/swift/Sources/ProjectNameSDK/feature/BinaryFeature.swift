@@ -11,6 +11,12 @@ public struct BinaryPlugin {
   public typealias Sink = (write: (Data) throws -> Void, commit: () throws -> Void, abort: () -> Void)
   public typealias Hasher = (update: (Data) -> Void, digest: () -> String)
 
+  // One that is read as often as an upload in parts states it, in base64 or in hex.
+  typealias Checksum = (update: (Data) -> Void, digest: (_ hex: Bool) -> String)
+
+  // A digest that an answer or its link offers.
+  typealias Offered = (algorithm: String, value: String, invalid: Bool)
+
   public let name: String
   public var source: ((Context, Any, Int64?, String?, String?) throws -> BinarySourceBase)? = nil
   public var sink: ((Context, Any) throws -> Sink)? = nil
@@ -19,14 +25,22 @@ public struct BinaryPlugin {
   public var inside: ((Context, String, String) throws -> String)? = nil
   public var fileSink: ((Context, String, Bool) throws -> Sink)? = nil
   public var hasher: ((String) -> Hasher)? = nil
+  // digest: the hashes that an API asks for, by their names in the model.
+  var checksum: ((String) -> Checksum)? = nil
   // fs: the partial a resume token names, and a sink that can be kept.
   var resumePart: ((Context, String, VMap) throws -> Kept)? = nil
   var partSink: ((Context, String, Bool, Kept?) throws -> PartSink)? = nil
   // resume: the token check, and the receive step of a save() that resumes.
-  var check: ((Context, Value, String, VMap, String) throws -> VMap)? = nil
+  var check: ((Context, Value, BinaryCall) throws -> VMap)? = nil
   var receive: ((ResumeEnv, Context, Response, VMap, Expect, PartSink) throws -> Void)? = nil
   // session-tus, session-rufh: an upload session's wire dialect.
   var session: Dialect? = nil
+  // Every session plugin: its dialect at a URL that an answer hands out.
+  var linkDialect: BinaryLinkDialect? = nil
+  // indirect: files at links, and the upload sessions that links open.
+  var indirect: BinaryIndirect? = nil
+  // session-parts: uploads in parts, which count for themselves.
+  var parts: BinaryParts? = nil
 
   public init(name: String) {
     self.name = name
@@ -128,13 +142,115 @@ public struct BinaryPlugin {
     let digests: Bool
     let hasher: (String) -> Hasher?
     let expect: (Context, Response, VMap) throws -> Expect
-    let offeredDigest: (String) -> (algorithm: String, value: String, invalid: Bool)?
+    let offeredDigest: (String) -> Offered?
     let bodyChunks: (Context, Response) -> () throws -> Data?
     let entity: String
+    let url: String?
     let match: VMap
     let keepToken: (VMap) -> Void
     let dropToken: (String) -> Void
   }
+}
+
+// A request of an upload session at a link's URL.
+struct BinaryAsked {
+  let method: String
+  var headers: [String: String] = [:]
+}
+
+// The answer to one: its `record` is the JSON that a `bodied` dialect speaks.
+struct BinaryAnswer {
+  let phase: String
+  let status: Int
+  let headers: VMap
+  var record: Value = .noval
+  var size: Int64? = nil
+}
+
+// What an answer says of a session: an offset and a size as a dialect states
+// them, `complete` nil where nothing is said, and when the session ends.
+struct BinaryTold {
+  var offset = HeaderInteger.undeclared
+  var size = HeaderInteger.undeclared
+  var limit: Int64? = nil
+  var complete: Bool? = nil
+  var expires: Value = .noval
+}
+
+// An upload session dialect spoken at a URL that an answer hands out.
+protocol BinaryLinkDialect: SessionFar {
+  var dialect: String { get }
+  var revision: String { get }
+
+  func offset(_ size: Int64?) -> BinaryAsked
+  func append(_ offset: Int64, _ length: Int64, _ size: Int64?, _ last: Bool) -> BinaryAsked
+  func abandon() -> BinaryAsked
+  func told(_ answer: BinaryAnswer) -> BinaryTold
+
+  // Each append but the last is a multiple of this, and none is over `most`.
+  var grain: Int64 { get }
+  var most: Int64 { get }
+
+  // False where it takes no empty file.
+  var empty: Bool { get }
+
+  // Whether each of its requests states the size of the file.
+  var sized: Bool { get }
+
+  var bodied: Bool { get }
+
+  // Whether a status outside 2xx says that a part of the file is held.
+  func partial(_ status: Int) -> Bool
+}
+
+extension BinaryLinkDialect {
+  var grain: Int64 { 1 }
+  var most: Int64 { Int64.max }
+  var empty: Bool { true }
+  var sized: Bool { false }
+  var bodied: Bool { false }
+
+  func partial(_ status: Int) -> Bool { false }
+}
+
+protocol BinaryIndirect: BinaryLinks {
+  func read(_ feature: BinaryFeature, _ call: BinaryCall, _ opts: VMap?, _ ctrl: VMap?, _ transfer: VMap) throws
+
+  func write(_ feature: BinaryFeature, _ call: BinaryCall, _ source: Any, _ opts: VMap?, _ ctrl: VMap?,
+    _ transfer: VMap) throws
+
+  // The link as data, in the transfer's `stated`; no byte moves.
+  func show(_ feature: BinaryFeature, _ call: BinaryCall, _ opts: VMap?, _ ctrl: VMap?, _ transfer: VMap) throws
+}
+
+// One send() of an upload in parts.
+struct BinarySending {
+  let feature: BinaryFeature
+  let entity: ProjectNameEntityBase
+  let state: BinaryFeature.SessionRun.State
+  let source: BinarySourceBase
+  let transfer: VMap
+  let ctrl: VMap?
+}
+
+protocol BinaryParts {
+  typealias State = BinaryFeature.SessionRun.State
+
+  func way(_ to: BinarySending) throws -> BinarySessionWay
+
+  // The state of an entity after a create or a load of its record.
+  func found(_ ctx: Context, _ state: State) -> State
+
+  // The state of the record that an entity stands for now.
+  func counted(_ entity: ProjectNameEntityBase, _ state: State) throws -> State
+
+  // What a token holds beside the names of its entity and dialect, and the record's key.
+  func token(_ entity: ProjectNameEntityBase, _ state: State) throws -> (token: VMap, key: Value)
+
+  func resume(_ entity: ProjectNameEntityBase, _ token: VMap, _ invalid: (String) -> ProjectNameError) throws
+    -> (next: ProjectNameEntityBase, state: State, key: Value)
+
+  var far: PartsFar { get }
 }
 
 public final class BinaryFeature: BaseFeature, BinaryTransfers {
@@ -162,9 +278,16 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     var op = ""
   }
 
-  private var options = VMap()
+  private struct Open {
+    weak var kept: BinaryHeld.Kept?
+  }
+
+  private(set) var options = VMap()
   private var plugins: [String: BinaryPlugin] = [:]
+
+  // Of what every entity holds here, and of what is open.
   private let lock = NSLock()
+  private var open: [String: Open] = [:]
 
   public override init() {
     super.init()
@@ -202,43 +325,86 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     return try make(ctx, from, size, name, type)
   }
 
-  public func info(_ entity: AnyObject, _ slot: String) -> VMap? {
+  private func heldOf(_ owner: AnyObject) -> BinaryHeld? {
+    return (owner as? BinaryFar)?.held ?? (owner as? ProjectNameEntityBase)?.binaryHeld
+  }
+
+  func info(_ owner: AnyObject, _ slot: String) -> VMap? {
     lock.lock()
     defer { lock.unlock() }
-    guard let info = (entity as? ProjectNameEntityBase)?.binaryInfo[slot] else {
+    guard let info = heldOf(owner)?.info[slot] else {
       return nil
     }
     return clone(.map(info)).asMap
   }
 
-  public func token(_ entity: AnyObject, _ slot: String) -> VMap? {
+  func token(_ owner: AnyObject, _ slot: String) -> VMap? {
     lock.lock()
     defer { lock.unlock() }
-    guard let token = (entity as? ProjectNameEntityBase)?.binaryTokens[slot] else {
+    guard let found = heldOf(owner)?.tokens[slot], let kept = found.kept.token else {
       return nil
+    }
+    let token = VMap(kept.entries)
+    for (name, value) in found.own.entries {
+      token.entries[name] = value
+    }
+    for name in Array(token.entries.keys) where isNil(token.entries[name] ?? .noval) {
+      _ = token.entries.removeValue(forKey: name)
     }
     return clone(.map(token)).asMap
   }
 
   // The slot's last kept partial, a convenience: the call that kept it also
   // has it on its error.
-  private func keepToken(_ entity: ProjectNameEntityBase, _ slot: String, _ token: VMap) {
+  private func keepToken(_ held: BinaryHeld, _ slot: String, _ token: VMap) {
     lock.lock()
     defer { lock.unlock() }
-    entity.binaryTokens[slot] = token
+    let kept = BinaryHeld.Kept()
+    kept.token = token
+    held.tokens[slot] = (kept, VMap())
+  }
+
+  // An upload session's token, which its URL alone finds again. One that is
+  // `begun`, so of bytes that this call has not sent, gives way to any that is
+  // there, which may hold their digest. A holder that no slot has any more is
+  // let go as the next session opens.
+  func keepSession(_ held: BinaryHeld, _ slot: String, _ token: VMap, _ begun: Bool) {
+    lock.lock()
+    defer { lock.unlock() }
+    let url = token.entries["url"]?.asString ?? ""
+    let kept = open[url]?.kept ?? BinaryHeld.Kept()
+    if nil == open[url]?.kept {
+      open = open.filter { nil != $0.value.kept }
+      open[url] = Open(kept: kept)
+    }
+    if !begun || nil == kept.token {
+      kept.token = token
+    }
+    let own = VMap()
+    for name in ["entity", "slot", "match", "completes"] {
+      own.entries[name] = token.entries[name] ?? .null
+    }
+    held.tokens[slot] = (kept, own)
+  }
+
+  func dropSession(_ url: String) {
+    lock.lock()
+    defer { lock.unlock() }
+    open.removeValue(forKey: url)?.kept?.token = nil
   }
 
   // A call forgets the slot's token only when it is that call's own partial.
-  private func dropToken(_ entity: ProjectNameEntityBase, _ slot: String, _ part: String) {
+  private func dropToken(_ held: BinaryHeld, _ slot: String, _ part: String) {
     lock.lock()
     defer { lock.unlock() }
-    if entity.binaryTokens[slot]?.entries["part"]?.asString == part {
-      _ = entity.binaryTokens.removeValue(forKey: slot)
+    if held.tokens[slot]?.kept.token?.entries["part"]?.asString == part {
+      _ = held.tokens.removeValue(forKey: slot)
     }
   }
 
   // A plain operation that moves bytes is held to the switches too; a transfer
-  // of this feature's also gets its headers.
+  // of this feature's also gets its headers. By a link, those of the file are the
+  // leg's, and this request is only the one that asks for it.
   public override func preRequest(_ ctx: Context) {
     if let way = moves(ctx), fopt(options, way) == .bool(false) {
       ctx.out["request"] = denied(ctx, way)
@@ -263,15 +429,11 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
       }
     }
 
-    if transfer.entries["direction"]?.asString == "read" {
-      if let range = transfer.entries["range"]?.asMap {
-        setHeader("range", BinaryFeature.rangeHeader(range))
-      }
-      if fopt(options, "identity") != .bool(false) {
-        setHeader("accept-encoding", "identity")
-      }
-      if let ifRange = transfer.entries["ifRange"]?.asString {
-        setHeader("if-range", ifRange)
+    if transfer.entries["via"]?.asString == "link" {
+      (transfer.entries["before"]?.asNative as? (Context) -> Void)?(ctx)
+    } else if transfer.entries["direction"]?.asString == "read" {
+      for (name, value) in fileHeaders(transfer) {
+        setHeader(name, value)
       }
     } else if let repr = transfer.entries["reprDigest"]?.asString {
       setHeader("repr-digest", repr)
@@ -285,22 +447,41 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     }
   }
 
-  // What an upload's answer says of the stored version.
+  // What a request for a file asks of it: a part, unchanged, uncoded.
+  func fileHeaders(_ transfer: VMap) -> [(name: String, value: String)] {
+    var headers: [(name: String, value: String)] = []
+    if let range = transfer.entries["range"]?.asMap {
+      headers.append(("range", BinaryFeature.rangeHeader(range)))
+    }
+    if fopt(options, "identity") != .bool(false) {
+      headers.append(("accept-encoding", "identity"))
+    }
+    if let ifRange = transfer.entries["ifRange"]?.asString {
+      headers.append(("if-range", ifRange))
+    }
+    return headers
+  }
+
   public override func preDone(_ ctx: Context) {
     if let transfer = ctx.transfer, let session = gp(transfer, "session").asMap {
       session.entries["answer"] = .map(BinaryFeature.headerMap(ctx.result?.headers))
     }
-    sessionCreated(ctx)
+    sessionDone(ctx)
     guard let transfer = ctx.transfer, isMine(transfer),
-      transfer.entries["direction"]?.asString == "write"
+      transfer.entries["direction"]?.asString == "write", transfer.entries["via"]?.asString != "link"
     else {
       return
     }
     BinaryFeature.sent(transfer)
+    BinaryFeature.stored(transfer, ctx.result?.status ?? -1, .map(ctx.result?.headers ?? VMap()))
+  }
+
+  // What an upload's answer says of the stored version.
+  static func stored(_ transfer: VMap, _ status: Int, _ headers: Value) {
     let info = VMap()
-    info.entries["status"] = .int(Int64(ctx.result?.status ?? -1))
+    info.entries["status"] = .int(Int64(status))
     info.entries["size"] = transfer.entries["count"] ?? .int(0)
-    let etag = Response.headerValue(.map(ctx.result?.headers ?? VMap()), "etag")
+    let etag = Response.headerValue(headers, "etag")
     if !etag.isEmpty {
       info.entries["etag"] = .string(etag)
     }
@@ -308,15 +489,17 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     transfer.entries["info"] = .map(info)
   }
 
-  public func sessionSend(_ entity: ProjectNameEntityBase, _ source: Any, _ opts: VMap?, _ ctrl: VMap?) throws {
-    try SessionRun(self, entity).send(source, opts, ctrl)
+  func sessionSend(_ entity: ProjectNameEntityBase, _ source: Any, _ opts: VMap?, _ ctrl: VMap?) throws
+    -> ProjectNameEntityBase
+  {
+    return try SessionRun(self, entity).send(source, opts, ctrl)
   }
 
-  public func sessionToken(_ entity: ProjectNameEntityBase) -> VMap {
-    return SessionRun(self, entity).token()
+  func sessionToken(_ entity: ProjectNameEntityBase) throws -> VMap {
+    return try SessionRun(self, entity).token()
   }
 
-  public func sessionResume(_ entity: ProjectNameEntityBase, _ token: VMap) throws -> ProjectNameEntityBase {
+  func sessionResume(_ entity: ProjectNameEntityBase, _ token: VMap) throws -> ProjectNameEntityBase {
     return try SessionRun(self, entity).resume(token)
   }
 
@@ -324,36 +507,29 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     return plugins[name]?.session
   }
 
+  func linkDialect(_ dialect: Value) -> BinaryLinkDialect? {
+    return SessionRun.plugin(dialect).flatMap { plugins[$0]?.linkDialect }
+  }
+
+  var partsPlugin: BinaryParts? { plugins["session-parts"]?.parts }
+
+  var links: BinaryLinks? { plugins["indirect"]?.indirect }
+
+  func spoken(_ dialect: Value) -> SessionFar? { linkDialect(dialect) }
+
+  var partsFar: PartsFar? { partsPlugin?.far }
+
+  // The digest plugin's hashes, or nil where it is off.
+  func hasher(_ algorithm: String) -> BinaryPlugin.Hasher? { plugins["digest"]?.hasher?(algorithm) }
+
+  func checksum(_ name: String) -> BinaryPlugin.Checksum? { plugins["digest"]?.checksum?(name) }
+
   func option(_ name: String) -> Value {
     return fopt(options, name)
   }
 
   func refusesWrite(_ ctx: Context) -> ProjectNameError? {
     return fopt(options, "write") == .bool(false) ? denied(ctx, "write") : nil
-  }
-
-  // A session's own run of an operation: marked as this feature's, so its
-  // dialect's headers are sent; it reports no progress of its own.
-  func sessionTransfer(_ dialect: String, _ phase: String, _ headers: [String: String]) -> VMap {
-    let sent = VMap()
-    for (name, value) in headers {
-      sent.entries[name] = .string(value)
-    }
-    let transfer = vm(
-      ("slot", .string("")), ("direction", .string("write")), ("count", .int(0)), ("attempt", .int(0)),
-      ("session", .map(vm(("dialect", .string(dialect)), ("phase", .string(phase)), ("headers", .map(sent))))))
-    transfer.entries["mark$"] = .nat(Mark(self))
-    return transfer
-  }
-
-  // A create of a session entity says where the session is.
-  private func sessionCreated(_ ctx: Context) {
-    guard ctx.op?.name == "create", let entity = ctx.entity as? ProjectNameEntityBase,
-      entity.binarySession != nil, let result = ctx.result, result.ok, let url = ctx.spec?.url
-    else {
-      return
-    }
-    SessionRun.located(ctx, entity, url, Response.headerValue(.map(result.headers), "location"))
   }
 
   // An answer's headers, plain, by lowercase name.
@@ -365,7 +541,18 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     return out
   }
 
-  public func bytes(_ call: BinaryCall, _ opts: VMap?, _ ctrl: VMap?) throws -> Data {
+  func link(_ call: BinaryCall, _ opts: VMap?, _ ctrl: VMap?) throws -> VMap {
+    try allowed(call)
+    let transfer = newTransfer(call.slot, call.direction, opts, ctrl)
+    try indirect(call).show(self, call, opts, ctrl, transfer)
+    return transfer.entries["stated"]?.asMap ?? VMap()
+  }
+
+  private func indirect(_ call: BinaryCall) throws -> BinaryIndirect {
+    return try plugin(call, "indirect", "link()").indirect!
+  }
+
+  func bytes(_ call: BinaryCall, _ opts: VMap?, _ ctrl: VMap?) throws -> Data {
     let memory: (Context, VMap) throws -> BinaryPlugin.Sink = { _, into in
       var all = Data()
       return (
@@ -377,7 +564,7 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     return bytesOf(transfer.entries["bytes"] ?? .noval) ?? Data()
   }
 
-  public func stream(_ call: BinaryCall, _ opts: VMap?, _ ctrl: VMap?) throws -> BinaryReadStream {
+  func stream(_ call: BinaryCall, _ opts: VMap?, _ ctrl: VMap?) throws -> BinaryReadStream {
     _ = try plugin(call, "stream", "stream()")
     let holder = Holder()
     let transfer = try read(call, opts, ctrl, nil, "defer", holder)
@@ -386,7 +573,7 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     return BinaryReadStream(chunks, transfer, { holder.release?() })
   }
 
-  public func pipe(_ call: BinaryCall, _ sink: Any, _ opts: VMap?, _ ctrl: VMap?) throws {
+  func pipe(_ call: BinaryCall, _ sink: Any, _ opts: VMap?, _ ctrl: VMap?) throws {
     let plugin = try self.plugin(call, "stream", "pipe()")
     guard let make = plugin.sink else {
       throw call.ctx.makeError("binary_sink_required", "pipe() takes an OutputStream or a (Data) -> Void.")
@@ -395,7 +582,7 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     _ = try read(call, opts, ctrl, { _, _ in target }, "sink", Holder())
   }
 
-  public func save(_ call: BinaryCall, _ path: String, _ opts: VMap?, _ ctrl: VMap?) throws {
+  func save(_ call: BinaryCall, _ path: String, _ opts: VMap?, _ ctrl: VMap?) throws {
     let plugin = try self.plugin(call, "fs", "save()")
     try allowed(call)
     let overwrite = opts?.entries["overwrite"] == .bool(true)
@@ -422,8 +609,7 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
       throw call.ctx.makeError("binary_feature_inactive", "save() with a resume token needs the binary " +
         "feature's resume plugin, which this SDK does not have active.")
     }
-    let token = try check(call.ctx, given, call.entity.getName(), clone(.map(call.entity.match)).asMap ?? VMap(),
-      call.slot)
+    let token = try check(call.ctx, given, call)
     let offset = token.entries["offset"]?.asInt ?? 0
     let size = token.entries["size"]?.asInt ?? 0
     let asked = VMap(opts?.entries ?? [:])
@@ -433,7 +619,7 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     return (token: token, opts: asked, resuming: resuming)
   }
 
-  public func saveInto(_ call: BinaryCall, _ dir: String, _ opts: VMap?, _ ctrl: VMap?) throws {
+  func saveInto(_ call: BinaryCall, _ dir: String, _ opts: VMap?, _ ctrl: VMap?) throws {
     let plugin = try self.plugin(call, "fs", "saveInto()")
     try allowed(call)
     if let given = opts?.entries["resume"], !isNil(given) {
@@ -470,9 +656,14 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     _ = try read(call, opts, ctrl, nil, "sink", Holder(), named)
   }
 
-  public func put(_ call: BinaryCall, _ source: Any, _ opts: VMap?, _ ctrl: VMap?) throws {
+  func put(_ call: BinaryCall, _ source: Any, _ opts: VMap?, _ ctrl: VMap?) throws {
     try allowed(call)
-    let transfer = newTransfer(call, opts, ctrl)
+    let transfer = newTransfer(call.slot, call.direction, opts, ctrl)
+    if nil != call.filed {
+      try indirect(call).write(self, call, source, opts, ctrl, transfer)
+      finish(call, transfer)
+      return
+    }
     if let src = source as? BinarySourceBase, let size = src.size {
       transfer.entries["total"] = .int(size)
     } else if let data = source as? Data {
@@ -522,7 +713,7 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     return nil
   }
 
-  private func denied(_ ctx: Context, _ way: String) -> ProjectNameError {
+  func denied(_ ctx: Context, _ way: String) -> ProjectNameError {
     return ctx.makeError("binary_denied", "This SDK's binary feature is set not to " +
       (way == "read" ? "download" : "upload") + " bytes (option " + way + ": false).")
   }
@@ -533,7 +724,8 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     }
   }
 
-  private func plugin(_ call: BinaryCall, _ name: String, _ what: String) throws -> BinaryPlugin {
+  // An active plugin, or the refusal of what needs it.
+  func plugin(_ call: BinaryCall, _ name: String, _ what: String) throws -> BinaryPlugin {
     guard let found = plugins[name] else {
       throw call.ctx.makeError("binary_feature_inactive", what + " needs the binary feature's " + name +
         " plugin, which this SDK does not have active.")
@@ -551,14 +743,25 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     return merged
   }
 
-  private func newTransfer(_ call: BinaryCall, _ opts: VMap?, _ ctrl: VMap?) -> VMap {
+  // A transfer record of this feature's.
+  func newTransfer(_ slot: String, _ direction: String, _ opts: VMap?, _ ctrl: VMap?) -> VMap {
     let transfer = vm(
-      ("slot", .string(call.slot)), ("direction", .string(call.direction)),
+      ("slot", .string(slot)), ("direction", .string(direction)),
       ("count", .int(0)), ("attempt", .int(0)))
     for key in ["ifMatch", "ifNoneMatch"] {
       if let given = opts?.entries[key]?.asString {
         transfer.entries[key] = .string(given)
       }
+    }
+    if "read" == direction {
+      let waited: (Context, String, @escaping () throws -> Value) throws -> Value = {
+        [weak self, weak transfer] ctx, method, ask in
+        guard let self = self, let transfer = transfer else {
+          return try ask()
+        }
+        return try self.ready(ctx, transfer, method, ask)
+      }
+      transfer.entries["ready"] = .nat(waited)
     }
     let progress = ctrl?.entries["progress"]?.asNative as? ((VMap) -> Void)
     var last = 0.0
@@ -582,6 +785,9 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
         ("total", transfer.entries["total"] ?? .noval),
         ("attempt", .int(attempt)),
         ("restarted", .bool(restarted)))
+      if let part = transfer.entries["part"], !isNil(part) {
+        state.entries["part"] = part
+      }
       return { progress(state) }
     }
     let tick: (Bool) -> Void = { final in due(final)?() }
@@ -589,6 +795,34 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     transfer.entries["tick"] = .nat(tick)
     transfer.entries["mark$"] = .nat(Mark(self))
     return transfer
+  }
+
+  // The API answers for a file that is still to be made with status 202 and a
+  // time to wait. A GET is then sent again, after `idle` at the latest, and in
+  // one call fewer times than `attempts`.
+  func ready(_ ctx: Context, _ transfer: VMap, _ method: String, _ ask: () throws -> Value) throws -> Value {
+    let attempts = numericOption(fopt(options, "attempts"), SessionRun.attemptsDefault, 1)
+    while true {
+      let answer = try ask()
+      let wait = 202 != fresStatus(answer).0 || "GET" != method.uppercased() ? -1
+        : retryAfterMs(fresHeader(answer, "retry-after").0, Int64(Date().timeIntervalSince1970 * 1000))
+      let waits = 1 + (transfer.entries["waits"]?.asInt ?? 0)
+      if wait < 0 || attempts <= waits {
+        return answer
+      }
+      transfer.entries["waits"] = .int(waits)
+      releaseBody(answer)
+      try pause(ctx, wait, ctx.ctrl.signal)
+    }
+  }
+
+  // Waits as long as an answer asks, after `idle` at the latest.
+  func pause(_ ctx: Context, _ wait: Int64, _ signal: (() -> Bool)?) throws {
+    let idle = Int64(transferLimits(ctx).idle)
+    let ms = Int(Swift.min(0 < idle ? Swift.min(wait, idle) : wait, Int64(Int32.max)))
+    if fwait(nil, signal.map { vm(("signal", .nat($0))) }, ms) {
+      throw abortError(ctx)
+    }
   }
 
   private func read(
@@ -602,7 +836,7 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
       throw call.ctx.makeError("binary_range_invalid", "A range is { start, length } or { last }, " +
         "in whole bytes, with length and last at least 1.")
     }
-    let transfer = newTransfer(call, opts, ctrl)
+    let transfer = newTransfer(call.slot, call.direction, opts, ctrl)
     if let asked = range.asMap {
       transfer.entries["range"] = .map(VMap(asked.entries))
     }
@@ -626,7 +860,11 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
       _ = transfer.entries.removeValue(forKey: "receive")
     }
 
-    _ = try call.run(call.select, withTransfer(ctrl, transfer))
+    if nil != call.filed {
+      try indirect(call).read(self, call, opts, ctrl, transfer)
+    } else {
+      _ = try call.run(call.select, withTransfer(ctrl, transfer))
+    }
 
     if mode != "defer" {
       finish(call, transfer)
@@ -646,7 +884,7 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     }
     lock.lock()
     defer { lock.unlock() }
-    call.entity.binaryInfo[call.slot] = info
+    call.held.info[call.slot] = info
   }
 
   private func receive(
@@ -708,8 +946,8 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
   // Built per call, so a transfer record never holds the entity.
   private func resumeEnv(_ call: BinaryCall, _ transfer: VMap) -> BinaryPlugin.ResumeEnv {
     let digests = plugins["digest"]?.hasher
-    let entity = call.entity
-    let slot = transfer.entries["slot"]?.asString ?? call.slot
+    let held = call.held
+    let slot = call.slot
     return BinaryPlugin.ResumeEnv(
       options: options,
       digests: digests != nil,
@@ -722,16 +960,17 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
       },
       offeredDigest: { header in BinaryFeature.offeredDigest(header) },
       bodyChunks: { ctx, response in BinaryFeature.bodyChunks(ctx, response) },
-      entity: entity.getName(),
-      match: clone(.map(entity.match)).asMap ?? VMap(),
-      keepToken: { [weak self, weak entity] token in
-        if let entity = entity {
-          self?.keepToken(entity, slot, token)
+      entity: call.name,
+      url: call.far?.url,
+      match: call.match,
+      keepToken: { [weak self, weak held] token in
+        if let held = held {
+          self?.keepToken(held, slot, token)
         }
       },
-      dropToken: { [weak self, weak entity] part in
-        if let entity = entity {
-          self?.dropToken(entity, slot, part)
+      dropToken: { [weak self, weak held] part in
+        if let held = held {
+          self?.dropToken(held, slot, part)
         }
       })
   }
@@ -750,7 +989,8 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
 
     try fileStatus(ctx, response, true)
 
-    let type = try answeredFile(ctx, headers, fopt(options, "identity") != .bool(false))
+    let type = try answeredFile(ctx, headers, fopt(options, "identity") != .bool(false),
+      transfer.entries["media"]?.asString)
     let encoded = !contentCoding(headers).isEmpty
     info.entries["type"] = .string(type)
 
@@ -812,8 +1052,11 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
         + optionPath("limit.buffer") + " (\(max) bytes)")
     }
 
-    let named = BinaryFeature.offeredDigest(Response.headerValue(headers, "content-digest")) ??
-      BinaryFeature.offeredDigest(206 == status ? "" : Response.headerValue(headers, "repr-digest"))
+    // Of the whole file: what its link states, and a Repr-Digest.
+    let whole = 200 == status
+    let named = (whole ? transfer.entries["digest"]?.asNative as? BinaryPlugin.Offered : nil) ??
+      BinaryFeature.offeredDigest(Response.headerValue(headers, "content-digest")) ??
+      BinaryFeature.offeredDigest(whole ? Response.headerValue(headers, "repr-digest") : "")
     // Both digest fields cover the coded bytes (RFC 9530), and a coded answer
     // reaches the SDK decoded: neither can be compared.
     let digest = encoded ? nil : named
@@ -863,13 +1106,17 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
       plugins["digest"]?.hasher?(algorithm)
     }
     let tick = transfer.entries["tick"]?.asNative as? ((Bool) -> Void)
-    transfer.entries["attempt"] = .int((transfer.entries["attempt"]?.asInt ?? 0) + 1)
-    transfer.entries["count"] = .int(0)
     let next = BinaryFeature.bodyChunks(ctx, response)
     var count: Int64 = 0
+    var begun = false
     var ended = false
 
     func take() throws -> Data? {
+      if !begun {
+        begun = true
+        transfer.entries["attempt"] = .int((transfer.entries["attempt"]?.asInt ?? 0) + 1)
+        transfer.entries["count"] = .int(0)
+      }
       let got: Data?
       do {
         got = try next()
@@ -941,13 +1188,22 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
   // cancelled control stops between chunks.
   private static func bodyChunks(_ ctx: Context, _ response: Response) -> () throws -> Data? {
     if let reader = response.stream {
-      let signal = ctx.ctrl.signal
-      return {
-        if signal?() == true {
+      let ended = { () throws in
+        if ctx.ctrl.cancelled {
           response.cancel?()
-          throw ctx.makeError("request_aborted", "The request was aborted.")
+          throw abortError(ctx)
         }
-        return try reader()
+      }
+      return {
+        do {
+          try ended()
+          let chunk = try reader()
+          // A body that the signal closed may end as if it were whole.
+          try ended()
+          return chunk
+        } catch {
+          throw abortError(ctx, error)
+        }
       }
     }
     var pending: Data?
@@ -1122,7 +1378,7 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
 
   // Digest fields: the strongest SHA-2 digest offered, the last of an
   // algorithm counting; one that is not `:<base64>:` is invalid.
-  static func offeredDigest(_ header: String) -> (algorithm: String, value: String, invalid: Bool)? {
+  static func offeredDigest(_ header: String) -> BinaryPlugin.Offered? {
     var found: [String: String] = [:]
     for item in header.split(separator: ",") {
       let text = String(item)

@@ -138,6 +138,20 @@ public final class BinarySource: BinarySourceBase {
     return try feature.source(client.getRootCtx(), "path", path, nil, name, type)
   }
 
+  // The file at a URL the caller holds, a String or a URL.
+  public static func link(_ client: ProjectNameSDK, _ url: Any?, _ opts: VMap? = nil) throws -> BinaryFar {
+    return try links(client, "link").source(client.getRootCtx(), url, opts)
+  }
+
+  // Ends the upload session that a slot's token names, with what it holds.
+  public static func abort(_ client: ProjectNameSDK, _ token: VMap?, _ ctrl: VMap? = nil) throws {
+    try links(client, "abort").abort(client.getRootCtx(), token, ctrl)
+  }
+
+  private static func links(_ client: ProjectNameSDK, _ method: String) throws -> BinaryLinks {
+    return try plugin(client, "indirect", method).links!
+  }
+
   private static func plugin(_ client: ProjectNameSDK, _ plugin: String, _ method: String) throws
     -> BinaryTransfers
   {
@@ -175,6 +189,12 @@ public final class BodyPlan: CustomStringConvertible {
       attempt += 1
       change()
       return attempt
+    }
+
+    func current(_ mine: Int) -> Bool {
+      lock.lock()
+      defer { lock.unlock() }
+      return mine == attempt
     }
 
     func count(_ mine: Int, _ change: () -> (() -> Void)?) -> (() -> Void)? {
@@ -232,7 +252,12 @@ public final class BodyPlan: CustomStringConvertible {
 
   // One attempt's body: each chunk counted into the transfer as it is read.
   public func reader(_ ctx: Context) -> () throws -> Data? {
-    let transfer = ctx.transfer
+    return reader(ctx, ctx.transfer)
+  }
+
+  // Counts the bytes of the plan's sources into the transfer, not those of a
+  // form around them.
+  func reader(_ ctx: Context, _ transfer: VMap?) -> () throws -> Data? {
     let reads = self.reads
     let mine = reads.begin {
       if let transfer = transfer {
@@ -244,12 +269,12 @@ public final class BodyPlan: CustomStringConvertible {
     var at = 0
     var current: (() throws -> Data?)? = nil
 
-    func counted(_ chunk: Data) -> Data {
+    func counted(_ chunk: Data, _ size: Int) -> Data {
       let report = reads.count(mine) {
         guard let transfer = transfer else {
           return nil
         }
-        transfer.entries["count"] = .int((transfer.entries["count"]?.asInt ?? 0) + Int64(chunk.count))
+        transfer.entries["count"] = .int((transfer.entries["count"]?.asInt ?? 0) + Int64(size))
         let due = transfer.entries["due"]?.asNative as? (Bool) -> (() -> Void)?
         return due.flatMap { $0(false) }
       }
@@ -264,7 +289,7 @@ public final class BodyPlan: CustomStringConvertible {
         if let reading = current {
           if let chunk = try reading() {
             if !chunk.isEmpty {
-              return counted(chunk)
+              return counted(chunk, chunk.count)
             }
             continue
           }
@@ -278,12 +303,16 @@ public final class BodyPlan: CustomStringConvertible {
         if let source = part as? BinarySourceBase {
           current = try source.chunks(ctx)
         } else if let bytes = part as? Data, !bytes.isEmpty {
-          return counted(bytes)
+          return counted(bytes, 0)
         }
       }
     }
 
     return {
+      // A transport may read on after its answer, when the source is let go.
+      if !reads.current(mine) {
+        throw URLError(.requestBodyStreamExhausted)
+      }
       do {
         return try next()
       } catch {
@@ -354,16 +383,55 @@ public final class BinaryReadStream {
 
 // The run of an entity's own operation a binary handle asks the feature for.
 public struct BinaryCall {
-  public let entity: ProjectNameEntityBase
+  public let entity: ProjectNameEntityBase?
   public let ctx: Context
   public let slot: String
   public let direction: String
   public let select: VMap
   public let run: (VMap, VMap) throws -> Value
+
+  // The operation that the call runs.
+  var op = ""
+
+  // The file at a link of the caller's own, in place of an entity.
+  var far: BinaryFar? = nil
+
+  // The call that would move the bytes directly, where a link moves them.
+  var filed: Filed? = nil
+
+  // Whether an upload in parts makes the call.
+  var parts = false
+
+  var name: String { entity?.getName() ?? "link" }
+
+  var match: VMap { clone(.map(entity?.match ?? VMap())).asMap ?? VMap() }
+
+  // What is kept of whose bytes the call moves.
+  var held: BinaryHeld { far?.held ?? entity!.binaryHeld }
+}
+
+// What the SDK keeps of an entity's bytes, or of those at a link, for as long
+// as that one lives.
+final class BinaryHeld {
+  // A token, in a holder that each slot which keeps the same upload session
+  // shares: what ends the session empties it.
+  final class Kept {
+    var token: VMap? = nil
+  }
+
+  // What the last transfer of each slot recorded.
+  var info: [String: VMap] = [:]
+
+  // What resumes each slot's last partial download or session upload: `own` is
+  // what of it is this slot's, whoever filled the holder.
+  var tokens: [String: (kept: Kept, own: VMap)] = [:]
+
+  // An upload session entity's record of its session, which the feature makes.
+  var session: AnyObject? = nil
 }
 
 // The active binary feature, as the client and the handle reach it.
-public protocol BinaryTransfers: AnyObject {
+protocol BinaryTransfers: AnyObject {
   func has(_ plugin: String) -> Bool
   func source(
     _ ctx: Context, _ kind: String, _ from: Any, _ size: Int64?, _ name: String?, _ type: String?
@@ -378,6 +446,91 @@ public protocol BinaryTransfers: AnyObject {
   func token(_ entity: AnyObject, _ slot: String) -> VMap?
   // An upload session entity's send(), token() and resume().
   func sessionSend(_ entity: ProjectNameEntityBase, _ source: Any, _ opts: VMap?, _ ctrl: VMap?) throws
-  func sessionToken(_ entity: ProjectNameEntityBase) -> VMap
+    -> ProjectNameEntityBase
+  func sessionToken(_ entity: ProjectNameEntityBase) throws -> VMap
   func sessionResume(_ entity: ProjectNameEntityBase, _ token: VMap) throws -> ProjectNameEntityBase
+
+  // Where a slot's bytes move, as its link states it; none of them moves.
+  func link(_ call: BinaryCall, _ opts: VMap?, _ ctrl: VMap?) throws -> VMap
+
+  // The active plugin that moves files by links, or nil.
+  var links: BinaryLinks? { get }
+
+  // What plays a session dialect's far end in the mock, or nil where none speaks
+  // it at a link.
+  func spoken(_ dialect: Value) -> SessionFar?
+
+  // What plays the far end of uploads in parts there, or nil.
+  var partsFar: PartsFar? { get }
+}
+
+// Files at a caller's own links, and the end of an upload session.
+protocol BinaryLinks: AnyObject {
+  func source(_ ctx: Context, _ url: Any?, _ opts: VMap?) throws -> BinaryFar
+  func abort(_ ctx: Context, _ token: VMap?, _ ctrl: VMap?) throws
+}
+
+// A file at a URL the caller holds, moved as a slot handle moves an entity's.
+public final class BinaryFar {
+  let url: String
+  let held = BinaryHeld()
+  private let feature: BinaryTransfers
+  private let makeCall: (BinaryFar, String) throws -> BinaryCall
+
+  init(_ feature: BinaryTransfers, _ url: String, _ makeCall: @escaping (BinaryFar, String) throws -> BinaryCall) {
+    self.feature = feature
+    self.url = url
+    self.makeCall = makeCall
+  }
+
+  public func bytes(_ opts: VMap? = nil, _ ctrl: VMap? = nil) throws -> Data {
+    return try feature.bytes(makeCall(self, "read"), opts, ctrl)
+  }
+
+  @discardableResult
+  public func put(_ source: Any, _ opts: VMap? = nil, _ ctrl: VMap? = nil) throws -> BinaryFar {
+    try feature.put(makeCall(self, "write"), source, opts, ctrl)
+    return self
+  }
+
+  public func stream(_ opts: VMap? = nil, _ ctrl: VMap? = nil) throws -> BinaryReadStream {
+    return try feature.stream(makeCall(self, "read"), opts, ctrl)
+  }
+
+  public func open(_ opts: VMap? = nil, _ ctrl: VMap? = nil) throws -> BinaryReadStream {
+    return try stream(opts, ctrl)
+  }
+
+  @discardableResult
+  public func pipe(_ sink: Any, _ opts: VMap? = nil, _ ctrl: VMap? = nil) throws -> BinaryFar {
+    try feature.pipe(makeCall(self, "read"), sink, opts, ctrl)
+    return self
+  }
+
+  @discardableResult
+  public func save(_ path: String, _ opts: VMap? = nil, _ ctrl: VMap? = nil) throws -> BinaryFar {
+    try feature.save(makeCall(self, "read"), path, opts, ctrl)
+    return self
+  }
+
+  @discardableResult
+  public func saveInto(_ dir: String, _ opts: VMap? = nil, _ ctrl: VMap? = nil) throws -> BinaryFar {
+    try feature.saveInto(makeCall(self, "read"), dir, opts, ctrl)
+    return self
+  }
+
+  public func info() -> VMap? {
+    return feature.info(self, "")
+  }
+
+  public func token() -> VMap? {
+    return feature.token(self, "")
+  }
+}
+
+// The URL is a capability, so the file is described and its URL never shown.
+extension BinaryFar: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+  public var description: String { "BinaryFar" }
+  public var debugDescription: String { description }
+  public var customMirror: Mirror { Mirror(self, children: [:]) }
 }

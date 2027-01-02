@@ -79,7 +79,8 @@ public final class ValidateFeature: BaseFeature {
   // the error here rejects the operation before the request is built - the
   // same seam rbac uses one stage earlier through ctx.out["point"].
   public override func preSpec(_ ctx: Context) {
-    if !active || !request {
+    // What a link that is held already moves asks nothing of the operation.
+    if !active || !request || gp(ctx.transfer, "held").asBool == true {
       return
     }
 

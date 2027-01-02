@@ -33,8 +33,10 @@ const Entity = cmp(function Entity(props: any) {
 
   const ff = Path.normalize(__dirname + '/../../../src/cmp/swift/fragment/')
 
-  const binarySlot = binarySlotSource(cls, entitySlots(entity, linkedSlotOptions(model, target)))
-  const session = sessionSource(cls, entity.name, entitySession(entity))
+  const slotOptions = linkedSlotOptions(model, target)
+  const binarySlot = binarySlotSource(cls, entitySlots(entity, slotOptions))
+  const session = sessionSource(model.const.Name, cls, entity.name, entitySession(entity, slotOptions),
+    entityColl)
 
   // Entity files join the copied runtime under Sources/ProjectNameSDK/entity.
   Folder({ name: 'Sources' }, () => {
@@ -112,6 +114,10 @@ function binarySlotSource(cls: string, slots: any[]): string | undefined {
   const param = 0 === named.length ? '' :
     named.length < slots.length ? '_ slot: String? = nil' : '_ slot: String'
 
+  const link = (link: any) => '[' + Object.keys(link).sort().map((way) => `${lit(way)}: .init(` +
+    `op: ${lit(link[way].op)}, action: ${lit(link[way].action)}` +
+    (null == link[way].session ? '' : `, session: [${link[way].session.map(lit).join(', ')}]`) + ')').join(', ') + ']'
+
   const lines: string[] = [
     ...(0 === named.length ? [] : [
       'public enum BinarySlot {',
@@ -120,8 +126,9 @@ function binarySlotSource(cls: string, slots: any[]): string | undefined {
       '',
     ]),
     `private static let binarySlots: [String: BinaryHandle<${cls}>.Slot] = [`,
-    ...slots.map((slot: any) => `  ${lit(slot.name)}: (action: ${lit(slot.action)}, ` +
-      `read: ${lit(slot.read)}, write: ${lit(slot.write)}),`),
+    ...slots.map((slot: any) => `  ${lit(slot.name)}: .init(action: ${lit(slot.action)}, ` +
+      `read: ${lit(slot.read)}, write: ${lit(slot.write)}` + (null == slot.max ? '' : `, max: ${slot.max}`) +
+      (null == slot.link ? '' : `,\n    link: ${link(slot.link)}`) + '),'),
     ']',
     '',
     '// An entity\'s bytes never enter its data: they are reached by slot.',
@@ -136,22 +143,33 @@ function binarySlotSource(cls: string, slots: any[]): string | undefined {
 // An upload session's send(), token() and resume(), through the binary
 // feature; the overridden binarySession is the marker the feature and the
 // suites read.
-function sessionSource(cls: string, name: string,
-  session: { dialect: string, append: string, offset: string } | undefined): string | undefined {
+function sessionSource(Name: string, cls: string, name: string, session: any, entityColl: any): string | undefined {
   if (null == session) return undefined
   const lit = (v: string) => swiftString(v)
+  const classOf = (op: any) => entityClassName({ name: op.entity, Name: op.accessor }, entityColl)
+  // The class of the record that completes an upload in parts, which send() answers.
+  const sentCls = null == session.complete?.entity ? cls : classOf(session.complete)
+  // The other entities whose operations the upload runs.
+  const others = Object.fromEntries([session.part, session.complete, session.held]
+    .filter((op) => null != op?.entity).map((op: any) => [op.entity, classOf(op)]))
   const lines: string[] = [
     'public override var binarySession: VMap? {',
-    `  return vm(("dialect", .string(${lit(session.dialect)})), ("append", .string(${lit(session.append)})),`,
-    `    ("offset", .string(${lit(session.offset)})))`,
+    ...('parts' === session.dialect ? [`  return vm(("dialect", .string(${lit(session.dialect)})))`] : [
+      `  return vm(("dialect", .string(${lit(session.dialect)})), ("append", .string(${lit(session.append)})),`,
+      `    ("offset", .string(${lit(session.offset)})))`,
+    ]),
     '}',
     '',
-    '// An upload session: send() moves a whole source through the entity\'s own',
-    '// operations, from the offset the server holds.',
+    ...('parts' === session.dialect ? [
+      '// An upload in parts: send() moves a whole source in numbered parts, each by an',
+      '// operation of the API, and then completes the upload.',
+    ] : [
+      '// An upload session: send() moves a whole source through the entity\'s own',
+      '// operations, from the offset the server holds.',
+    ]),
     '@discardableResult',
-    `public func send(_ source: Any, _ opts: VMap? = nil, _ ctrl: VMap? = nil) throws -> ${cls} {`,
-    '  try sessionFeature().sessionSend(self, source, opts, ctrl)',
-    '  return self',
+    `public func send(_ source: Any, _ opts: VMap? = nil, _ ctrl: VMap? = nil) throws -> ${sentCls} {`,
+    `  return try sessionFeature().sessionSend(self, source, opts, ctrl) as! ${sentCls}`,
     '}',
     '',
     '// What resumes this session in another process: plain data, and a capability.',
@@ -160,12 +178,17 @@ function sessionSource(cls: string, name: string,
     '}',
     '',
     `public func resume(_ token: VMap) throws -> ${cls} {`,
-    '  let next = try sessionFeature().sessionResume(self, token)',
-    `  guard let made = next as? ${cls} else {`,
-    `    throw entctx.makeError("binary_resume_invalid", "The resume token names another entity.")`,
-    '  }',
-    '  return made',
+    `  return try sessionFeature().sessionResume(self, token) as! ${cls}`,
     '}',
+    ...(0 === Object.keys(others).length ? [] : [
+      '',
+      `override func sessionEntity(_ name: String) -> ${Name}EntityBase? {`,
+      '  switch name {',
+      ...Object.keys(others).sort().map((other) => `  case ${lit(other)}: return ${others[other]}(client)`),
+      '  default: return nil',
+      '  }',
+      '}',
+    ]),
     '',
     'private func sessionFeature() throws -> BinaryTransfers {',
     '  guard let feature = client.binaryTransfers else {',

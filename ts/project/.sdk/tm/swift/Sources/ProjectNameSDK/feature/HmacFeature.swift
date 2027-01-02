@@ -208,7 +208,10 @@ private func hmacKeyBytes(_ secret: String, _ decode: String) -> [UInt8]? {
     var out: [UInt8] = []
     var i = 0
     while i < chars.count {
-      guard let b = UInt8(String(decoding: chars[i..<i + 2], as: UTF8.self), radix: 16) else {
+      // A number may have a sign, and a key none.
+      guard chars[i] != UInt8(ascii: "+"), chars[i] != UInt8(ascii: "-"),
+        let b = UInt8(String(decoding: chars[i..<i + 2], as: UTF8.self), radix: 16)
+      else {
         return nil
       }
       out.append(b)
@@ -256,8 +259,12 @@ private func hmacStamp(_ ms: Int64, _ time: String) -> String {
   return String(ms < 0 && 0 != ms % 1000 ? s - 1 : s)
 }
 
-// The request's host, path and query, the query with its `?`; a bare path has no host.
+// The request's host, path and query as the transport sends them, the query with
+// its `?`; a bare path has no host.
 private func hmacSplitURL(_ url: String) -> (String, String, String) {
+  if let read = readUrl(nil, url), !read.origin.isEmpty {
+    return (read.authority, read.path, "?" == read.query ? "" : read.query)
+  }
   let bare = url.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
     .first.map(String.init) ?? ""
   var host = ""

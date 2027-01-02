@@ -315,16 +315,10 @@ public final class CostFeature: BaseFeature {
 
   // What the operation's spend is filed under.
   private func callOf(_ ctx: Context) -> CostCall {
-    var entity = ctx.op?.entity ?? "_"
-    var opname = ctx.op?.name ?? "_"
-    if entity == "" {
-      entity = "_"
-    }
-    if opname == "" {
-      opname = "_"
-    }
-
-    return CostCall(key: opFileKey(ctx), entity: entity, op: opname, action: opAction(ctx))
+    let entity = ctx.op?.entity ?? ""
+    let filed = opFiled(ctx)
+    return CostCall(key: opFileKey(ctx), entity: entity.isEmpty ? "_" : entity, op: filed.op,
+      action: filed.action)
   }
 
   // Commit one operation's spend: totals, budget, per-op and per-actor
@@ -399,7 +393,7 @@ public final class CostFeature: BaseFeature {
     let header = foptStr(options, "header", "")
     let landed = gp(res, "url").asString ?? ""
     let answered = landed.isEmpty ? url : landed
-    let foreign = nil != answered && !originOf(answered!).isEmpty && !apiOrigin(ctx, answered)
+    let foreign = nil != answered && !originOf(answered!).isEmpty && !apiOrigin(ctx, answered, linkOf(ctx))
     if header != "", !foreign, let v = headerNum(res, header) {
       return (v * perUnit(), "header")
     }

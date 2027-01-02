@@ -18,9 +18,17 @@ public final class MetricsBucket {
   // Bytes the file transfers recorded here moved; nil until one is.
   public var bytes: Bytes? = nil
 
+  // How many of them a link moved; nil until one did.
+  public var via: Via? = nil
+
   public final class Bytes {
     public var read: Int64 = 0
     public var written: Int64 = 0
+    public init() {}
+  }
+
+  public final class Via {
+    public var link = 0
     public init() {}
   }
 
@@ -38,6 +46,9 @@ public final class MetricsBucket {
       moved.entries["read"] = .int(bytes.read)
       moved.entries["written"] = .int(bytes.written)
       out.entries["bytes"] = .map(moved)
+    }
+    if let via = via {
+      out.entries["via"] = mapv(("link", .int(Int64(via.link))))
     }
     return out
   }
@@ -127,6 +138,13 @@ public final class MetricsFeature: BaseFeature {
           bytes.written += count
         }
         bucket.bytes = bytes
+      }
+    }
+    if "link" == moved?.via {
+      for bucket in [total, op] {
+        let via = bucket.via ?? MetricsBucket.Via()
+        via.link += 1
+        bucket.via = via
       }
     }
 

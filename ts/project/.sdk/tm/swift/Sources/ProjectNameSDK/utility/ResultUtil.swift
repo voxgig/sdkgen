@@ -75,10 +75,9 @@ func resultBodyUtil(_ ctx: Context) -> Result {
     // An answer still unread, a file point's error among them, is read to a
     // bound for its preview, and the rest let go.
     var previewed = false
-    if let resp = response, let unread = resp.stream, raw || "failed" == reader {
+    if let resp = response, resp.stream != nil, raw || "failed" == reader {
       previewed = true
-      let preview = boundedText(unread, errorBodyMax)
-      resp.cancel?()
+      let preview = boundedText(resp, errorBodyMax)
       resp.stream = nil
       resp.body = .string(preview)
       if let parsed = try? readJson(preview) {
@@ -312,7 +311,7 @@ private func readError(_ ctx: Context, _ response: Response?, _ raised: Error) -
     return raised
   }
   if ctx.ctrl.cancelled {
-    return ctx.makeError("request_aborted", "request aborted")
+    return abortError(ctx)
   }
   let type = Response.headerValue(response?.headers ?? .noval, "content-type")
   let failed = ctx.makeError("response_body_read", "response: body could not be read (\(Swift.type(of: raised))) "
@@ -409,15 +408,37 @@ func readBounded(_ ctx: Context, _ response: Response?, _ max: Int64, _ code: St
 // The most of an error answer's body read for its preview.
 let errorBodyMax = 65536
 
-func boundedText(_ reader: () throws -> Data?, _ max: Int) -> String {
+// A body's first `max` bytes, or those that came before it failed. Nothing is
+// read past them: a server that has sent them may send no more.
+func head(_ response: Response, _ max: Int) -> Data {
+  guard let next = response.stream else {
+    return isNil(response.body) ? Data() : toBytes(response.body).prefix(max)
+  }
   var all = Data()
-  while all.count < max {
-    guard let chunk = try? reader() else {
-      break
-    }
+  while all.count < max, let chunk = try? next() {
     all.append(chunk.prefix(max - all.count))
   }
-  return String(decoding: all, as: UTF8.self)
+  response.cancel?()
+  return all
+}
+
+// A body's first `max` bytes as text; the rest is never read.
+func boundedText(_ response: Response, _ max: Int) -> String {
+  return String(decoding: head(response, max), as: UTF8.self)
+}
+
+// What an answer that carries no file says of it: the start of a text body, and
+// none of any other.
+func answerDetail(_ ctx: Context, _ response: Response) -> String {
+  let type = Response.headerValue(response.headers, "content-type")
+  var text = ""
+  if Response.isBinary(nil, type) {
+    response.cancel?()
+  } else {
+    text = boundedText(response, errorBodyMax)
+  }
+  return "HTTP \(response.status), content-type " + (type.isEmpty ? "none" : type) +
+    (text.allSatisfy { $0.isWhitespace } ? "" : ", body: " + Response.preview(ctx, .string(text)))
 }
 
 func resultHeadersUtil(_ ctx: Context) -> Result {
@@ -1446,13 +1467,19 @@ private func cleanBinaryBodiesOf(
 
   if let response = ctx.response {
     let type = Response.headerValue(response.headers, "content-type")
-    if Response.isBinary(ctx.point, type) {
+    if untakenLink(ctx) || Response.isBinary(ctx.point, type) {
       bodies.append(Utility.CleanBinaryBody(
         live: known([response.body, ctx.result?.text.map { Value.string($0) } ?? .noval]), media: type.isEmpty ? nil : type, sized: false))
     }
   }
 
   return bodies.filter { !$0.live.isEmpty }
+}
+
+// What a link states for itself is secret, so its answer's text is not shown
+// until it is taken.
+private func untakenLink(_ ctx: Context) -> Bool {
+  return gp(ctx.transfer, "answered").asNative is (Context) throws -> Void && isNil(ctx.result?.body ?? .noval)
 }
 
 // The size of a value that is bytes. The array is matched by its exact

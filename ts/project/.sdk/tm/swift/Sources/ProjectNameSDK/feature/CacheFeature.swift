@@ -266,7 +266,8 @@ public final class CacheFeature: BaseFeature {
   // A body that declares another type than JSON, or is too long, passes by unread.
   private func storable(_ res: Value) -> Bool {
     let (status, has) = fresStatus(res)
-    if !has || status < 200 || status >= 300 {
+    // An answer that says when to ask again is none for the request that does.
+    if !has || status < 200 || status >= 300 || (202 == status && fresHeader(res, "retry-after").1) {
       return false
     }
     if gp(res, "unreadable") == .bool(true) || !CacheFeature.json(res) {
@@ -386,7 +387,7 @@ public final class CacheFeature: BaseFeature {
     if let url = snap.url {
       r.entries["url"] = .string(url)
     }
-    let body: Value = snap.text.map { Value.string($0) } ?? Value.nat(Data("not-used".utf8))
+    let body = snap.text.map { Value.string($0) } ?? standIn
     r.entries["body"] = snap.empty ? .null : body
     r.entries["json"] = .nat({ () -> Value in data } as NativeCall0)
     r.entries["headers"] = .map(headers)

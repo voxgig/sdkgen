@@ -224,21 +224,172 @@ func getOnlyRefusal(_ fullurl: String, _ method: String) -> ProjectNameError? {
     "[GET-ONLY GUARD] blocked \(upper) \(path.isEmpty ? "/" : String(path))", nil)
 }
 
+func abortError(_ ctx: Context?) -> ProjectNameError {
+  ctx?.makeError("request_aborted", "request aborted") ??
+    ProjectNameError("request_aborted", "request aborted", nil)
+}
+
+// A request that failed once its signal was set failed because of it, whatever
+// the transport threw for it.
+func abortError(_ ctx: Context, _ err: Error) -> Error {
+  ctx.ctrl.cancelled ? abortError(ctx) : err
+}
+
 let redirectStatus: Set<Int64> = [301, 302, 303, 307, 308]
 let redirectMax = 5
 private let credentialHeaders: Set<String> = ["authorization", "cookie", "proxy-authorization"]
 
-// The Location resolved against the URL that answered with it.
-func resolveLocation(_ base: String, _ location: String) -> String? {
-  let trimmed = location.filter { !$0.isWhitespace }
-  guard let resolved = URL(string: trimmed, relativeTo: URL(string: base)) else { return nil }
-  return String(resolved.absoluteString.prefix { $0 != "#" })
+// A URL with its text as a browser reads it. Foundation takes and rewrites a
+// text by rules that differ between its versions, and a signature can cover it.
+struct WireUrl {
+  let scheme: String
+  // With its "@", or empty.
+  let user: String
+  // In lower case, an international name in its ASCII form.
+  let host: String
+  let port: Int
+  let path: String
+  // With its "?", or empty.
+  let query: String
+
+  private var web: Bool { scheme == "http" || scheme == "https" }
+  var authority: String { host + (port == ownPort(scheme) ? "" : ":\(port)") }
+  var origin: String { web ? scheme + "://" + authority : "" }
+  var text: String { web ? scheme + "://" + user + authority + path + query : scheme + ":" + path }
 }
 
-private func redirectOrigin(_ url: String) -> String {
-  guard let parts = URLComponents(string: url) else { return url }
-  let scheme = parts.scheme?.lowercased() ?? ""
-  return "\(scheme)://\(parts.host?.lowercased() ?? ""):\(parts.port ?? (scheme == "https" ? 443 : 80))"
+private func ownPort(_ scheme: String) -> Int {
+  scheme == "https" ? 443 : 80
+}
+
+// What is no part of a URL's path, of its query and of a host: with what a
+// browser leaves there and Foundation does not take.
+private let pathRefused = Set("\"<>[]^`{|}".utf8)
+private let queryRefused = Set("\"'<>[\\]^`{|}".utf8)
+private let hostRefused = Set("#%/:<>?@[\\]^|".utf8)
+
+private func isHex(_ one: UInt8) -> Bool {
+  (0x30...0x39).contains(one) || (0x41...0x46).contains(one) || (0x61...0x66).contains(one)
+}
+
+private func escaped(_ bytes: ArraySlice<UInt8>, _ refused: Set<UInt8>) -> String {
+  let hex = { (at: Int) in at < bytes.endIndex && isHex(bytes[at]) }
+  var out = ""
+  for (at, one) in zip(bytes.indices, bytes) {
+    let stray = one == UInt8(ascii: "%") && !(hex(at + 1) && hex(at + 2))
+    if one <= 0x20 || 0x7f <= one || stray || refused.contains(one) {
+      out += "%" + (one < 16 ? "0" : "") + String(one, radix: 16, uppercase: true)
+    } else {
+      out.unicodeScalars.append(Unicode.Scalar(one))
+    }
+  }
+  return out
+}
+
+// A path without its `.` and `..` parts.
+private func dotless(_ path: String) -> String {
+  let parts = (path.hasPrefix("/") ? path.dropFirst() : path[...])
+    .split(separator: "/", omittingEmptySubsequences: false)
+  var kept: [Substring] = []
+  for (at, part) in parts.enumerated() {
+    let plain = part.lowercased().replacingOccurrences(of: "%2e", with: ".")
+    if plain == ".." {
+      _ = kept.popLast()
+    }
+    if plain != "." && plain != ".." {
+      kept.append(part)
+    } else if at == parts.count - 1 {
+      kept.append("")
+    }
+  }
+  return "/" + kept.joined(separator: "/")
+}
+
+private func hostName(_ bytes: ArraySlice<UInt8>) -> String? {
+  let text = String(decoding: bytes, as: UTF8.self)
+  if bytes.first == UInt8(ascii: "[") {
+    let address = bytes.dropFirst().dropLast()
+    let plain = address.allSatisfy { isHex($0) || $0 == UInt8(ascii: ":") || $0 == UInt8(ascii: ".") }
+    return bytes.last == UInt8(ascii: "]") && !address.isEmpty && plain ? text.lowercased() : nil
+  }
+  guard let named = text.removingPercentEncoding,
+    !named.utf8.contains(where: { $0 <= 0x20 || $0 == 0x7f || hostRefused.contains($0) })
+  else {
+    return nil
+  }
+  let host = named.utf8.allSatisfy({ $0 < 0x80 }) ? named : URL(string: "http://" + named + "/")?.host ?? ""
+  return host.isEmpty || !host.utf8.allSatisfy({ $0 < 0x80 && !hostRefused.contains($0) }) ? nil : host.lowercased()
+}
+
+// A URL, or a reference from another one, or nil for none. An http URL without
+// its two slashes is none.
+func readUrl(_ from: WireUrl?, _ text: String?) -> WireUrl? {
+  var said = Array((text ?? "").utf8).drop { $0 <= 0x20 }
+  while let last = said.last, last <= 0x20 {
+    said.removeLast()
+  }
+  said = said.filter { $0 != 9 && $0 != 10 && $0 != 13 }.prefix { $0 != UInt8(ascii: "#") }
+
+  var named = ""
+  if let colon = said.firstIndex(of: UInt8(ascii: ":")), schemed(said[..<colon]) {
+    named = String(decoding: said[..<colon], as: UTF8.self).lowercased()
+    said = said[(colon + 1)...]
+  }
+  let scheme = named.isEmpty ? from?.scheme ?? "" : named
+  if scheme != "http" && scheme != "https" {
+    return named.isEmpty ? nil : WireUrl(scheme: named, user: "", host: "", port: 0,
+      path: escaped(said, []), query: "")
+  }
+
+  let slash = { (one: UInt8) in one == UInt8(ascii: "/") || one == UInt8(ascii: "\\") }
+  var user = from?.user ?? ""
+  var host = from?.host ?? ""
+  var port = from?.port ?? 0
+  let absolute = 2 <= said.count && said.prefix(2).allSatisfy(slash)
+  if absolute {
+    var authority = said.dropFirst(2).prefix { !slash($0) && $0 != UInt8(ascii: "?") }
+    said = said[authority.endIndex...]
+    user = ""
+    if let mark = authority.lastIndex(of: UInt8(ascii: "@")) {
+      user = escaped(authority[...mark], [])
+      authority = authority[(mark + 1)...]
+    }
+    let closed = authority.lastIndex(of: UInt8(ascii: "]")) ?? authority.startIndex
+    let colon = authority[closed...].firstIndex(of: UInt8(ascii: ":")) ?? authority.endIndex
+    let stated = authority[colon...].dropFirst()
+    guard let name = hostName(authority[..<colon]), stated.allSatisfy({ 0x30 <= $0 && $0 <= 0x39 }),
+      let number = stated.isEmpty ? ownPort(scheme) : Int(String(decoding: stated, as: UTF8.self)),
+      number <= 65535
+    else {
+      return nil
+    }
+    host = name
+    port = number
+  } else if !named.isEmpty {
+    return nil
+  }
+
+  let mark = said.firstIndex(of: UInt8(ascii: "?")) ?? said.endIndex
+  var path = escaped(said[..<mark].map { $0 == UInt8(ascii: "\\") ? UInt8(ascii: "/") : $0 }[...], pathRefused)
+  var query = escaped(said[mark...], queryRefused)
+  if !absolute, !path.hasPrefix("/"), let base = from {
+    query = path.isEmpty && query.isEmpty ? base.query : query
+    path = path.isEmpty ? base.path
+      : String(base.path[...(base.path.lastIndex(of: "/") ?? base.path.startIndex)]) + path
+  }
+  return WireUrl(scheme: scheme, user: user, host: host, port: port, path: dotless(path), query: query)
+}
+
+private func schemed(_ bytes: ArraySlice<UInt8>) -> Bool {
+  let letter = { (one: UInt8) in (0x41...0x5a).contains(one & 0xdf) }
+  return letter(bytes.first ?? 0) && bytes.allSatisfy {
+    letter($0) || (0x30...0x39).contains($0) || "+-.".utf8.contains($0)
+  }
+}
+
+// The Location resolved against the URL that answered with it.
+func resolveLocation(_ base: String, _ location: String) -> String? {
+  readUrl(readUrl(nil, base), location)?.text
 }
 
 // What another origin is not sent: the names every client drops, and
@@ -264,14 +415,60 @@ private func withoutCredentials(_ ctx: Context?, _ fetchdef: VMap) -> VMap {
   return copy
 }
 
+// Whether a request's body is a file, its operation's or one written by a link.
+private func sendsFile(_ ctx: Context?, _ fetchdef: VMap) -> Bool {
+  carriesFile(ctx) || (!isNil(gp(fetchdef, "body")) &&
+    gp(transferOf(ctx, fetchdef), "direction").asString == "write")
+}
+
+private func isLeg(_ ctx: Context?, _ fetchdef: VMap) -> Bool {
+  gp(transferOf(ctx, fetchdef), "leg").asBool == true
+}
+
+// Whether the pipeline reads a request's answer itself: a raw one, and each at
+// a link, whose operation answers JSON.
+private func unread(_ ctx: Context?, _ fetchdef: VMap) -> Bool {
+  isLeg(ctx, fetchdef) || gpath(ctx?.point, "response", "kind").asString == "raw"
+}
+
+private func redirects(_ status: Int64, _ headers: Value) -> Bool {
+  redirectStatus.contains(status) && !Response.headerValue(headers, "location").isEmpty
+}
+
 // URLSession on Linux drops the trailing slash of a Location it follows, so
 // redirects are followed here, by followRedirects.
 func defaultHttpFetch(_ fullurl: String, _ fetchdef: VMap, _ ctx: Context? = nil) throws -> Value {
   let trust = try tlsTrust(ctx)
-  return try followRedirects(ctx, fullurl, fetchdef, true) { url, def in
+  let res = try followRedirects(ctx, fullurl, fetchdef, true) { url, def in
     let held = nil != trust && url.lowercased().hasPrefix("https:") && trustHolds(ctx, url, fullurl, def)
     return try sendOnce(url, def, held ? trust : nil, ctx)
   }
+  // A redirect that no one followed is an answer like any other.
+  if !unread(ctx, fetchdef), let answer = res.asMap, redirects(gp(res, "status").asInt ?? 0, gp(res, "headers")),
+    let next = gp(res, "stream").asNative as? () throws -> Data?
+  {
+    answer.entries["stream"] = nil
+    answer.entries["cancel"] = nil
+    return .map(told(answer, try wholeText(next)))
+  }
+  return res
+}
+
+private func wholeText(_ next: () throws -> Data?) throws -> String {
+  var all = Data()
+  while let chunk = try next() {
+    all.append(chunk)
+  }
+  // Bytes that are not text still reach the unreadable-body error.
+  return String(decoding: all, as: UTF8.self)
+}
+
+// An answer with its body's text and the JSON in it.
+private func told(_ answer: VMap, _ text: String) -> VMap {
+  let json = try? readJson(text)
+  Response.TextJson.set(answer, text, json ?? .noval)
+  answer.entries["unreadable"] = .bool(json == nil)
+  return answer
 }
 
 private let fileRedirect: Set<Int64> = [301, 302, 307, 308]
@@ -329,7 +526,7 @@ func followRedirects(
     // A fetch that followed a redirect itself took the hop out of the rule.
     let landed = gp(res, "url").asString ?? ""
     if gov && (gp(res, "redirected").asBool == true ||
-      (!landed.isEmpty && redirectOrigin(landed) != redirectOrigin(url)))
+      (!landed.isEmpty && originOf(landed) != originOf(url)))
     {
       releaseBody(res)
       throw redirectRefused(ctx, status, "the transport followed a redirect itself")
@@ -349,15 +546,17 @@ func followRedirects(
       }
       return res
     }
-    guard let next = resolveLocation(url, location) else {
+    guard let here = readUrl(nil, url), let there = readUrl(here, location) else {
       if filed {
         throw unfollowed("its location is not a URL")
       }
       return res
     }
-    let cross = redirectOrigin(next) != redirectOrigin(url)
+    let next = there.text
+    let cross = here.origin != there.origin
     // A credential crosses origins only between two of the API's own.
-    let leaves = cross && !(apiOrigin(ctx, url) && apiOrigin(ctx, next))
+    let link = linkOf(ctx, def)
+    let leaves = cross && !(apiOrigin(ctx, url, link) && apiOrigin(ctx, next, link))
     left = left || leaves
     resign = !left
 
@@ -368,7 +567,7 @@ func followRedirects(
     let toget = 303 == status ? seeOther : postMoved
     var body = toget ? Value.noval : gp(def, "body")
 
-    if toget && 303 != status && carriesFile(ctx) {
+    if toget && 303 != status && sendsFile(ctx, def) {
       throw unfollowed("it would send the request again without its file")
     }
 
@@ -380,7 +579,7 @@ func followRedirects(
         registerCapability(ctx, next)
       }
       let resent = isNil(body) ? (body: Value.noval, spent: false) : resendBody(def)
-      if let why = hopRefusal(ctx, deciding, def, url, next) ??
+      if let why = hopRefusal(ctx, deciding, def, here, there) ??
         (resent.spent ? "its body, a stream, cannot be sent again" : nil)
       {
         throw unfollowed(why)
@@ -418,7 +617,7 @@ private func sendOnce(
   _ fullurl: String, _ fetchdef: VMap, _ trust: TlsTrust?, _ ctx: Context?
 ) throws -> Value {
   // A request that cannot be sent fails the operation.
-  guard let url = URL(string: fullurl) else {
+  guard let url = URL(string: readUrl(nil, fullurl)?.text ?? fullurl) else {
     throw ProjectNameError("fetch_transport", "the URL could not be parsed", nil)
   }
 
@@ -436,7 +635,9 @@ private func sendOnce(
       req.httpBody = data
     } else if !data.isEmpty {
       req.httpBody = data
-      req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+      if !isBare(fetchdef) {
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+      }
     }
   } else if let reader = body.asNative as? (() throws -> Data?) {
     // Read as the connection takes it, by the exchange below.
@@ -464,16 +665,13 @@ private func sendOnce(
   // Cookie header set above — an `apiKey in: cookie` scheme sets one.
   req.httpShouldHandleCookies = false
 
-  let raw = gpath(ctx?.point, "response", "kind").asString == "raw"
+  let raw = unread(ctx, fetchdef)
   let transfer = transferOf(ctx, fetchdef)
   let limits = transferLimits(ctx)
   let watch = transfer == nil || (0 >= limits.connect && 0 >= limits.idle) ? nil :
     TransferWatch(ctx, limits.connect, limits.idle)
   let signal = (gp(fetchdef, "signal").asNative as? () -> Bool) ?? ctx?.ctrl.signal
-  let aborted: () -> Error = {
-    ctx?.makeError("request_aborted", "The request was aborted.") ??
-      ProjectNameError("request_aborted", "The request was aborted.", nil)
-  }
+  let aborted: () -> Error = { abortError(ctx) }
 
   // A file transfer is read under its connect and idle limits, which replace
   // any deadline on the whole exchange, in a session of its own. So is a bare
@@ -493,44 +691,26 @@ private func sendOnce(
     }
   }
 
+  let answer = vm(("status", .int(Int64(status))),
+    ("statusText", .string(HTTPURLResponse.localizedString(forStatusCode: status))),
+    ("headers", .map(resheaders)),
+    // Where the answer came from, which the cost feature checks before it reads a price.
+    ("url", .string(fullurl)))
+
   // A raw point's body is read as it arrives: a success's by the raw codec,
   // an error's by the result, to a bound. So is an event stream to a JSON
-  // call, by the result.
-  if raw || ctx.map({ answerReader($0, status, .map(resheaders)).reader }) == "events" {
-    let reader: () throws -> Data? = { try exchange.next(signal, aborted) }
+  // call, by the result, and the body of a redirect, which whoever follows it
+  // lets go.
+  let reader: () throws -> Data? = { try exchange.next(signal, aborted) }
+  if raw || redirects(Int64(status), .map(resheaders)) ||
+    ctx.map({ answerReader($0, status, .map(resheaders)).reader }) == "events"
+  {
     let release: () -> Void = { exchange.cancel() }
-    let m = VMap()
-    m.entries["status"] = .int(Int64(status))
-    m.entries["statusText"] = .string(HTTPURLResponse.localizedString(forStatusCode: status))
-    m.entries["headers"] = .map(resheaders)
-    m.entries["stream"] = .nat(reader)
-    m.entries["cancel"] = .nat(release)
-    m.entries["url"] = .string(fullurl)
-    return .map(m)
+    answer.entries["stream"] = .nat(reader)
+    answer.entries["cancel"] = .nat(release)
+    return .map(answer)
   }
-
-  // Bytes that are not text still reach the unreadable-body error. Only the
-  // text is read from here on, so the bytes go before the parse copies it.
-  var all = Data()
-  while let chunk = try exchange.next(signal, aborted) {
-    all.append(chunk)
-  }
-  let bodyText = String(decoding: all, as: UTF8.self)
-  all = Data()
-
-  var jsonBody: Value = .noval
-  var unreadable = false
-  if let parsed = try? readJson(bodyText) { jsonBody = parsed } else { unreadable = true }
-
-  let m = VMap()
-  m.entries["status"] = .int(Int64(status))
-  m.entries["statusText"] = .string(HTTPURLResponse.localizedString(forStatusCode: status))
-  m.entries["headers"] = .map(resheaders)
-  Response.TextJson.set(m, bodyText, jsonBody)
-  m.entries["unreadable"] = .bool(unreadable)
-  // Where the answer came from, which the cost feature checks before it reads a price.
-  m.entries["url"] = .string(fullurl)
-  return .map(m)
+  return .map(told(answer, try wholeText(reader)))
 }
 
 // readJson reads the text of a body, past a byte-order mark at its start: a
@@ -602,22 +782,15 @@ func bareRequest(_ ctx: Context, _ url: String, _ spec: VMap? = nil) throws -> V
   let method = gp(spec, "method").asString ?? ""
   let fetchdef = vm(("method", .string(method.isEmpty ? "GET" : method.uppercased())),
     ("headers", .map(headers)))
-  for key in ["body", "signal", "transfer"] where !isNil(gp(spec, key)) {
+  for key in ["body", "signal", "transfer", "reopen"] where !isNil(gp(spec, key)) {
     fetchdef.entries[key] = gp(spec, key)
   }
   let record = bareOf(nil, url, markBare(url, fetchdef))!
-  ctx.out["bare"] = bareCalls(ctx) + [record]
+  bareSent(ctx, record, false)
   defer {
-    ctx.out["bare"] = bareCalls(ctx).filter { $0 !== record }
+    bareSent(ctx, record, true)
   }
   return try ctx.utility!.fetcher(ctx, url, fetchdef)
-}
-
-private func bareCalls(_ ctx: Context) -> [BareRecord] {
-  guard let held = ctx.out["bare"], let calls = held as? [BareRecord] else {
-    return []
-  }
-  return calls
 }
 
 private let schemeToken = try! NSRegularExpression(pattern: "^[A-Za-z][A-Za-z0-9_.+-]*\\s+(\\S+)$")

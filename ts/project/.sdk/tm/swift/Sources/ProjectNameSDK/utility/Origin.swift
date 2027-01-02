@@ -3,12 +3,18 @@
 
 import Foundation
 
-private let defaultPort: [String: Int] = ["http": 80, "https": 443, "ws": 80, "wss": 443, "ftp": 21]
+private let defaultPort: [String: Int] = ["ws": 80, "wss": 443, "ftp": 21]
 
 // As a URL's origin is written: the scheme and host in lower case, and the
 // port where it is not the scheme's own. A URL that does not parse, or is
 // relative, names none; one of a scheme without an origin names "null".
 func originOf(_ url: String) -> String {
+  guard let read = readUrl(nil, url) else {
+    return ""
+  }
+  if read.scheme == "http" || read.scheme == "https" {
+    return read.origin
+  }
   guard let parts = URLComponents(string: url.trimmingCharacters(in: .whitespacesAndNewlines)),
     let scheme = parts.scheme?.lowercased()
   else {
@@ -81,21 +87,10 @@ func serverUrl(_ ctx: Context?, _ server: Value) -> (url: String, missing: [Stri
     url = "https://" + url
   }
   let base = option(ctx, OPTION["base"]).asString ?? ""
-  if !url.isEmpty && !matches(schemePart, url) && !base.isEmpty {
-    url = resolved(base, url)
+  if !url.isEmpty && !matches(schemePart, url) {
+    url = resolveLocation(base, url) ?? url
   }
   return (url, missing)
-}
-
-// RFC 3986 resolution; a base with an empty path stands for its root.
-private func resolved(_ base: String, _ ref: String) -> String {
-  guard var from = URL(string: base) else {
-    return ref
-  }
-  if nil != from.host && from.path.isEmpty, let rooted = URL(string: base + "/") {
-    from = rooted
-  }
-  return URL(string: ref, relativeTo: from)?.absoluteString ?? ref
 }
 
 // The API's origins: the client's base, a server the point declares, an
@@ -124,6 +119,11 @@ func apiOrigin(_ ctx: Context?, _ url: String?, _ link: Value = .noval) -> Bool 
     }
     return origin == originOf(given)
   }
+}
+
+// The link whose URL a transfer is at: its definition's, else its call's.
+func linkOf(_ ctx: Context?, _ fetchdef: VMap? = nil) -> Value {
+  gp(gp(fetchdef, "transfer").asMap ?? callTransfer(ctx), "link")
 }
 
 // What a bare request was built with. Its fields cannot change, and a call
@@ -158,20 +158,39 @@ func isBare(_ fetchdef: VMap?) -> Bool {
 // The client's own tls trust judges the API's origins, and where a request that
 // is not bare began, as its credentials went there.
 func trustHolds(_ ctx: Context?, _ url: String, _ first: String, _ fetchdef: VMap?) -> Bool {
-  (!isBare(fetchdef) && originOf(first) == originOf(url)) || apiOrigin(ctx, url)
+  (!isBare(fetchdef) && originOf(first) == originOf(url)) || apiOrigin(ctx, url, linkOf(ctx, fetchdef))
 }
 
-// The record of a bare request: its definition's, else its call's for the URL.
-// While a call has one on its way, a request to neither its URL nor one of the
-// API's origins is that request with its URL changed.
+private func bareCalls(_ ctx: Context?, _ name: String) -> [BareRecord] {
+  guard let held = ctx?.out[name], let calls = held as? [BareRecord] else {
+    return []
+  }
+  return calls
+}
+
+// The call's bare requests under way, and the last that went to each URL.
+func bareSent(_ ctx: Context, _ record: BareRecord, _ over: Bool) {
+  let live = bareCalls(ctx, "bare").filter { $0 !== record }
+  ctx.out["bare"] = over ? live : live + [record]
+  if !over {
+    ctx.out["bared"] = bareCalls(ctx, "bared").filter { $0.url != record.url } + [record]
+  }
+}
+
+// The record of a bare request: its definition's, else its call's latest for
+// the URL, an ended one too: an attempt given up on can still come. One to
+// neither such a URL nor one of the API's origins is bare with its URL changed.
 func bareOf(_ ctx: Context?, _ url: String, _ fetchdef: VMap?) -> BareRecord? {
   if let record = gp(fetchdef, "bare").asNative as? BareRecord {
     return record
   }
-  guard let held = ctx?.out["bare"], let calls = held as? [BareRecord], !calls.isEmpty else {
-    return nil
+  let live = bareCalls(ctx, "bare")
+  let calls = bareCalls(ctx, "bared") + live
+  if let same = calls.last(where: { url == $0.url }) {
+    return same
   }
-  return calls.first { url == $0.url } ?? (apiOrigin(ctx, url) ? nil : calls.last)
+  let named = !live.isEmpty || !["", "null"].contains(originOf(url))
+  return named && !apiOrigin(ctx, url, linkOf(ctx, fetchdef)) ? calls.last : nil
 }
 
 private func methodOf(_ fetchdef: VMap) -> String {

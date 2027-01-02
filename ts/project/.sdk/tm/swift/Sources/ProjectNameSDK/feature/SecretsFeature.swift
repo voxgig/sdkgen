@@ -610,7 +610,7 @@ public final class SecretsFeature: BaseFeature {
 
     // A call that passes the client's one credential itself needs nothing
     // resolved or refreshed for it.
-    let own = ownNames(ctx)
+    let own = gp(transferOf(ctx, fetchdef), "names").asNative as? [String] ?? ownNames(ctx)
     let owned = owns(own, target)
     if lone && owned {
       registerQuery(rootctx, url)

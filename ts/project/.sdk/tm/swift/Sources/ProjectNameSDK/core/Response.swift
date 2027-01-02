@@ -113,7 +113,7 @@ public final class Response {
   }
 
   // Cleaned whole: a secret the bound would split could leave its prefix.
-  private static func preview(_ ctx: Context, _ text: Value) -> String {
+  static func preview(_ ctx: Context, _ text: Value) -> String {
     let raw = text.asString ?? stringify(text)
     let flat = clean(ctx, raw.split(whereSeparator: { $0.isWhitespace }).joined(separator: " "))
     let scalars = flat.unicodeScalars

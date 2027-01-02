@@ -8,8 +8,25 @@ import Foundation
 public final class BinaryHandle<E: ProjectNameEntityBase> {
   // What the entity component derived from the model: the action whose points
   // move the slot's bytes ("" for the entity's own), and the operations that
-  // read and write them.
-  public typealias Slot = (action: String, read: String?, write: String?)
+  // read and write them. `max` is the most bytes that the write takes, nil where
+  // the API states no limit, and `link` the operation that hands out a link to
+  // them, by direction.
+  public struct Slot {
+    public let action: String
+    public let read: String?
+    public let write: String?
+    public var max: Int64? = nil
+    public var link: [String: Link] = [:]
+
+    func op(_ way: String) -> String? { "read" == way ? read : write }
+  }
+
+  // `session` names the kinds of upload session that the link to a write can open.
+  public struct Link {
+    public let op: String
+    public let action: String
+    public var session: [String]? = nil
+  }
 
   private let entity: E
   private let entctx: Context
@@ -39,10 +56,11 @@ public final class BinaryHandle<E: ProjectNameEntityBase> {
     return bytesOf(transfer.entries["bytes"] ?? .noval) ?? Data()
   }
 
-  // Sends a source as the slot's body; resolves to the entity.
+  // Sends a source as the slot's body, or the rest of it to the upload session
+  // of the token given as `resume`; resolves to the entity.
   @discardableResult
   public func put(_ source: Any, _ opts: VMap? = nil, _ ctrl: VMap? = nil) throws -> E {
-    let call = try makeCall("write")
+    let call = isNil(opts?.entries["resume"] ?? .noval) ? try makeCall("write", source, opts) : try resumed()
     if let feature = entity.client.binaryTransfers {
       try feature.put(call, source, opts, ctrl)
       return entity
@@ -52,6 +70,13 @@ public final class BinaryHandle<E: ProjectNameEntityBase> {
     reqdata.entries[rawBodyKey] = bodyValue(source)
     _ = try call.run(reqdata, withTransfer(ctrl, transfer))
     return entity
+  }
+
+  // Where the slot's bytes move, for a caller that moves them itself: a
+  // capability, so a secret. The entity's record is left as it is.
+  public func link(_ way: String, _ opts: VMap? = nil, _ ctrl: VMap? = nil) throws -> VMap {
+    let call = try linked(way)
+    return try active("link").link(call, opts, ctrl)
   }
 
   // The body as it arrives, at constant memory.
@@ -96,7 +121,7 @@ public final class BinaryHandle<E: ProjectNameEntityBase> {
     return entity.client.binaryTransfers?.info(entity, slot)
   }
 
-  // The resume token of this slot's last download kept partial, if any.
+  // What resumes this slot's last partial download or session upload: a secret.
   public func token() throws -> VMap? {
     _ = try known()
     return entity.client.binaryTransfers?.token(entity, slot)
@@ -104,7 +129,7 @@ public final class BinaryHandle<E: ProjectNameEntityBase> {
 
   private func active(_ what: String) throws -> BinaryTransfers {
     guard let feature = entity.client.binaryTransfers else {
-      throw inactive(what)
+      throw nil == def?.read && nil != def?.link["read"] ? unlinked("read") : inactive(what)
     }
     return feature
   }
@@ -119,11 +144,57 @@ public final class BinaryHandle<E: ProjectNameEntityBase> {
     return .nat(source)
   }
 
-  private func makeCall(_ way: String) throws -> BinaryCall {
-    let def = try direction(way)
-    let op = (way == "read" ? def.read : def.write) ?? ""
-    return BinaryCall(entity: entity, ctx: entctx, slot: slot, direction: way, select: select(def),
-      run: { args, ctrl in try self.run(op, args, ctrl) })
+  private func makeCall(_ way: String, _ source: Any? = nil, _ opts: VMap? = nil) throws -> BinaryCall {
+    let def = try known()
+    if nil != def.link[way], try nil == def.op(way) || over(def, source, opts) {
+      return try linked(way)
+    }
+    guard let op = def.op(way) else {
+      throw refused(way, ".")
+    }
+    return call(way, op, def.action)
+  }
+
+  private func resumed() throws -> BinaryCall {
+    let def = try known()
+    let link = def.link["write"]
+    if nil == link?.session && (nil != def.write || nil != link) {
+      throw entctx.makeError("binary_resume_invalid", "The binary slot \"\(slot)\" of entity \"" +
+        "\(entity.getName())\" is not written in an upload session, so no token resumes a write of it.")
+    }
+    return try linked("write")
+  }
+
+  // More than the direct write takes, which goes by the link where this SDK can.
+  private func over(_ def: Slot, _ source: Any?, _ opts: VMap?) throws -> Bool {
+    guard let max = def.max else {
+      return false
+    }
+    let sized = nil == def.link["write"]?.session ? 0 : numericOption(opts?.entries["size"] ?? .noval, 0)
+    return max < source.flatMap({ asSource($0)?.size }) ?? sized && links
+  }
+
+  private var links: Bool { true == entity.client.binaryTransfers?.has("indirect") }
+
+  // The call that gets the slot's link, filed as the one it stands for.
+  private func linked(_ way: String) throws -> BinaryCall {
+    let def = try known()
+    guard let link = def.link[way] else {
+      throw refused(way, " by a link.")
+    }
+    if !links {
+      throw unlinked(way)
+    }
+    let writes = ["create", "update", "patch"].contains(link.op) ? link.op : "update"
+    var made = call(way, link.op, link.action)
+    made.filed = Filed(def.op(way) ?? ("read" == way ? "load" : writes), slot)
+    return made
+  }
+
+  private func call(_ way: String, _ op: String, _ action: String) -> BinaryCall {
+    let select = action.isEmpty ? VMap() : vm(("$action", .string(action)))
+    return BinaryCall(entity: entity, ctx: entctx, slot: slot, direction: way, select: select,
+      run: { args, ctrl in try self.run(op, args, ctrl) }, op: op)
   }
 
   private func run(_ op: String, _ args: VMap, _ ctrl: VMap) throws -> Value {
@@ -142,10 +213,6 @@ public final class BinaryHandle<E: ProjectNameEntityBase> {
     return merged
   }
 
-  private func select(_ def: Slot) -> VMap {
-    return def.action.isEmpty ? VMap() : vm(("$action", .string(def.action)))
-  }
-
   private func known() throws -> Slot {
     guard let def = def else {
       throw entctx.makeError("binary_slot_unknown",
@@ -154,14 +221,17 @@ public final class BinaryHandle<E: ProjectNameEntityBase> {
     return def
   }
 
-  private func direction(_ way: String) throws -> Slot {
-    let def = try known()
-    if (way == "read" ? def.read : def.write) == nil {
-      throw entctx.makeError("binary_slot_direction",
-        "The binary slot \"\(slot)\" of entity \"\(entity.getName())\" cannot be " +
-        (way == "read" ? "read" : "written") + ".")
-    }
-    return def
+  private func refused(_ way: String, _ why: String) -> ProjectNameError {
+    return entctx.makeError("binary_slot_direction",
+      "The binary slot \"\(slot)\" of entity \"\(entity.getName())\" cannot be " +
+      (way == "read" ? "read" : "written") + why)
+  }
+
+  private func unlinked(_ way: String) -> ProjectNameError {
+    return entctx.makeError("binary_feature_inactive",
+      "The binary slot \"\(slot)\" of entity \"\(entity.getName())\" is " +
+      (way == "read" ? "read" : "written") + " by a link: that needs the binary feature's indirect " +
+      "plugin, which this SDK does not have active.")
   }
 
   private func inactive(_ what: String) -> ProjectNameError {

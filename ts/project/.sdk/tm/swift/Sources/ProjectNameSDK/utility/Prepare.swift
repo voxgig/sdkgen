@@ -251,9 +251,9 @@ private func namesIn(_ headers: VMap?, _ query: VMap?, _ path: String) -> [Strin
   return names
 }
 
-// The names a call passes itself: in its headers, in the header and cookie
-// arguments its operation declares, and in the query of a direct call or of
-// the path. A query argument gives way to the client's credential: the types
+// The names a call passes itself: in its headers, its declared header and cookie
+// arguments, the query of a direct call or of the path, and the headers that its
+// link states. A query argument gives way to the client's credential: the types
 // name it, so a call may pass a placeholder there.
 func ownNames(_ ctx: Context) -> [String] {
   let direct = ctx.out["direct"] as? VMap
@@ -265,7 +265,7 @@ func ownNames(_ ctx: Context) -> [String] {
       own += names.map { placed(at, $0) }
     }
   }
-  return own
+  return own + namesIn(gp(direct, "headers").asMap, nil, "")
 }
 
 // The names what the request carries is sent under.

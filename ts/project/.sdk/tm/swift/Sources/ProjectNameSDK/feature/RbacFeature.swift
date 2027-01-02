@@ -45,34 +45,29 @@ public final class RbacFeature: BaseFeature {
       return
     }
 
-    let (required, has) = requiredPerm(ctx)
-    if !has {
-      // No rule: honour the default policy.
-      if foptBool(options, "deny", false) {
-        reject(ctx, "<default-deny>")
-      }
+    let asked = requiredPerms(ctx)
+    if asked.contains(nil) && foptBool(options, "deny", false) {
+      reject(ctx, "<default-deny>")
+      return
+    }
+    let required = asked.compactMap { $0 }
+    guard let first = required.first else {
       return
     }
 
-    if granted.contains("*") || granted.contains(required) {
-      track(ctx, required, true)
+    if let missing = granted.contains("*") ? nil : required.first(where: { !granted.contains($0) }) {
+      reject(ctx, missing)
       return
     }
-
-    reject(ctx, required)
+    track(ctx, first, true)
   }
 
-  private func requiredPerm(_ ctx: Context) -> (String, Bool) {
-    guard let rules = foptMap(options, "rules") else {
-      return ("", false)
+  // What the rules ask of each operation, nil for one that has no rule.
+  private func requiredPerms(_ ctx: Context) -> [String?] {
+    let rules = foptMap(options, "rules")
+    return opsHeld(ctx).map { held in
+      opKeys(ctx, held).lazy.compactMap { gp(rules, $0).asString }.first
     }
-
-    for key in opKeys(ctx) {
-      if let rs = gp(rules, key).asString {
-        return (rs, true)
-      }
-    }
-    return ("", false)
   }
 
   private func reject(_ ctx: Context, _ required: String) {

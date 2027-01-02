@@ -42,6 +42,22 @@ public final class Result {
     if let rmm = getprop(m, .string("resmatch")).asMap { resmatch = rmm }
   }
 
+  // Takes the place of another: whoever holds this one sees what that one holds.
+  func take(_ other: Result) {
+    ok = other.ok
+    status = other.status
+    statusText = other.statusText
+    headers = other.headers
+    body = other.body
+    text = other.text
+    err = other.err
+    resdata = other.resdata
+    resmatch = other.resmatch
+    paging = other.paging
+    streaming = other.streaming
+    stream = other.stream
+  }
+
   // Field for field, with a body and a record of its own.
   init(copying result: Result) {
     ok = result.ok

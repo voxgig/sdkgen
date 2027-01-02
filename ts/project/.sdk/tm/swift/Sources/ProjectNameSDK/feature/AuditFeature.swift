@@ -71,25 +71,26 @@ public final class AuditFeature: BaseFeature {
       actor = ctx.ctrl.actor
     }
 
-    let entity = ctx.op?.entity ?? "_"
-    let opname = ctx.op?.name ?? "_"
-
+    let filed = opFiled(ctx)
     let raw = VMap()
     raw.entries["seq"] = .int(0)
     raw.entries["ts"] = .int(foptNow(options)())
     raw.entries["actor"] = .string(actor)
-    raw.entries["entity"] = .string(entity)
-    raw.entries["op"] = .string(opname)
+    raw.entries["entity"] = .string(ctx.op?.entity ?? "_")
+    raw.entries["op"] = .string(filed.op)
     raw.entries["outcome"] = .string(outcome)
     raw.entries["correlationId"] = .string(ctx.id)
     if let result = ctx.result {
       raw.entries["status"] = .int(Int64(result.status))
     }
-    if let action = opAction(ctx) {
+    if let action = filed.action {
       raw.entries["action"] = .string(action)
     }
     if let moved = transferMoved(ctx) {
       raw.entries["slot"] = .string(moved.slot)
+      if let via = moved.via {
+        raw.entries["via"] = .string(via)
+      }
       if let count = moved.bytes {
         raw.entries["bytes"] = .int(count)
       }

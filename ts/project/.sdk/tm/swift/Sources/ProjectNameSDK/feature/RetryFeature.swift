@@ -68,9 +68,14 @@ public final class RetryFeature: BaseFeature {
       }
 
       // A stream body is sent again only from its reopen, and only where the
-      // method may be repeated; nothing buffers it to make it so.
+      // method may be repeated; nothing buffers it to make it so. A file sent to
+      // a link by a POST or a PATCH could be there twice, and an append to an
+      // upload session is sent again from the offset that the session reads.
       let streamed = isStreamBody(gp(def, "body"))
-      if streamed && !isIdempotent(ctx, def) {
+      let moved = transferOf(ctx, def)
+      let once = gp(moved, "via").asString == "link" && (gp(moved, "append").asBool == true ||
+        ["PATCH", "POST"].contains((gp(def, "method").asString ?? "").uppercased()))
+      if once || (streamed && !isIdempotent(ctx, def)) {
         if let err = err {
           throw err
         }
@@ -96,7 +101,7 @@ public final class RetryFeature: BaseFeature {
 
   // The SDK's own refusals: another attempt would be refused the same way.
   private static let refused: Set<String> = [
-    "binary_redirect_refused", "binary_source_refused", "binary_source_spent",
+    "binary_link_refused", "binary_redirect_refused", "binary_source_refused", "binary_source_spent",
     "fetch_getonly_block", "fetch_invalid", "fetch_mode_block", "fetch_no_client", "fetch_test_block",
     "fetch_tls", "hmac_body", "hmac_credential", "hmac_digest", "hmac_secret", "request_aborted",
   ]
@@ -147,51 +152,13 @@ public final class RetryFeature: BaseFeature {
     if !has {
       return (0, false)
     }
-    let ms = RetryFeature.retryAfterMs(v, Int64(Date().timeIntervalSince1970 * 1000))
-    return ms < 0 ? (0, false) : (ms, true)
-  }
-
-  private static let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
-                               "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-
-  private static let days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-
-  // RFC 9110 Retry-After: delay-seconds or an IMF-fixdate, else -1.
-  static func retryAfterMs(_ value: String, _ now: Int64) -> Int {
-    let s = Array(value.trimmingCharacters(in: CharacterSet(charactersIn: " \t")).utf8)
-    let isDigit = { (c: UInt8) in c >= 48 && c <= 57 }
-    if !s.isEmpty && s.allSatisfy(isDigit) {
-      return s.count > 6 ? Int(Int32.max) : Int(String(decoding: s, as: UTF8.self))! * 1000
-    }
-    let text = { (from: Int, to: Int) in String(decoding: s[from..<to], as: UTF8.self) }
-    let num = { (from: Int, to: Int) -> Int in
-      s[from..<to].allSatisfy(isDigit) ? Int(text(from, to))! : -1
-    }
-    guard s.count == 29, text(3, 5) == ", ", s[7] == 32, s[11] == 32, s[16] == 32,
-          s[19] == 58, s[22] == 58, text(25, 29) == " GMT", days.contains(text(0, 3)),
-          let mi = months.firstIndex(of: text(8, 11)) else {
-      return -1
-    }
-    let (day, year, hour, min, sec) = (num(5, 7), num(12, 16), num(17, 19), num(20, 22), num(23, 25))
-    if day < 1 || day > 31 || year < 0 || hour < 0 || hour > 23 || min < 0 || min > 59 ||
-      sec < 0 || sec > 60 {
-      return -1
-    }
-    var y = year
-    let m = mi + 1
-    if m <= 2 { y -= 1 }
-    let era = (y >= 0 ? y : y - 399) / 400
-    let yoe = y - era * 400
-    let doy = (153 * ((m + 9) % 12) + 2) / 5 + day - 1
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
-    let epochDays = Int64(era * 146097 + doe - 719468)
-    let at = (((epochDays * 24 + Int64(hour)) * 60 + Int64(min)) * 60 + Int64(sec)) * 1000
-    return Int(Swift.min(Int64(Int32.max), Swift.max(0, at - now)))
+    let ms = retryAfterMs(v, Int64(Date().timeIntervalSince1970 * 1000))
+    return ms < 0 ? (0, false) : (Int(Swift.min(Int64(Int32.max), ms)), true)
   }
 
   private func sleepMs(_ ctx: Context, _ fetchdef: VMap, _ ms: Int) throws {
     if fwait(options, fetchdef, ms) {
-      throw ctx.makeError("request_aborted", "request aborted")
+      throw abortError(ctx)
     }
   }
 

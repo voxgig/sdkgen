@@ -138,7 +138,7 @@ public final class NetsimFeature: BaseFeature {
 
   private func sleepMs(_ ctx: Context, _ fetchdef: VMap, _ ms: Int) throws {
     if fwait(options, fetchdef, ms) {
-      throw ctx.makeError("request_aborted", "request aborted")
+      throw abortError(ctx)
     }
   }
 
@@ -180,7 +180,7 @@ public final class NetsimFeature: BaseFeature {
     res.entries["statusText"] = .string("OK")
     let captured = data
     res.entries["json"] = .nat({ () -> Value in captured } as NativeCall0)
-    res.entries["body"] = .nat(Data("not-used".utf8))
+    res.entries["body"] = standIn
     res.entries["headers"] = .map(VMap())
     if let extra = extra {
       for (k, v) in extra.entries {

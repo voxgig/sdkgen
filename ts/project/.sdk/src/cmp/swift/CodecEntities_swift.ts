@@ -24,12 +24,13 @@ const CodecEntities = cmp(function CodecEntities(props: any) {
   const Name = model.const.Name
   const entityColl = entityCollection(model)
   const entities = each(getModelPath(model, `main.${KIT}.entity`))
+  const slotOptions = linkedSlotOptions(model, target)
 
   const accessors = entities.map((e: any) =>
     `    ${swiftString(e.name)}: { $0.${swiftAccessor(e.Name)}() },`)
 
-  const handles = entities.filter((e: any) => 0 < entitySlots(e, linkedSlotOptions(model, target)).length).map((e: any) => {
-    const slots = entitySlots(e, linkedSlotOptions(model, target))
+  const handles = entities.filter((e: any) => 0 < entitySlots(e, slotOptions).length).map((e: any) => {
+    const slots = entitySlots(e, slotOptions)
     const named = slots.filter((s: any) => '' !== s.name).length
     const call = 0 === named ? 'binary()' :
       named < slots.length ? 'binary(slot)' : 'binary(slot ?? "")'
@@ -43,13 +44,14 @@ const CodecEntities = cmp(function CodecEntities(props: any) {
       '        pipe: { try handle.pipe($0, $1, $2) as ' + Name + 'EntityBase },',
       '        save: { try handle.save($0, $1, $2) as ' + Name + 'EntityBase },',
       '        saveInto: { try handle.saveInto($0, $1, $2) as ' + Name + 'EntityBase },',
+      '        link: { try handle.link($0, $1, $2) },',
       '        info: { try handle.info() },',
       '        token: { try handle.token() })',
       '    }',
     ].join('\n')
   })
 
-  const sessions = entities.filter((e: any) => null != entitySession(e)).map((e: any) => [
+  const sessions = entities.filter((e: any) => null != entitySession(e, slotOptions)).map((e: any) => [
     `    if let ent = entity as? ${entityClassName(e, entityColl)} {`,
     '      return AnySession(',
     '        send: { try ent.send($0, $1, $2) as ' + Name + 'EntityBase },',
@@ -74,6 +76,7 @@ enum CodecEntities {
     let pipe: (Any, VMap?, VMap?) throws -> ${Name}EntityBase
     let save: (String, VMap?, VMap?) throws -> ${Name}EntityBase
     let saveInto: (String, VMap?, VMap?) throws -> ${Name}EntityBase
+    let link: (String, VMap?, VMap?) throws -> VMap
     let info: () throws -> VMap?
     let token: () throws -> VMap?
   }

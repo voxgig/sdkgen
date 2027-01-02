@@ -13,17 +13,31 @@ private let idempotentMethods: Set<String> = ["GET", "HEAD", "OPTIONS", "PUT", "
 
 private let nullBodyStatus: Set<Int64> = [101, 103, 204, 205, 304]
 
-// The shortest text in a URL's query that is taken for a secret by its length.
+// The shortest texts, in a URL's query and in what a link states for itself,
+// that are taken for a secret by their length. A number never is.
 private let secretLength = 16
+private let statedLength = 8
 
 private let mediaTypes = [
   "application/", "audio/", "font/", "image/", "message/", "model/", "multipart/", "text/", "video/",
 ]
 
+// The body that a mock answers beside a record: neither a text nor a file.
+let standIn: Value = .nat(Data("not-used".utf8))
+
 // The transfer record a request carries: the fetch definition's mark, else
-// the call's own.
+// the call's own. A call by a link also sends the request that asks for the
+// link, which carries none: its record is the leg's, while one is on its way.
 func transferOf(_ ctx: Context?, _ fetchdef: VMap? = nil) -> VMap? {
-  return gp(fetchdef, "transfer").asMap ?? ctx?.transfer ?? ctx?.ctrl.transfer
+  if let mark = gp(fetchdef, "transfer").asMap {
+    return mark
+  }
+  let own = callTransfer(ctx)
+  return gp(own, "via").asString == "link" && gp(own, "leg").asBool != true ? nil : own
+}
+
+func callTransfer(_ ctx: Context?) -> VMap? {
+  return ctx?.transfer ?? ctx?.ctrl.transfer
 }
 
 private func binaryOptions(_ ctx: Context?) -> VMap {
@@ -51,6 +65,13 @@ enum HeaderInteger: Equatable {
   case undeclared
   case unfit
   case value(Int64)
+
+  var value: Int64? {
+    if case .value(let n) = self {
+      return n
+    }
+    return nil
+  }
 }
 
 func headerInteger(_ headers: Value, _ name: String) -> HeaderInteger {
@@ -173,18 +194,23 @@ func declaredType(_ point: VMap?, _ answered: String) -> Bool {
 }
 
 // What a file answer must be before a byte of it is taken: uncoded where
-// identity holds, and of a type the operation declares. Its essence.
-func answeredFile(_ ctx: Context, _ headers: Value, _ identity: Bool) throws -> String {
+// identity holds, and of a type the operation, or its link, declares. A link
+// that takes any type takes a file whose server states none. Its essence.
+func answeredFile(
+  _ ctx: Context, _ headers: Value, _ identity: Bool, _ linked: String? = nil
+) throws -> String {
   let coding = contentCoding(headers)
   if !coding.isEmpty && identity {
     throw ctx.makeError("binary_type_unexpected", "The server answered a file compressed " +
       "(content-encoding " + coding + "), which a file transfer never decodes.")
   }
   let type = essence(Response.headerValue(headers, "content-type"))
-  if !declaredType(ctx.point, type) {
+  let point = linked.map { vm(("response", mapv(("media", .string($0))))) } ?? ctx.point
+  if linked != "*/*" && !declaredType(point, type) {
     throw ctx.makeError("binary_type_unexpected", "The server answered " +
-      (type.isEmpty ? "no media type" : type) + " where the operation declares " +
-      essence(gpath(ctx.point, "response", "media").asString ?? "") + ".")
+      (type.isEmpty ? "no media type" : type) + " where the " +
+      (linked == nil ? "operation" : "link") + " declares " +
+      essence(gpath(point, "response", "media").asString ?? "") + ".")
   }
   return type
 }
@@ -247,13 +273,17 @@ func isUpload(_ transfer: VMap?, _ fetchdef: VMap?) -> Bool {
 
 // The bytes a transfer moved, for a record of it; never the bytes themselves.
 // A stream handed to the caller is read after the record: it has no count.
-func transferMoved(_ ctx: Context) -> (slot: String, direction: String, bytes: Int64?, streamed: Bool)? {
-  guard let transfer = transferOf(ctx) else {
+func transferMoved(_ ctx: Context)
+  -> (slot: String, direction: String, via: String?, bytes: Int64?, streamed: Bool)?
+{
+  guard let transfer = callTransfer(ctx) else {
     return nil
   }
+  let slot = gp(transfer, "slot").asString ?? ""
   let direction = gp(transfer, "direction").asString ?? ""
+  let via = gp(transfer, "via").asString
   if gp(transfer, "streamed").asBool == true {
-    return (slot: gp(transfer, "slot").asString ?? "", direction: direction, bytes: nil, streamed: true)
+    return (slot: slot, direction: direction, via: via, bytes: nil, streamed: true)
   }
   var bytes: Int64 = 0
   if let count = gp(transfer, "count").asInt {
@@ -266,31 +296,32 @@ func transferMoved(_ ctx: Context) -> (slot: String, direction: String, bytes: I
       bytes = Int64(data.count)
     }
   }
-  return (slot: gp(transfer, "slot").asString ?? "", direction: direction, bytes: bytes, streamed: false)
+  return (slot: slot, direction: direction, via: via, bytes: bytes, streamed: false)
 }
 
 // What a capability URL holds that is a secret: the whole of it, its query,
-// and each value there that may be one.
+// and each value there that may be one, as it came and as it goes out.
 func capabilityForms(_ ctx: Context, _ url: String) -> [String] {
-  guard let parts = URLComponents(string: url) else {
+  guard let read = readUrl(nil, url) else {
     return [url]
   }
-  let host = (parts.host ?? "") + (parts.port.map { ":\($0)" } ?? "")
-  let query = parts.percentEncodedQuery ?? ""
-  var forms = [url, host + parts.percentEncodedPath + (query.isEmpty ? "" : "?" + query)]
-  if !query.isEmpty {
-    forms.append(query)
-    for item in parts.percentEncodedQueryItems ?? [] {
-      let value = decoded(item.value ?? "")
-      if secretValue(ctx, decoded(item.name), value) {
+  var forms = [read.text, read.authority + read.path + read.query, url]
+  if 1 < read.query.utf8.count {
+    let came = url.utf8.drop { $0 != UInt8(ascii: "?") }.dropFirst().prefix { $0 != UInt8(ascii: "#") }
+    forms += [String(read.query.dropFirst()), String(decoding: came, as: UTF8.self)]
+    for pair in read.query.dropFirst().split(separator: "&") {
+      let field = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+      let value = field.count < 2 ? "" : decoded(field[1])
+      if secretValue(ctx, decoded(field[0]), value, secretLength) {
         forms.append(value)
       }
     }
   }
-  return forms
+  var seen: Set<String> = []
+  return forms.filter { seen.insert($0).inserted }
 }
 
-private func decoded(_ text: String) -> String {
+private func decoded(_ text: Substring) -> String {
   let spaced = text.replacingOccurrences(of: "+", with: " ")
   return spaced.removingPercentEncoding ?? spaced
 }
@@ -304,11 +335,35 @@ func registerCapability(_ ctx: Context?, _ url: String) {
   capabilityForms(ctx, url).forEach { add(ctx, .string($0)) }
 }
 
+// Digits, with a fraction or without one.
+private func plainNumber(_ text: Substring) -> Bool {
+  let parts = text.utf8.split(separator: UInt8(ascii: "."), maxSplits: 1, omittingEmptySubsequences: false)
+  return parts.allSatisfy { part in !part.isEmpty && part.allSatisfy { 0x30 <= $0 && $0 <= 0x39 } }
+}
+
+// What a link states as a header or a form field is a secret of its call too,
+// but for a media type, a short word, or a number whose name does not say so.
+func registerStated(_ ctx: Context?, _ stated: VMap?) {
+  guard let ctx = ctx, let add = ctx.utility?.cleanAddCall else {
+    return
+  }
+  for (name, given) in stated?.entries ?? [:] {
+    let value = headerText(name, given)
+    let held = value.split { $0.isWhitespace }.filter {
+      secretValue(ctx, name, String($0), plainNumber($0) ? Int.max : statedLength)
+    }
+    if !held.isEmpty {
+      add(ctx, .string(value))
+      held.forEach { add(ctx, .string(String($0))) }
+    }
+  }
+}
+
 // By its name, or as text too long for a word. A signed URL states plain
 // values too, such as `host` and `3600`, which a mask would hide wherever
 // they occur.
-private func secretValue(_ ctx: Context, _ name: String, _ value: String) -> Bool {
-  return ctx.utility!.cleanSecret(ctx, name, .string("")) || (secretLength <= value.utf16.count
+private func secretValue(_ ctx: Context, _ name: String, _ value: String, _ length: Int) -> Bool {
+  return ctx.utility!.cleanSecret(ctx, name, .string("")) || (length <= value.utf16.count
     && !value.contains { $0.isWhitespace }
     && !mediaTypes.contains { value.utf8.starts(with: $0.utf8) })
 }
@@ -318,56 +373,64 @@ private func secretValue(_ ctx: Context, _ name: String, _ value: String) -> Boo
 // the answer arrives.
 func registerLocation(_ ctx: Context?, _ requested: String, _ answer: Value) {
   let location = Response.headerValue(gp(answer, "headers"), "location")
-  guard !location.isEmpty, let to = resolveLocation(requested, location),
-    let source = URLComponents(string: requested), let target = URLComponents(string: to)
-  else {
-    return
-  }
-  if originKey(source) != originKey(target) {
-    registerCapability(ctx, to)
+  if !location.isEmpty, let from = readUrl(nil, requested), let to = readUrl(from, location),
+    from.origin != to.origin
+  {
+    registerCapability(ctx, to.text)
   }
 }
 
-private func isLoopback(_ parts: URLComponents) -> Bool {
-  return loopbackHosts.contains((parts.host ?? "").lowercased())
+func hostListed(_ ctx: Context?, _ url: WireUrl) -> Bool {
+  let hosts = transferHosts(ctx)
+  return hosts.contains(url.host) || hosts.contains(url.authority)
 }
 
-private func originKey(_ parts: URLComponents) -> String {
-  let scheme = parts.scheme?.lowercased() ?? ""
-  return scheme + "://" + (parts.host ?? "").lowercased() + ":" +
-    String(parts.port ?? (scheme == "https" ? 443 : 80))
+private func schemeRefusal(_ from: WireUrl?, _ to: WireUrl) -> String? {
+  if to.scheme != "http" && to.scheme != "https" {
+    return "it leaves http and https"
+  }
+  return from?.scheme == "https" && to.scheme == "http" ? "it leaves https for http" : nil
+}
+
+// Why a file transfer may not reach a URL on another origin.
+private func hostRefusal(_ ctx: Context?, _ from: WireUrl?, _ to: WireUrl) -> String? {
+  let listed = hostListed(ctx, to)
+  if !transferHosts(ctx).isEmpty && !listed {
+    return "its host is not one the binary feature's hosts option names"
+  }
+  let local = loopbackHosts.contains(from?.host ?? "") && loopbackHosts.contains(to.host)
+  return to.scheme == "http" && !listed && !local ? "another origin is reached only over https" : nil
 }
 
 // Why a file transfer may not take a redirect hop, or nil.
-func hopRefusal(_ ctx: Context?, _ transfer: VMap?, _ fetchdef: VMap?, _ from: String, _ to: String)
-  -> String?
-{
-  guard let source = URLComponents(string: from), let target = URLComponents(string: to) else {
-    return "it leaves http and https"
+func hopRefusal(
+  _ ctx: Context?, _ transfer: VMap?, _ fetchdef: VMap?, _ from: WireUrl, _ to: WireUrl
+) -> String? {
+  let scheme = schemeRefusal(from, to)
+  if scheme != nil || from.origin == to.origin {
+    return scheme
   }
-  let scheme = target.scheme?.lowercased() ?? ""
-  if scheme != "http" && scheme != "https" {
-    return "it leaves http and https"
+  return isUpload(transfer, fetchdef) && !hostListed(ctx, to) ?
+    "an upload never follows a redirect to another origin" : hostRefusal(ctx, from, to)
+}
+
+// Why a file transfer may not go to the URL a link states, or nil. `from` is
+// the request that answered the link, where its URL can be read. An upload may
+// go to another origin: the API's own answer names it.
+func linkRefusal(_ ctx: Context?, _ from: WireUrl?, _ to: WireUrl) -> String? {
+  return schemeRefusal(from, to) ??
+    (to.user.isEmpty ? nil : "it holds a user name or a password") ??
+    (from?.origin == to.origin ? nil : hostRefusal(ctx, from, to))
+}
+
+// Whether a token's match is the call's, whatever its keys' order and its
+// numbers' types. The token that an error carries is a cleaned copy, its
+// match too.
+func sameMatch(_ ctx: Context, _ held: Value, _ match: Value) -> Bool {
+  let plain = { (value: Value) -> Value in
+    isNil(value) ? mapv() : (try? JSON.parse(jsonText(value))) ?? value
   }
-  if source.scheme?.lowercased() == "https" && scheme == "http" {
-    return "it leaves https for http"
-  }
-  if originKey(source) == originKey(target) {
-    return nil
-  }
-  let hosts = transferHosts(ctx)
-  let host = (target.host ?? "").lowercased()
-  let listed = hosts.contains(host) || hosts.contains(host + (target.port.map { ":\($0)" } ?? ""))
-  if isUpload(transfer, fetchdef) && !listed {
-    return "an upload never follows a redirect to another origin"
-  }
-  if !hosts.isEmpty && !listed {
-    return "its host is not one the binary feature's hosts option names"
-  }
-  if scheme == "http" && !listed && !(isLoopback(source) && isLoopback(target)) {
-    return "another origin is reached only over https"
-  }
-  return nil
+  return [match, ctx.utility!.clean(ctx, match)].map(plain).contains(plain(held))
 }
 
 func redirectRefused(_ ctx: Context?, _ status: Int64, _ why: String) -> ProjectNameError {
@@ -450,7 +513,7 @@ func readOut(
   let start = Date()
   while read.ended.wait(timeout: .now() + .milliseconds(50)) == .timedOut {
     if cancelled?() == true {
-      throw ctx.makeError("request_aborted", "request aborted")
+      throw abortError(ctx)
     }
     if 0 < limit && Double(limit) / 1000 <= Date().timeIntervalSince(start) {
       throw transferTimeout(ctx, "connect", limit)
@@ -470,23 +533,37 @@ func transferTimeout(_ ctx: Context?, _ kind: String, _ ms: Int) -> ProjectNameE
   return err
 }
 
+// The bytes that a body in memory counts as one piece by.
+private let pieceSize = 1 << 16
+
 // The clock of one timed exchange: connect until the first byte moves either
 // way, then idle between bytes. Each wait in the exchange asks it whether a
-// limit has lapsed, so an expiry fails the read waiting on it.
+// limit has lapsed, so an expiry fails the read waiting on it. Nothing tells
+// how far a supplied fetch has got with a body held in memory, `unseen` pieces
+// of it, so its answer has the time that its bytes may take.
 final class TransferWatch {
   private let lock = NSLock()
   // Weak: the context holds the response whose reader holds this watch.
   private weak var ctx: Context?
   private let connect: Int
   private let idle: Int
+  private let unseen: Int
   private var last = Date()
   private var started = false
-  private(set) var expired: ProjectNameError? = nil
+  private var expired: ProjectNameError? = nil
 
-  init(_ ctx: Context?, _ connect: Int, _ idle: Int) {
+  init(_ ctx: Context?, _ connect: Int, _ idle: Int, _ unseen: Int = 0) {
     self.ctx = ctx
     self.connect = connect
     self.idle = idle
+    self.unseen = unseen
+  }
+
+  // The limit that has ended the exchange.
+  var ended: ProjectNameError? {
+    lock.lock()
+    defer { lock.unlock() }
+    return expired
   }
 
   func moved() {
@@ -511,9 +588,11 @@ final class TransferWatch {
     lock.lock()
     defer { lock.unlock() }
     if expired == nil {
-      let ms = started ? idle : connect
-      if 0 < ms && Double(ms) / 1000 <= Date().timeIntervalSince(last) {
-        expired = transferTimeout(ctx, started ? "idle" : "connect", ms)
+      let sending = !started && 0 < unseen
+      let ms = started || sending ? idle : connect
+      let limit = sending ? Double(idle) * Double(unseen) + Double(connect) : Double(ms)
+      if 0 < ms && limit / 1000 <= Date().timeIntervalSince(last) {
+        expired = transferTimeout(ctx, started || sending ? "idle" : "connect", ms)
       }
     }
     return expired
@@ -587,7 +666,7 @@ private final class TimedReader {
     }
   }
 
-  func next(_ watch: TransferWatch) throws -> Data? {
+  func next(_ ended: () -> Error?, _ watch: TransferWatch) throws -> Data? {
     shared.lock.lock()
     let over = shared.done && !shared.answered
     shared.lock.unlock()
@@ -600,8 +679,8 @@ private final class TimedReader {
     }
     watch.waiting()
     while true {
-      if let lapsed = watch.lapsed() {
-        throw lapsed
+      if let ended = ended() {
+        throw ended
       }
       shared.lock.lock()
       if shared.answered {
@@ -627,17 +706,46 @@ private final class TimedReader {
 }
 
 // One exchange of a file transfer through a supplied fetch, under its
-// connect and idle limits: the call waits for its answer within connect,
-// and the answer's reader waits for each chunk within idle. The platform
-// transport keeps its own watch (Response.Exchange).
+// connect and idle limits: the call waits for its answer within connect, or
+// within idle as the fetch takes the body, and the answer's reader waits for
+// each chunk within idle. The platform transport keeps its own watch
+// (Response.Exchange). What the fetch is given is its own, and the signal there
+// is done once a limit has ended the exchange.
 func timedTransfer(_ ctx: Context?, _ fetchdef: VMap, _ send: @escaping (VMap) throws -> Value) throws
   -> Value
 {
   let limits = transferLimits(ctx)
-  if 0 >= limits.connect && 0 >= limits.idle {
-    return try send(fetchdef)
+  let body = gp(fetchdef, "body")
+  let size = bytesOf(body)?.count ?? body.asString?.utf8.count ?? 0
+  let watch = TransferWatch(ctx, limits.connect, limits.idle, (size + pieceSize - 1) / pieceSize)
+  let cancelled = gp(fetchdef, "signal").asNative as? () -> Bool
+  let done: () -> Bool = { nil != watch.ended || true == cancelled?() }
+  let ended: () -> Error? = { watch.lapsed() ?? (true == cancelled?() ? abortError(ctx) : nil) }
+  let ticking = { (next: @escaping () throws -> Data?) -> (() throws -> Data?) in
+    return {
+      if let ended = watch.ended {
+        throw ended
+      }
+      let chunk = try next()
+      if chunk != nil {
+        watch.moved()
+      }
+      return chunk
+    }
   }
-  let watch = TransferWatch(ctx, limits.connect, limits.idle)
+
+  let def = VMap(fetchdef.entries)
+  def.entries["signal"] = .nat(done)
+  if let headers = gp(fetchdef, "headers").asMap {
+    def.entries["headers"] = .map(VMap(headers.entries))
+  }
+  if let next = body.asNative as? () throws -> Data? {
+    def.entries["body"] = .nat(ticking(next))
+  }
+  if let reopen = gp(fetchdef, "reopen").asNative as? () -> (() throws -> Data?) {
+    let again: () -> (() throws -> Data?) = { ticking(reopen()) }
+    def.entries["reopen"] = .nat(again)
+  }
 
   // An answer that lands once the call has given up on it is let go, by
   // whichever of the two comes second.
@@ -653,7 +761,7 @@ func timedTransfer(_ ctx: Context?, _ fetchdef: VMap, _ send: @escaping (VMap) t
     var value: Value = .noval
     var failure: Error? = nil
     do {
-      value = try send(fetchdef)
+      value = try send(def)
     } catch {
       failure = error
     }
@@ -668,13 +776,13 @@ func timedTransfer(_ ctx: Context?, _ fetchdef: VMap, _ send: @escaping (VMap) t
     arrived.signal()
   }
   while arrived.wait(timeout: .now() + .milliseconds(50)) == .timedOut {
-    if let lapsed = watch.lapsed() {
+    if let ended = ended() {
       answer.lock.lock()
       answer.gone = true
       let held = answer.value
       answer.lock.unlock()
       releaseBody(held)
-      throw lapsed
+      throw ended
     }
   }
   if let error = answer.error {
@@ -704,7 +812,7 @@ func timedTransfer(_ ctx: Context?, _ fetchdef: VMap, _ send: @escaping (VMap) t
   }
   let timed: () throws -> Data? = {
     do {
-      return try pumped.next(watch)
+      return try pumped.next(ended, watch)
     } catch {
       release()
       throw error
@@ -733,7 +841,7 @@ func bodyFaults(_ spec: VMap?, _ sleep: @escaping (Int) -> Void) -> (Context, Va
     }
     let status = gp(res, "status").asInt ?? 0
     let reader = gp(res, "stream").asNative as? () throws -> Data?
-    let bytes = reader == nil ? bytesOf(gp(res, "body")) : nil
+    let bytes = reader == nil && gp(res, "body") != standIn ? bytesOf(gp(res, "body")) : nil
     guard 200 <= status && status < 300, reader != nil || bytes != nil else {
       return answered
     }

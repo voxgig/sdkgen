@@ -8,8 +8,8 @@ import Foundation
 extension BinaryPlugin {
   public static let resume: BinaryPlugin = {
     var plugin = BinaryPlugin(name: "resume")
-    plugin.check = { ctx, token, entity, match, slot in
-      try ResumeRun.check(ctx, token, entity, match, slot)
+    plugin.check = { ctx, token, call in
+      try ResumeRun.check(ctx, token, call)
     }
     plugin.receive = { env, ctx, response, transfer, expect, out in
       try ResumeRun(env, ctx, response, transfer, expect, out).run()
@@ -27,7 +27,8 @@ extension BinaryPlugin {
     // Failures another attempt cannot mend.
     private static let finals: Set<String> = ["binary_truncated", "binary_too_large", "binary_digest_mismatch",
       "binary_type_unexpected", "binary_changed", "binary_range_ignored", "binary_resume_invalid",
-      "binary_path_refused", "binary_exists", "request_aborted"]
+      "binary_path_refused", "binary_exists", "request_aborted", "request_status", "binary_link_refused",
+      "binary_link_missing", "binary_link_expired", "binary_link_failed"]
 
     private let env: ResumeEnv
     private let ctx: Context
@@ -145,21 +146,34 @@ extension BinaryPlugin {
       }
     }
 
+    // A link signed anew names its file by another query. The token an error
+    // carries holds the masked text of its URL.
+    private static func sameLink(_ ctx: Context, _ held: Value, _ url: String?) -> Bool {
+      guard let url = url, !isNil(held) else {
+        return nil == url && isNil(held)
+      }
+      if held.asString == url || held == cleanUtil(ctx, .string(url)) {
+        return true
+      }
+      guard let a = readUrl(nil, held.asString), let b = readUrl(nil, url) else {
+        return false
+      }
+      return a.origin == b.origin && a.path == b.path
+    }
+
     // A token the caller kept, checked against the call that would use it.
-    static func check(_ ctx: Context, _ given: Value, _ entity: String, _ match: VMap, _ slot: String) throws
-      -> VMap
-    {
+    static func check(_ ctx: Context, _ given: Value, _ call: BinaryCall) throws -> VMap {
       guard let token = given.asMap, token.entries["binary$"]?.asString == "resume" else {
         throw invalid(ctx, "it is not a resume token")
       }
-      if token.entries["entity"]?.asString != entity || token.entries["slot"]?.asString != slot {
+      if token.entries["entity"]?.asString != call.name || token.entries["slot"]?.asString != call.slot {
         throw invalid(ctx, "it is for another entity or slot")
       }
-      // stringify orders the keys of a map, so the keys may come in any order.
-      // The token an error carries is a cleaned copy, its match too.
-      let held = stringify(token.entries["match"] ?? .map(VMap()))
-      if held != stringify(.map(match)) && held != stringify(cleanUtil(ctx, .map(match))) {
+      if !sameMatch(ctx, token.entries["match"] ?? .noval, .map(call.match)) {
         throw invalid(ctx, "it is for another record")
+      }
+      if !sameLink(ctx, token.entries["url"] ?? .noval, call.far?.url) {
+        throw invalid(ctx, "it is for a file at another link")
       }
       let etag = token.entries["etag"]?.asString
       if !strong(etag) {
@@ -175,8 +189,8 @@ extension BinaryPlugin {
         throw invalid(ctx, "it does not bind its partial file's content")
       }
       return vm(
-        ("binary$", .string("resume")), ("entity", .string(entity)),
-        ("match", clone(token.entries["match"] ?? .map(VMap()))), ("slot", .string(slot)),
+        ("binary$", .string("resume")), ("entity", .string(call.name)),
+        ("match", clone(token.entries["match"] ?? .map(VMap()))), ("slot", .string(call.slot)),
         ("part", .string(token.entries["part"]?.asString ?? "")), ("offset", .int(offset)),
         ("size", .int(size)), ("etag", .string(etag ?? "")), ("sha256", .string(sha256 ?? "")))
     }
@@ -208,6 +222,10 @@ extension BinaryPlugin {
           ("slot", transfer.entries["slot"] ?? .string("")), ("part", .string(out.part)),
           ("offset", .int(offset)), ("size", .int(size)), ("etag", .string(etag)),
           ("sha256", .string(out.sha256())))
+        if let url = env.url {
+          token.entries["url"] = .string(url)
+          capabilityForms(ctx, url).forEach { ctx.utility?.cleanAdd(ctx, .string($0)) }
+        }
         env.keepToken(token)
         (err as? ProjectNameError)?.resume = clone(.map(token)).asMap
       } else {
@@ -278,8 +296,20 @@ extension BinaryPlugin {
       return (short || !ResumeRun.finals.contains(code(err))) && ctx.ctrl.signal?() != true
     }
 
-    // The rest of the file asked again, from what is verified so far.
+    private var attempted: Int64 { transfer.entries["attempt"]?.asInt ?? 0 }
+
+    // The rest of the file asked again, from what is verified so far: by its link
+    // where it has one, else through the transport seam, where retry, timeout,
+    // netsim and the test mock all apply.
     private func again() -> (Response?, Error?) {
+      let range = "bytes=\(offset)-" + (total.map { String($0 - 1) } ?? "")
+      if let linked = transfer.entries["again"]?.asNative as? (Context, [String: String]) throws -> Response {
+        do {
+          return (try linked(ctx, ["range": range, "if-range": etag]), nil)
+        } catch {
+          return (nil, error)
+        }
+      }
       guard let utility = ctx.utility else {
         return (nil, nil)
       }
@@ -296,11 +326,14 @@ extension BinaryPlugin {
           headers.entries[name] = value
         }
       }
-      headers.entries["range"] = .string("bytes=\(offset)-" + (total.map { String($0 - 1) } ?? ""))
+      headers.entries["range"] = .string(range)
       headers.entries["if-range"] = .string(etag)
       def.entries["headers"] = .map(headers)
+      let ask: () throws -> Value = { [ctx] in try utility.fetcher(ctx, gp(def, "url").asString ?? "", def) }
       do {
-        let fetched = try utility.fetcher(ctx, gp(def, "url").asString ?? "", def)
+        let ready = transfer.entries["ready"]?.asNative
+          as? (Context, String, @escaping () throws -> Value) throws -> Value
+        let fetched = try ready?(ctx, gp(def, "method").asString ?? "", ask) ?? ask()
         guard let answer = fetched.asMap else {
           return (nil, nil)
         }
@@ -330,7 +363,8 @@ extension BinaryPlugin {
         if ResumeRun.continues(res, fromOffset, fromSize, fromEtag) != nil {
           offset = fromOffset
           total = fromSize
-          let repr = expect.coded ? nil : env.offeredDigest(Response.headerValue(res.headers, "repr-digest"))
+          let repr = expect.coded ? nil : transfer.entries["digest"]?.asNative as? Offered ??
+            env.offeredDigest(Response.headerValue(res.headers, "repr-digest"))
           if let bad = repr, bad.invalid {
             throw failed(ctx.makeError("binary_digest_mismatch", "The server's " + bad.algorithm +
               " digest is not a base64 value."))
@@ -383,7 +417,7 @@ extension BinaryPlugin {
       transfer.entries["total"] = total.map { Value.int($0) } ?? .noval
       transfer.entries["count"] = .int(offset)
 
-      var attempt: Int64 = 1
+      var attempt = attempted + 1
       transfer.entries["attempt"] = .int(attempt)
       var failure = drain()
       while let broken = failure {
@@ -392,9 +426,9 @@ extension BinaryPlugin {
         }
 
         asking: while true {
-          attempt += 1
-          transfer.entries["attempt"] = .int(attempt)
+          transfer.entries["attempt"] = .int(attempt + 1)
           let (answer, err) = again()
+          attempt = attempted
           guard let next = answer else {
             if attempts <= attempt || (err != nil && !resumable(err)) {
               throw failed(err ?? broken)
@@ -411,7 +445,8 @@ extension BinaryPlugin {
             total = end
             transfer.entries["total"] = .int(end)
             do {
-              _ = try answeredFile(ctx, next.headers, gp(options, "identity") != .bool(false))
+              _ = try answeredFile(ctx, next.headers, gp(options, "identity") != .bool(false),
+                transfer.entries["media"]?.asString)
             } catch {
               throw failed(error)
             }
