@@ -535,6 +535,10 @@ public class LinkTest {
     s.plan().far(0, say(302, "location", other + "/files/next"));
     refused(h::bytes, "binary_redirect_refused");
     assertEquals(1, s.took().size());
+    // A host can be listed with its port.
+    String named = s.far.far.replace("127.0.0.1", "localhost");
+    s.plan().far(1, say(302, "location", named + "/files/next"));
+    reads(s.on(s.client(map("hosts", List.of(s.far.far.substring(7), named.substring(7))))));
   }
 
   private static void readGivenUp(LinkSite s) throws Exception {
@@ -648,6 +652,21 @@ public class LinkTest {
         })) {
       s.plan().far(0, answer);
       assertEquals(503, BinaryTest.refused(h::bytes).status);
+    }
+
+    // What ends the reading of such a text ends the text alone.
+    Moves late = s.on(s.client(map("idle", 1000)));
+    s.plan().far(1, (req) -> {
+      req.begin(403, map("content-type", "application/json"));
+      req.send("{\"error\":\"refused\"".getBytes(StandardCharsets.UTF_8));
+      req.hold();
+    });
+    if (0 == s.asks()) {
+      assertEquals(403, refused(late::bytes, "binary_link_expired").status);
+    }
+    else {
+      reads(late);
+      assertEquals(List.of(2, 2), s.counts());
     }
   }
 
@@ -1295,6 +1314,12 @@ public class LinkTest {
       typed.getRootCtx().utility.codec = Map.of();
       refused(() -> h.put(file()), "body_codec_missing");
       assertEquals(2, by.took().size());
+
+      // Fields of which none has a value make no form.
+      by.states = map("fields", map("none", null));
+      by.on(by.client()).put(file());
+      Req plain = by.took().get(0);
+      assertEquals(List.of("PUT", whole()), List.of(plain.method, plain.sum));
     });
   }
 

@@ -10,8 +10,8 @@ import SCALAPACKAGE.feature.{BinaryFeature, BinaryIndirectPlugin, BinaryLinkDial
 import SCALAPACKAGE.utility.{Binary, Fetcher, MakeFetchDef, Media, OptionUtility, Plain, PrepareHeaders, Transfer}
 import SCALAPACKAGE.utility.struct.Struct
 
-// The binary feature's indirect plugin. Files at links: those an operation
-// hands out, and those a caller holds.
+// The binary feature's indirect plugin. A file at a link: one that an operation
+// hands out, or one that a caller holds.
 object IndirectPlugin extends BinaryIndirectPlugin {
 
   import LinkRequest.mapOf

@@ -74,6 +74,7 @@ private val CASES = listOf(
     run = ::sendSpent),
   Upload("an append whose answer is lost or late, or that is cut in two, goes on from what the session has",
     run = ::sendBroken),
+  Upload("a transport of the program that fails ends the upload by what it says", run = ::sendThrown),
   Upload("a session that does not answer in time is given up on, by the limit that it ran into", run = ::sendLate),
   Upload("a call given up on ends, and leaves what it has to another client", run = ::sendGivenUp),
   Upload("the answers and the file are let go, whatever a transport of the program leaves", run = ::sendLetGo),
@@ -83,6 +84,7 @@ private val CASES = listOf(
   Upload("an upload is one run of the pipeline, and its progress is the file's", run = ::staged),
   Upload("an upload that goes on needs no route, and takes no session of another endpoint", run = ::unrouted),
   Upload("a token of a slot is none of an entity's own session", run = ::resumed),
+  Upload("a token with something else in the place of a member is refused as a token", run = ::spoilt),
   Upload("a request without a body states that length, once", "session-google", run = ::sendNothing),
   Upload("uploads that one client sends at once do not mix", run = ::sendAtOnce),
   Upload("in test mode a file goes in a session of the mock, and one that is ended is gone", run = ::mocked),
@@ -247,6 +249,14 @@ private fun sendUnsized(s: LinkSite, at: SessionFar) {
     at.length = WHOLE
     h.put(stream())
     arrived(at, "by the session")
+    assertNotNull(h.info()!!["status"])
+    assertFalse("answer" in h.info()!!)
+    // One that holds some bytes, and does not say of how many.
+    at.length = null
+    at.afresh()
+    halved(at, client)
+    val other = opened(at, client)
+    refused("binary_source_refused") { other.put(stream()) }
   }
 }
 
@@ -291,6 +301,23 @@ private fun sendBroken(s: LinkSite, at: SessionFar) {
       assertNull(h.token(), "${one.name} $how")
     }
   }
+  if ("tus" == at.dialect) {
+    // An answer to the last of them that does not say how far it got says nothing.
+    val h = opened(at, client)
+    at.afresh().breaks((WHOLE + STEP - 1) / STEP, say(204))
+    refused("binary_session_conflict") { h.put(data()) }
+  }
+}
+
+private fun sendThrown(s: LinkSite, at: SessionFar) {
+  val client = wrapped(s.client(ONCE)) { fetch, ctx, url, def ->
+    if (true == member(def["transfer"], "append")) throw IllegalStateException("take-lost")
+    fetch(ctx, url, def)
+  }
+  val h = opened(at, client)
+  val err = suite.refused { h.put(data()) }
+  assertTrue("take-lost" in err.message, err.message)
+  assertNotNull(h.token())
 }
 
 private fun sendLate(s: LinkSite, at: SessionFar) {
@@ -316,14 +343,27 @@ private fun sendGivenUp(s: LinkSite, at: SessionFar) {
   assertNull(other.token())
 
   // As it waits for a session that is busy, and before it begins.
-  val h = opened(at, s.client(STEPS))
-  at.afresh().breaks(2, s.signalled(say(503, "retry-after" to "15")))
+  val client = s.client(STEPS)
+  val h = opened(at, client)
+  at.afresh().breaks(2, s.signalled(say(503, "retry-after" to "20")))
+  val began = System.nanoTime()
   refused("request_aborted") { h.put(data(), null, s.ctrl()) }
+  assertTrue(System.nanoTime() - began < 10_000_000_000L)
   assertNotNull(h.token())
   at.plan()
   s.giveUp()
   refused("request_aborted") { h.put(data(), null, s.ctrl()) }
   assertEquals(listOf(0, 0), s.counts())
+  if (suite.has("stream")) {
+    // A source that fails because it is given up on is no failure of its own.
+    at.afresh()
+    val gives = {
+      s.giveUp()
+      IOException("take")
+    }
+    val broken = client.binary.stream(Let(data().copyOf(1000), gives), mapOf("size" to WHOLE))
+    refused("request_aborted") { h.put(broken, null, s.ctrl()) }
+  }
 }
 
 private fun sendLetGo(s: LinkSite, at: SessionFar) {
@@ -380,11 +420,14 @@ private fun leaves(s: LinkSite, at: SessionFar) {
 
 private fun aborted(s: LinkSite, at: SessionFar) {
   val client = s.client(STEPS)
+  s.states = mapOf("expires" to 3600)
   val half = halved(at, client)
+  assertNotNull(half.token["expires"])
   val other = opened(at, client)
   at.plan().breaks(1, s.signalled(WAIT))
   refused("request_aborted") { other.put(data(), mapOf("resume" to half.token), s.ctrl()) }
-  assertNotNull(other.token())
+  val later = dumped(other.token())
+  assertEquals(half.token + mapOf("offset" to later["offset"], "sha256" to later["sha256"]), later)
   assertNotNull(half.h.token())
   at.plan()
   client.binary.abort(half.token)
@@ -393,6 +436,10 @@ private fun aborted(s: LinkSite, at: SessionFar) {
   bare(s.took()[0], *CARRIED)
   assertNull(other.token())
   assertNull(half.h.token())
+  for (none in listOf(mapOf("entity" to "link", "slot" to "none"), mapOf("entity" to "none", "slot" to ""),
+    mapOf("entity" to "link", "slot" to "", "dialect" to "take"))) {
+    refused("binary_resume_invalid") { client.binary.abort(half.token + none) }
+  }
 
   // One of no slot is ended as direct() asks, where the client allows that.
   val held = s.client(mapOf(), mapOf(), mapOf("allow" to mapOf("op" to listOf("load"))))
@@ -481,12 +528,19 @@ private fun unrouted(s: LinkSite, at: SessionFar) {
   }
   assertEquals(0, s.asked().size)
   arrived(at)
+  val asked = s.took()[0]
 
-  val other = dialects().firstOrNull { it != at.dialect }
-  if (other == null || "action" != s.ref.kind) return
+  val other = dialects().firstOrNull { it != at.dialect } ?: return
+  // An endpoint that states two kinds of session goes on by that of the token.
+  val another = merged(s.fact(), mapOf("session" to other))
+  at.afresh()
+  val half = halved(at, s.client(STEPS)).token
+  pointed(s, listOf(point + ("links" to listOf(another, s.fact())))) { h.put(data(), mapOf("resume" to half)) }
+  arrived(at)
+  assertEquals(asked.method to asked.names, s.took()[0].let { it.method to it.names })
+  if ("action" != s.ref.kind) return
   // The session of another endpoint of the operation, which no field of the match names.
-  val next = point + mapOf("links" to listOf(merged(s.fact(), mapOf("session" to other))),
-    "select" to select + ("\$action" to "other"))
+  val next = point + mapOf("links" to listOf(another), "select" to select + ("\$action" to "other"))
   at.plan()
   pointed(s, listOf(point, next)) {
     refused("binary_resume_invalid") { h.put(data(), mapOf("resume" to token + ("dialect" to other))) }
@@ -506,6 +560,19 @@ private fun resumed(s: LinkSite, at: SessionFar) {
     }
   }
   assertEquals(listOf(0, 0), s.counts())
+}
+
+private fun spoilt(s: LinkSite, at: SessionFar) {
+  val half = halved(at, s.client(STEPS))
+  val names = setOf("binary\$", "entity", "slot", "dialect", "match", "url", "size", "offset", "sha256")
+  assertEquals(names, half.h.token()!!.keys)
+  val client = s.client(ONCE)
+  val h = opened(at, client)
+  // One of a session that was handed out with bytes in it has no digest of them.
+  refused("binary_session_conflict") { h.put(data()) }
+  assertEquals(names - "sha256", h.token()!!.keys)
+  FarSite.spoils(half.token) { h.put(data(), mapOf("resume" to it)) }
+  FarSite.spoils(half.token) { client.binary.abort(it) }
 }
 
 private fun sendNothing(s: LinkSite, at: SessionFar) {

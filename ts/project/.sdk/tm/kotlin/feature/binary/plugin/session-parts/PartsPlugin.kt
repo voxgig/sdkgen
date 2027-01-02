@@ -722,7 +722,7 @@ internal class PartsPlugin : BinaryFeature.Parts {
       throw invalid("holds an offset that no part ends at")
     }
     val parts = token["parts"] as? List<Any?>
-    if (token["parts"] != null && (parts == null || null in parts)) {
+    if (token["parts"] != null && (parts == null || parts.any { it == null })) {
       throw invalid("holds parts that are no list of what each was answered")
     }
     val sent = if (part == null) 0L else ceilDiv(offset, part)

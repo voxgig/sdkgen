@@ -26,8 +26,9 @@ import java.util.zip.GZIPOutputStream
 
 import com.sun.net.httpserver.{HttpExchange, HttpServer}
 
-import SCALAPACKAGE.core.{BinarySourceBase, Config, Context, Helpers, ProjectNameSDK, SdkEntity, SdkError}
+import SCALAPACKAGE.core.{BinarySourceBase, Config, Context, Helpers, ProjectNameSDK, Response, SdkEntity, SdkError}
 import SCALAPACKAGE.feature.{BinaryPlugin, TestFeature}
+import SCALAPACKAGE.utility.ResultBody
 
 object SdkBinaryTestMain {
 
@@ -1544,6 +1545,7 @@ object SdkBinaryTestMain {
             same("read counted", I(5000), prop(prop(metrics.get("total"), "bytes"), "read"))
             same("bytes", I(5000), audit.get("bytes"))
             check(audit.get("streamed") == null, "streamed: " + audit)
+            check(audit.get("via") == null, "via: " + audit)
           }
         }
       }
@@ -2063,7 +2065,9 @@ object SdkBinaryTestMain {
     same("timeout", kind + " " + ms, String.valueOf(prop(e.timeout, "kind")) + " " + prop(e.timeout, "ms"))
   }
 
-  private def transportCases(r: Option[Slot], w: Option[Slot], m: Option[Slot]): Seq[(String, Script => Unit)] = {
+  // `own` takes a file of any size at its own endpoint, by no link.
+  private def transportCases(r: Option[Slot], w: Option[Slot], m: Option[Slot],
+      own: Option[Slot]): Seq[(String, Script => Unit)] = {
     val out = scala.collection.mutable.ArrayBuffer[(String, Script => Unit)]()
     def add(name: String)(run: Script => Unit): Unit = out += ((name, run))
 
@@ -2274,7 +2278,42 @@ object SdkBinaryTestMain {
             same("code", "request_status", e.code)
             val ctx = sdk.getUtility().makeContext(om("opname" -> "load"), sdk.getRootCtx())
             ctx.point = new LinkedHashMap[String, Object](r.point)
-            same("preview", seen, prop(ctx.utility.fetcher(ctx, base + "/file", om("method" -> "GET")), "body"))
+            val res = ctx.utility.fetcher(ctx, base + "/file", om("method" -> "GET"))
+            same("preview", seen, ResultBody.boundedText(new Response(Helpers.toMapAny(res)), 65536))
+          }
+        }
+      }
+
+      add("a refusal whose text never ends keeps its status, and such a redirect is followed") { _ =>
+        val file = B8("FILE-CONTENT")
+        for (said <- Seq("{\"error\":\"refused\"", "{\"error\":\"refused\"}")) {
+          // Refuses a request below /no, and sends one below /hop on to the file.
+          rawBase { socket =>
+            val head = headOf(socket)
+            val close = "connection" -> "close"
+            if (!head.contains(" /no/") && !head.contains(" /hop/")) {
+              answers(socket, "200 OK", Seq("content-type" -> media, close), file)
+            }
+            else {
+              if (head.contains(" /no/")) answers(socket, "403 Forbidden", Seq("content-type" -> "application/json", close), B8(said))
+              else answers(socket, "302 Found", Seq("location" -> "/file", close), B8(said))
+              mute(socket)
+            }
+          } { base =>
+            val late = refused(bytes(handle(client(base + "/no", om("connect" -> I(5000), "idle" -> I(1000))), r)._2))
+            same("text", if (said.endsWith("}")) om("error" -> "refused") else null, prop(late.result, "body"))
+
+            // The caller gives up once the status has come.
+            val signal = new java.util.concurrent.CompletableFuture[Object]()
+            val sdk = FarSite.hooked(client(base + "/no", om("connect" -> I(5000), "idle" -> I(20000)))) {
+              (stage, _) => if ("PreResponse" == stage) signal.complete("stop")
+            }
+            val ended = refused(bytes(handle(sdk, r)._2, null, om("signal" -> signal)))
+            for (e <- Seq(late, ended)) {
+              same("code", "request_status", e.code)
+              same("status", I(403), I(e.status))
+            }
+            same("followed", file, bytes(handle(client(base + "/hop", om("connect" -> I(5000))), r)._2))
           }
         }
       }
@@ -2347,7 +2386,8 @@ object SdkBinaryTestMain {
       filed("H34: a plain operation sending a file as $body follows a 307 or 308 by the upload rule, or fails") { (sdk, src) =>
         call(entity(sdk, w.entity), w.op, merge(params(w.point), select(w.slot), om("$body" -> src)), null)
       }
-
+    }
+    own.foreach { w =>
       def put(sdk: ProjectNameSDK, source: Object, ctrl: JMap[String, Object] = null): Unit =
         call(handle(sdk, w)._2, "put", source, null, ctrl)
 
@@ -2414,8 +2454,10 @@ object SdkBinaryTestMain {
         val file = B8("FILE-CONTENT")
         rawBase(mute) { base =>
           for (on <- Seq(Nil, Seq("timeout"), Seq("retry", "timeout")) if on.forall(featured)) {
+            // A project can have retry on, which would send a stream again.
+            val features = (Seq("retry").filter(featured) ++ on).map(name => name -> om("active" -> B(on.contains(name))))
             val sdk = client(base.replace("http:", "https:"), om("connect" -> I(300), "idle" -> I(20000)),
-              features = om(on.map(_ -> om("active" -> B(true)))*))
+              features = om(features*))
             lapses("connect", 300)(put(sdk, file))
             if (has("stream")) {
               lapses("connect", 300)(put(sdk, sdk.binary.stream(new ByteArrayInputStream(file), file.length.toLong)))
@@ -4750,7 +4792,8 @@ object SdkBinaryTestMain {
     if (hardening.isEmpty && !noSlot) println("FAILED this SDK has a binary slot to harden: none was found")
     lacking("hardening ", any)
     val (hran, hfailed) = try runBlock("binary: hardening ran", hardening) finally removeAll()
-    val transport = transportCases(read.headOption, write.headOption, multipart.headOption)
+    val transport = transportCases(read.headOption, write.headOption, multipart.headOption,
+      write.find(!LinkSupport.linked(_)))
     if (transport.isEmpty && !noSlot) println("FAILED this SDK has a binary slot to send over the wire: none was found")
     lacking("transport ", any)
     val (tran, tfailed) = try runBlock("binary: transport ran", transport) finally removeAll()

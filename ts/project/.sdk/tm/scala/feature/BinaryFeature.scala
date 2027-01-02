@@ -73,7 +73,7 @@ trait BinaryDigestPlugin extends BinaryPlugin {
   def checksum(name: String): BinaryChecksum
 }
 
-// Files at links, and the upload sessions that links open.
+// A file at a link, and the upload session that a link opens.
 trait BinaryIndirectPlugin extends BinaryPlugin with BinaryLinks {
   def read(feature: BinaryFeature, call: BinaryCall, opts: JMap[String, Object], ctrl: JMap[String, Object],
       transfer: JMap[String, Object]): Unit

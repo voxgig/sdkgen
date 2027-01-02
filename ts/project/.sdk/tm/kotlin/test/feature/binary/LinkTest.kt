@@ -19,6 +19,7 @@ import java.util.HexFormat
 import java.util.Random
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.function.BiFunction
+import java.util.function.Consumer
 import java.util.function.Supplier
 import java.util.stream.Stream
 import java.util.zip.GZIPOutputStream
@@ -36,7 +37,10 @@ import org.junit.jupiter.api.TestFactory
 import org.junit.jupiter.api.TestInstance
 
 import KOTLINPACKAGE.core.ProjectNameSDK
+import KOTLINPACKAGE.core.Response
+import KOTLINPACKAGE.core.Result
 import KOTLINPACKAGE.core.SdkError
+import KOTLINPACKAGE.feature.binary.BinarySessions
 import KOTLINPACKAGE.sdktest.CorpusCase.list
 import KOTLINPACKAGE.sdktest.CorpusCase.member
 import KOTLINPACKAGE.sdktest.CorpusCase.merged
@@ -109,7 +113,13 @@ private val READS = listOf(
   Kase("a save is held to the digest that its link states", "fs", "resume", "digest", run = ::saveDigest),
   Kase("a link asked for again goes under another key of the feature", "idempotency", "again",
     run = ::readKeyed),
-  Kase("an operation that goes without a key is asked again without one", "again", run = ::readUnkeyed),
+  Kase("an operation that goes without a key is asked again without one, and a key of the caller's goes " +
+    "with one request", "again", run = ::readUnkeyed),
+  Kase("a condition goes with the request for a link, and with none for the file", run = ::readConditioned),
+  Kase("a link that is missing, or empty, is named by where it should have been", run = ::readMissing),
+  Kase("a hook that answers the call itself hands out the link that is used", run = ::readAnswered),
+  Kase("a file that went by a link is counted as such, in all and by its operation", "metrics",
+    run = ::readCounted),
   Kase("an answer that is a list hands out the link of its first record", "again", run = ::readListed),
   Kase("an action is asked for its link, whatever its entity holds", "again", run = ::readAsked),
   Kase("each header that a link needs can have a place of its own in the answer", run = ::readNamed),
@@ -139,7 +149,9 @@ private val WRITES = listOf(
   Kase("a source that fails, or is not as long as it says, ends the call", "stream", run = ::sendFailing),
   Kase("a stream that is not read to its end is let go at each end of its call", "stream",
     run = ::sendReleased),
+  Kase("a stream given as it is goes from memory, and nothing goes of one given up on", run = ::sendBare),
   Kase("a far end that does not answer, and an answer that is lost, have no status", run = ::sendUnanswered),
+  Kase("at the API a file goes with what the client states, and asks for no type", run = ::sendAtApi),
   Kase("the request for a file is tried again only where that stores it once", "retry", run = ::sendRetried),
   Kase("a redirect is followed with the file at the origin of the link alone", run = ::sendRedirected),
   Kase("a link that states form fields takes the file after them, in a form", "form", run = ::sendForm),
@@ -155,6 +167,8 @@ private val OWNS = listOf(
   Kase("its end is a time, or counts from when the link was made", run = ::ownEnd),
   Kase("its URL is the one that a browser reads in the same text", run = ::ownText),
   Kase("its first refusal is final, and its error shows none of it", run = ::ownRefused),
+  Kase("a save by it that breaks goes on by the same URL, from the bytes it has", "fs", "resume",
+    run = ::ownSaveOn),
   Kase("one at a host that Java's client does not reach is refused, and not shown", run = ::ownUnreached),
   Kase("what the client allows holds it as it holds direct()", run = ::ownAllowed),
   Kase("what the program's own fetch threw is the cause of its error, but for a link", run = ::ownThrown),
@@ -306,6 +320,8 @@ private fun readEachWay(s: LinkSite) {
   assertEquals("load" == s.ref.kind, record != text(h.ent.data()))
   assertEquals(SIZE, num(h.info()!!["size"]))
   assertEquals("take.bin", h.info()!!["name"])
+  reads(s.plan().on(s.client(mapOf("identity" to false))))
+  assertNull(s.took()[0].headers["accept-encoding"])
 }
 
 private fun readHuge(s: LinkSite) {
@@ -358,6 +374,7 @@ private fun saves(s: LinkSite, asked: Int, sigs: String, attempt: Int) {
   assertEquals("$asked $sigs", "${s.asked().size} ${s.sigs()}")
   assertEquals(attempt, num(last["attempt"]))
   assertEquals(SIZE, num(last["count"]))
+  assertFalse("part" in last)
 }
 
 // What a save did that went on from a kept part of 1,000 bytes.
@@ -367,9 +384,19 @@ private fun wentOn(s: LinkSite) {
 }
 
 private fun saveOn(s: LinkSite) {
-  s.far(1, CUT)
+  saves(s, s.asks(), "1", 1)
+  s.plan().far(1, CUT)
   saves(s, s.asks(), "1,1", 2)
-  val next = s.took()[1]
+  goesOn(s.took()[1])
+  if (0 == s.asks()) {
+    // What may not be asked for twice is not, however near the end of its link is.
+    s.states = mapOf("expires" to 1)
+    s.plan().far(1, CUT)
+    saves(s, 0, "1,1", 2)
+  }
+}
+
+private fun goesOn(next: LinkFar.Req) {
   bare(next, "if-range", "range")
   assertEquals("bytes=1000-69999", next.headers["range"])
   assertEquals(ETAG, next.headers["if-range"])
@@ -397,10 +424,17 @@ private fun saveRefused(s: LinkSite) {
 private fun saveByToken(s: LinkSite) {
   s.far(0, CUT)
   val err = refused("binary_truncated") { save(s, mapOf("attempts" to 1), mapOf("keepPartial" to true)) }
-  val token = text(err.resume)
-  assertFalse("sig" in token || "http" in token, token)
-  s.plan().on(s.client()).save(s.dir.resolve("own.bin"), mapOf("resume" to Json.parseOrNull(token)))
+  val shown = text(err.resume)
+  assertFalse("sig" in shown || "http" in shown, shown)
+  val token = merged(Json.parseOrNull(shown))
+  assertFalse(null in token.values, shown)
+  val path = s.dir.resolve("own.bin")
+  val h = s.plan().on(s.client())
+  refused("binary_resume_invalid") { h.save(path, mapOf("resume" to token + ("url" to s.url))) }
+  assertEquals(listOf(0, 0), s.counts())
+  h.save(path, mapOf("resume" to token))
   wentOn(s)
+  FarSite.spoils(token) { h.save(path, mapOf("resume" to it)) }
 }
 
 private fun streamLeft(s: LinkSite) {
@@ -412,15 +446,21 @@ private fun streamLeft(s: LinkSite) {
 }
 
 private fun readRedirected(s: LinkSite) {
+  s.states = mapOf("headers" to mapOf("Authorization" to "Link b5Xq2Rt9Lm4w"))
   s.far(1, say(302, "location" to s.far.api + "/files/back"))
   val h = s.on(s.client())
   reads(h)
+  bare(s.took()[0], "authorization")
   assertEquals("/files/back", s.took()[1].url)
   bare(s.took()[1])
   val other = s.far.far.replace("127.0.0.1", "0.0.0.0")
   s.plan().far(0, say(302, "location" to "$other/files/next"))
   refused("binary_redirect_refused") { h.bytes() }
   assertEquals(1, s.took().size)
+  // A host can be listed with its port.
+  val named = s.far.far.replace("127.0.0.1", "localhost")
+  s.plan().far(1, say(302, "location" to "$named/files/next"))
+  reads(s.on(s.client(mapOf("hosts" to listOf(s.far.far.drop(7), named.drop(7))))))
 }
 
 private fun readGivenUp(s: LinkSite) {
@@ -456,12 +496,13 @@ private fun readStages(s: LinkSite) {
 
 private fun readShown(s: LinkSite) {
   val shown = mutableListOf<String>()
-  s.states = mapOf("headers" to mapOf("X-Ref" to "ref-k3Vt8QpL"))
+  s.states = mapOf("headers" to mapOf("X-Ref" to "ref-k3Vt8QpL", "x-none" to null))
   val h = s.on(hooked(s.client()) { stage, ctx -> shown.add(stage + text(ctx.utility!!.clean(ctx, ctx))) })
   shown.clear()
   reads(h)
   assertEquals(6, shown.size)
   assertEquals(listOf<String>(), shown.filter { "k3Vt8QpL" in it })
+  bare(s.took()[0], "x-ref")
 }
 
 private fun readTraced(s: LinkSite) {
@@ -481,6 +522,16 @@ private fun readLetGo(s: LinkSite) {
   val bodies = s.bodies(client)
   if (0 == s.asks()) refused("binary_link_expired") { h.bytes() } else reads(h)
   assertTrue(bodies[0].closed && bodies[1].closed)
+
+  // So is one that comes all the same once the call is given up on.
+  val late = s.client()
+  val by = s.plan().on(late)
+  val left = s.bodies(late)
+  wrapped(late) { fetch, ctx, url, def ->
+    fetch(ctx, url, def).also { if (url.startsWith(s.far.far)) s.giveUp() }
+  }
+  refused("request_aborted") { by.bytes(s.ctrl()) }
+  assertTrue(left[0].closed)
 }
 
 private fun readQuoted(s: LinkSite) {
@@ -506,6 +557,20 @@ private fun readCoded(s: LinkSite) {
     s.plan().far(0, answer)
     assertEquals(503, suite.refused { h.bytes() }.status)
   }
+
+  // What ends the reading of such a text ends the text alone.
+  val late = s.on(s.client(mapOf("idle" to 1000)))
+  s.plan().far(1) {
+    it.begin(403, mapOf("content-type" to "application/json"))
+    it.send("{\"error\":\"refused\"".toByteArray())
+    it.hold()
+  }
+  if (0 == s.asks()) {
+    assertEquals(403, refused("binary_link_expired") { late.bytes() }.status)
+  } else {
+    reads(late)
+    assertEquals(listOf(2, 2), s.counts())
+  }
 }
 
 private fun saveDigest(s: LinkSite) {
@@ -526,6 +591,11 @@ private fun saveDigest(s: LinkSite) {
       val h = by.plan().on(by.client())
       holds(path, stated === file) { h.save(path, mapOf("resume" to token)) }
     }
+  }
+  // What is no digest counts as none, though it is as long as one.
+  LinkSite.on(s.ref, mapOf("digest" to "link.digest")) { by ->
+    by.states = mapOf("digest" to "z".repeat(64))
+    save(by)
   }
 }
 
@@ -552,6 +622,77 @@ private fun readUnkeyed(s: LinkSite) {
   s.far(1, say(403))
   reads(s.on(s.client()))
   assertEquals(s.asked()[0].names, s.asked()[1].names)
+
+  val client = s.client()
+  val name = BinarySessions.keyHeader(client.getRootCtx())
+  val twice = List(2) { s.on(client) }
+  s.plan().far(1, say(403)).far(3, say(403))
+  for (h in twice) h.bytes(mapOf("headers" to mapOf(name to "mine")))
+  val keys = s.asked().map { it.headers[name.lowercase()] }
+  assertEquals(4, keys.size)
+  assertEquals(listOf<String?>("mine", "mine"), listOf(keys[0], keys[2]))
+  assertEquals(3, keys.distinct().size, keys.toString())
+}
+
+private fun readConditioned(s: LinkSite) {
+  val h = s.on(s.client())
+  for ((name, header) in mapOf("ifMatch" to "if-match", "ifNoneMatch" to "if-none-match")) {
+    val read = { h.call("bytes", mapOf(name to "\"r1\"")) }
+    s.plan()
+    if (0 == s.asks()) {
+      refused("binary_link_refused") { read() }
+      assertEquals(listOf(0, 0), s.counts())
+      continue
+    }
+    read()
+    assertEquals("\"r1\"", s.asked()[0].headers[header])
+    bare(s.took()[0])
+  }
+}
+
+private fun readMissing(s: LinkSite) {
+  for (none in listOf(null, "")) {
+    s.states = mapOf("url" to none)
+    val h = s.plan().on(s.client())
+    val err = refused("binary_link_missing") { h.bytes() }
+    assertTrue((if (0 == s.asks()) "the record that the entity has from " else "the answer to ") in err.message,
+      err.message)
+    assertEquals(listOf(s.asks(), 0), s.counts())
+  }
+}
+
+private fun readAnswered(s: LinkSite) {
+  var answers = false
+  val record = merged(mapOf("id" to "p1"), suite.params(s.ref.point))
+  RunnerSupport.place(record, "link.href", s.far.far + "/files/other", true)
+  val given = CorpusCase.recorded(s.ref.point, record, mapOf())
+  val json = member(given["body"], "json")
+  val h = s.on(hooked(s.client()) { stage, ctx ->
+    if (answers && "PreRequest" == stage) {
+      ctx.spec!!.url = s.far.api + "/"
+      ctx.result = Result(linkedMapOf())
+      ctx.response = Response(linkedMapOf("status" to 200, "statusText" to "OK", "headers" to given["headers"],
+        "body" to text(json), "json" to Supplier { json }))
+      ctx.out["request"] = ctx.response
+    }
+  })
+  h.ent.data(merged(h.ent.data(), mapOf("link" to mapOf("href" to s.url, "until" to "2999-01-01T00:00:00Z"))))
+  answers = true
+  reads(h)
+  assertEquals(listOf("/files/other"), s.took().map { it.url })
+  assertEquals(0, s.asked().size)
+}
+
+private fun readCounted(s: LinkSite) {
+  val seen = mutableListOf<Any?>()
+  val h = s.on(s.client(mapOf(), mapOf("metrics" to mapOf("active" to true, "sink" to
+    Consumer<Any?> { seen.add(it) }))))
+  for (i in 1L..2L) {
+    h.bytes()
+    val went = mapOf("link" to i)
+    assertEquals(went, member(member(seen.last(), "total"), "via"))
+    assertEquals(listOf(went), merged(member(seen.last(), "ops")).values.mapNotNull { member(it, "via") })
+  }
 }
 
 private fun readListed(s: LinkSite) {
@@ -599,12 +740,17 @@ private fun readRelative(s: LinkSite) {
 }
 
 private fun readAtApi(s: LinkSite) {
-  s.states = mapOf("url" to s.far.api + "/files/take?sig=#SIG", "headers" to mapOf("X-Canary" to "mine"))
-  reads(s.on(s.client(mapOf("hosts" to listOf("files.example.test")))))
+  s.states = mapOf("url" to s.far.api + "/files/take?sig=#SIG",
+    "headers" to mapOf("X-Canary" to "mine", "x-stage" to "mine"))
+  reads(s.on(s.client(mapOf("hosts" to listOf("files.example.test")), mapOf(), mapOf("headers" to mapOf(
+    "X-Canary" to CANARY, "Cookie" to "sid=$CANARY", "X-Stage" to "client", "Accept" to "audio/x-own")))))
   val sent = s.took()[0]
-  assertEquals("mine", sent.headers["x-canary"])
   assertEquals("sid=$CANARY", sent.headers["cookie"])
-  assertEquals(1, sent.names.count { "x-canary" == it })
+  assertEquals("audio/x-own", sent.headers["accept"])
+  for (name in listOf("x-canary", "x-stage")) {
+    assertEquals("mine", sent.headers[name])
+    assertEquals(1, sent.names.count { name == it })
+  }
 }
 
 internal fun authed(): Boolean =
@@ -881,6 +1027,38 @@ private fun sendReleased(s: LinkSite) {
   }
 }
 
+private fun sendBare(s: LinkSite) {
+  val h = s.on(s.client())
+  h.put(Let(file()), null, s.ctrl())
+  assertEquals("$SIZE ${whole()}", s.took()[0].headers["content-length"] + " " + s.took()[0].sum)
+  val small = s.on(s.client(mapOf(), mapOf(), mapOf("limit" to mapOf("buffer" to SIZE - 1))))
+  val large = Let(file())
+  s.plan()
+  refused("binary_too_large") { small.put(large) }
+  assertEquals(listOf(0, 0), s.counts())
+  assertTrue(large.closed)
+  var half: Let? = null
+  half = Let("take", {
+    s.giveUp()
+    FarSite.until { half!!.closed }
+    "take"
+  })
+  s.plan()
+  refused("request_aborted") { h.put(half, null, s.ctrl()) }
+  assertEquals(listOf(0, 0), s.counts())
+  FarSite.until { half.closed }
+  assertTrue(half.closed)
+}
+
+private fun sendAtApi(s: LinkSite) {
+  s.states = mapOf("url" to s.far.api + "/files/take?sig=#SIG")
+  s.on(s.client()).put(file())
+  val sent = s.took()[0]
+  assertEquals(whole(), sent.sum)
+  assertEquals("sid=$CANARY", sent.headers["cookie"])
+  assertNull(sent.headers["accept"])
+}
+
 private fun sendUnanswered(s: LinkSite) {
   val client = s.client(mapOf("connect" to 500, "idle" to 500))
   for (one in s.sources(client, file())) {
@@ -929,17 +1107,18 @@ private fun sendRedirected(s: LinkSite) {
   }
 }
 
-// The name and the content of each part of a form.
-private fun form(req: LinkFar.Req): List<Pair<String, String>> {
+// The name, the content and the type of each part of a form.
+private fun form(req: LinkFar.Req): List<Triple<String, String, String>> {
   val mark = "--" + req.headers["content-type"]!!.substringAfter("boundary=").replace("\"", "")
   return req.text().split(mark).drop(1).dropLast(1).map {
-    it.substringAfter(" name=\"").substringBefore('"') to it.substringAfter("\r\n\r\n").dropLast(2)
+    Triple(it.substringAfter(" name=\"").substringBefore('"'), it.substringAfter("\r\n\r\n").dropLast(2),
+      it.substringBefore("\r\n\r\n").substringAfter("Content-Type: ", ""))
   }
 }
 
 private fun sendForm(s: LinkSite) {
   val client = s.client()
-  s.states = mapOf("fields" to mapOf("key" to "take/1", "policy" to "cG9saWN5", "size" to 7))
+  s.states = mapOf("fields" to mapOf("key" to "take/1", "none" to null, "policy" to "cG9saWN5", "size" to 7))
   for (one in s.sources(client, file())) {
     val seen = mutableListOf<Map<String, Any?>>()
     val h = s.plan().on(client)
@@ -949,11 +1128,28 @@ private fun sendForm(s: LinkSite) {
     assertEquals("POST " + (if (one.sized) req.size else null), req.method + " " + req.headers["content-length"],
       one.name)
     val form = form(req)
-    assertEquals(listOf("key" to "take/1", "policy" to "cG9saWN5", "size" to "7"), form.take(3))
+    assertEquals(listOf("key" to "take/1", "policy" to "cG9saWN5", "size" to "7"),
+      form.take(3).map { it.first to it.second })
     assertEquals("file", form[3].first)
     assertEquals(whole(), sum(form[3].second.toByteArray(Charsets.ISO_8859_1)))
     assertEquals(SIZE, num(seen.last()["count"]), one.name)
     assertEquals(SIZE, num(h.info()!!["size"]), one.name)
+  }
+  LinkSite.on(s.ref, mapOf("fields" to "link.fields", "media" to "audio/x-slot")) { by ->
+    by.states = mapOf("fields" to mapOf("key" to "take/1"))
+    val typed = by.client()
+    val h = by.on(typed)
+    h.put(file())
+    h.put(typed.binary.bytes(file(), mapOf("type" to "audio/x-take")))
+    assertEquals(listOf("audio/x-slot", "audio/x-take"), by.took().map { form(it)[1].third })
+    typed.getRootCtx().utility!!.codec = linkedMapOf()
+    refused("body_codec_missing") { h.put(file()) }
+    assertEquals(2, by.took().size)
+
+    // Fields of which none has a value make no form.
+    by.states = mapOf("fields" to mapOf("none" to null))
+    by.on(by.client()).put(file())
+    assertEquals(listOf("PUT" to whole()), by.took().map { it.method to it.sum })
   }
 }
 
@@ -964,19 +1160,22 @@ private fun sendGivenUp(s: LinkSite) {
   refused("request_aborted") { h.put(file(), null, s.ctrl()) }
   assertEquals(listOf(s.asks(), 1), s.counts())
   assertTrue(s.far.letGo(1), "its connection is held")
-  if (suite.has("stream")) {
-    s.plan()
-    val gives = {
-      FarSite.until { 1 == s.took().size }
-      s.giveUp()
-      "take"
-    }
-    refused("request_aborted") { h.put(client.binary.stream(Let("take", gives, "take")), null, s.ctrl()) }
-    assertEquals(listOf(s.asks(), 1), s.counts())
-  }
   s.plan().giveUp()
   refused("request_aborted") { h.put(file(), null, s.ctrl()) }
   assertEquals(listOf(0, 0), s.counts())
+  if (suite.has("stream")) {
+    // A source that fails because it is given up on is no failure of its own. Java's client
+    // can hold a request back until its source has given a second piece.
+    for (last in listOf<Any>("take", IOException("take"))) {
+      s.plan()
+      val gives = {
+        s.giveUp()
+        last
+      }
+      refused("request_aborted") { h.put(client.binary.stream(Let("take", gives, "take")), null, s.ctrl()) }
+      assertTrue(s.counts()[1] < 2)
+    }
+  }
 }
 
 private fun sendEnd(s: LinkSite) {
@@ -1096,25 +1295,34 @@ private fun ownEmpty(s: LinkSite) {
 }
 
 private fun ownEnd(s: LinkSite) {
+  val day = { at: Instant -> at.toString().take(10) }
+  val forms = listOf<(Instant) -> Any>({ it }, { Date.from(it) }, { it.atZone(ZoneId.of("Asia/Tokyo")) },
+    { it.epochSecond }, { it.epochSecond.toDouble() }, { it.toEpochMilli() }, { it.toString() }, day)
   val now = Instant.now()
-  val soon = now.plusSeconds(3600)
-  for (ends in listOf(3600, soon, Date.from(soon), soon.atZone(ZoneId.of("Asia/Tokyo")))) {
-    reads(s.own(s.client(), "expires" to ends))
+  for (form in forms) {
+    // A date alone says no more than its day.
+    val far = if (form === day) 200000L else 3600L
+    reads(s.own(s.client(), "expires" to form(now.plusSeconds(far))))
+    refused("binary_link_expired") { s.own(s.client(), "expires" to form(now.minusSeconds(far))).bytes() }
   }
-  refused("binary_link_expired") { s.own(s.client(), "expires" to now.minusSeconds(3600)).bytes() }
-  assertEquals(4, s.took().size)
+  reads(s.own(s.client(), "expires" to 3600))
+  assertEquals(1 + forms.size, s.took().size)
 }
 
 private fun ownText(s: LinkSite) {
   val client = s.offline()
   for ((text, url) in mapOf("HTTPS://Files.example.test:443/a b/\u00e9\\take?sig='\"\u00e9" to
     "https://files.example.test/a%20b/%C3%A9/take?sig=%27%22%C3%A9",
-    "https://files.example.test?sig=1" to "https://files.example.test/?sig=1")) {
+    "https://files.example.test?sig=1" to "https://files.example.test/?sig=1",
+    "https://files.example.test/a/./b/../c/.." to "https://files.example.test/a/",
+    "https://files.example.test/%4z%" to "https://files.example.test/%254z%25")) {
     client.binary.link(text).put("take")
     assertEquals("take", String(client.binary.link(url).bytes()), text)
   }
   assertEquals(404,
     suite.refused { client.binary.link("https://files.example.test:80/?sig=1").bytes() }.status)
+  val err = refused("binary_link_refused") { client.binary.link("https://files.example.test:65536/?sig=1").bytes() }
+  assertTrue("it is not a URL" in err.message, err.message)
 }
 
 private fun ownRefused(s: LinkSite) {
@@ -1125,6 +1333,15 @@ private fun ownRefused(s: LinkSite) {
   assertTrue("gone: " in err.message, err.message)
   val kept = client.features.joinToString("\n") { text(it) }
   assertFalse(CorpusWire.STEM in quoted(err) + kept, quoted(err) + kept)
+}
+
+private fun ownSaveOn(s: LinkSite) {
+  val path = s.dir.resolve("own.bin")
+  s.far(1, CUT)
+  s.own(s.client()).save(path)
+  assertEquals(whole(), sumAt(path))
+  assertEquals(s.took()[0].url, s.took()[1].url)
+  goesOn(s.took()[1])
 }
 
 private fun ownUnreached(s: LinkSite) {

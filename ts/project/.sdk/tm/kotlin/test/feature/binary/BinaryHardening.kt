@@ -42,8 +42,10 @@ import org.junit.jupiter.api.DynamicTest
 import org.opentest4j.TestAbortedException
 
 import KOTLINPACKAGE.core.ProjectNameSDK
+import KOTLINPACKAGE.core.Response
 import KOTLINPACKAGE.core.SdkEntity
 import KOTLINPACKAGE.core.SdkError
+import KOTLINPACKAGE.utility.ResultBody
 import KOTLINPACKAGE.utility.struct.Struct
 
 private val FILE = ("FILE-" + "x".repeat(995)).toByteArray(Charsets.UTF_8)
@@ -570,6 +572,7 @@ internal class BinaryHardening(private val t: BinaryTest) {
           assertEquals(map("read", FILE.size.toLong(), "written", 0L), prop(prop(metrics, "total"), "bytes"))
           assertEquals(FILE.size.toLong(), (records.last()["bytes"] as Number).toLong())
           assertFalse(records.last().containsKey("streamed"))
+          assertFalse(records.last().containsKey("via"))
         }
       }
     }
@@ -1125,6 +1128,25 @@ internal class BinaryHardening(private val t: BinaryTest) {
     GZIPOutputStream(out).use { it.write(data) }
   }.toByteArray()
 
+  // Refuses a request below /no, and sends one below /hop on to the file, each with this
+  // text, which never ends.
+  private fun openBase(media: String, said: String): String = rawBase { socket ->
+    try {
+      socket.use { one ->
+        val head = headOf(one)
+        val start = if (head.contains(" /no/")) "403 Forbidden"
+          else if (head.contains(" /hop/")) "302 Found\r\nlocation: /file" else "200 OK"
+        val file = "200 OK" == start
+        one.getOutputStream().write(("HTTP/1.1 $start\r\nconnection: close\r\ncontent-type: " +
+          (if (file) media else "application/json") + "\r\n\r\n").toByteArray(Charsets.ISO_8859_1))
+        one.getOutputStream().write(if (file) FILE else said.toByteArray())
+        if (!file) mute(one)
+      }
+    } catch (e: IOException) {
+      // The client went first.
+    }
+  }
+
   // A listener that answers every request 503: `coded` names the body as gzip, and
   // any other body never ends.
   private fun refusalBase(body: ByteArray, coded: Boolean): String {
@@ -1345,7 +1367,30 @@ internal class BinaryHardening(private val t: BinaryTest) {
           val ctx = sdk.getUtility().makeContext(map("opname", "load"), sdk.getRootCtx())
           ctx.point = LinkedHashMap(read.point)
           val res = sdk.getUtility().fetcher(ctx, "$far/file", map("method", "GET")) as Map<String, Any?>
-          assertEquals(seen, res["body"])
+          assertEquals(seen, ResultBody.boundedText(Response(res), 65536))
+        }
+      }
+
+      add("a refusal whose text never ends keeps its status, and such a redirect is followed") {
+        for (said in listOf("{\"error\":\"refused\"", "{\"error\":\"refused\"}")) {
+          val far = openBase(media(read), said)
+          val late = t.refused {
+            t.H(at("$far/no", map("connect", 5000, "idle", 1000), mapOf()), read).bytes()
+          }
+          assertEquals(if (said.endsWith("}")) mapOf("error" to "refused") else null,
+            (late.result as Map<String, Any?>)["body"])
+
+          // The caller gives up once the status has come.
+          val signal = CompletableFuture<Void?>()
+          val sdk = FarSite.hooked(at("$far/no", map("connect", 5000, "idle", 20000), mapOf())) { stage, _ ->
+            if ("PreResponse" == stage) signal.complete(null)
+          }
+          val given = t.refused { t.H(sdk, read).bytes(null, map("signal", signal)) }
+          for (err in listOf(late, given)) {
+            assertEquals("request_status", err.code, err.message)
+            assertEquals(403, err.status)
+          }
+          assertArrayEquals(FILE, t.H(at("$far/hop", map("connect", 5000), mapOf()), read).bytes())
         }
       }
 

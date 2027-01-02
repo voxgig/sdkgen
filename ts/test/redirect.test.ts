@@ -54,7 +54,7 @@ const TRANSPORTS: Record<string, Transport | { none: string, fetcher: string }> 
   kotlin: { fetcher: 'kotlin/utility/Fetcher.kt', test: 'kotlin/test/PrimaryUtilityTest.kt',
     follows: 'sdk', marks: [/Redirect\.NEVER/, /followRedirects\(ctx, fullurl, fetchdef, clock\)/] },
   scala: { fetcher: 'scala/utility/Fetcher.scala', test: 'scala/sdktest/SdkTestMain.scala',
-    follows: 'sdk', marks: [/Redirect\.NEVER/, /followRedirects\(ctx, fullurl, fetchdef\)/] },
+    follows: 'sdk', marks: [/Redirect\.NEVER/, /followRedirects\(own, fullurl, d, clock = clock\)/] },
   csharp: { fetcher: 'csharp/utility/Fetcher.cs', test: 'csharp/test/PrimaryUtilityTest.cs',
     follows: 'sdk', marks: [/AllowAutoRedirect = false/, /DefaultHttpFetch\(url, def, ctx\)/,
       /FollowRedirects\(ctx, fetch, fullurl, def\)/, /RedirectMax <= hops/] },

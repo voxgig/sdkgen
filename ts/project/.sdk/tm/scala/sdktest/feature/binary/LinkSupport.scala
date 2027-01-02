@@ -1,7 +1,7 @@
 // What the suites of a file that goes by a link share.
 
 import java.net.URI
-import java.util.{LinkedHashMap, Map => JMap}
+import java.util.{LinkedHashMap, Locale, Map => JMap}
 
 import scala.jdk.CollectionConverters.*
 
@@ -48,6 +48,12 @@ object LinkSupport {
       found.sortBy(_.rank).distinctBy(one => (one.slot, one.way))
     }
 
+  // Whether a link can take a file of the slot in place of the slot's own operation.
+  def linked(at: SdkBinaryTestMain.Slot): Boolean =
+    Seq("load", "list", "create", "update", "patch", "remove").flatMap(entityPoints(at.entity, _))
+      .flatMap(point => list(point.get("links"))).exists(link =>
+        "write" == member(link, "dir") && at.slot == member(link, "slot"))
+
   // The operations that move the slot's bytes themselves.
   def directOps(ref: LinkSlot): Seq[String] = {
     val reads = "read" == ref.way
@@ -74,7 +80,8 @@ object LinkSupport {
   // hands its link out, and `#ENDOP` for that of the one that completes a write.
   def wordsOf(ref: LinkSlot, origin: JMap[String, Object]): Map[String, String] =
     origin.asScala.toSeq.flatMap { case (name, url) =>
-      Seq(name.toUpperCase -> String.valueOf(url), name.toUpperCase + "HOST" -> URI.create(String.valueOf(url)).getHost)
+      val word = name.toUpperCase(Locale.ROOT)
+      Seq(word -> String.valueOf(url), word + "HOST" -> URI.create(String.valueOf(url)).getHost)
     }.toMap ++ Map(
       "SLOTOP" -> key(ref, if ("read" == ref.way) "load" else if (WRITES.contains(ref.op)) ref.op else "update", ref.slot),
       "LINKOP" -> key(ref, ref.op, slotName(ref.point)),
