@@ -1686,16 +1686,16 @@ emitted broken source reached the fleet unchallenged.
   where `future` runs, kept a program that had ended alive for a minute (#1108).
   On a worker of such a pool, a wait goes through `managedBlock`
   (`Threads.await`, clojure's `wait-for`), so that the pool adds another for it,
-  or a lookup, a refresh or a file transfer leaves it whole (`Threads.offPool`,
-  clojure's `off-pool`). On any other thread these stay where they are, since
-  that thread may hold a lock that a provider or a `system.fetch` needs. The
-  thread of `offPool` takes the caller's class loader and inheritable locals, and
-  passes its interrupt on; the cached threads of `Threads.start` serve other
-  calls next, so they take nothing. `test/sharedpool.test.ts` fails on a call
-  that uses a shared pool, and each concurrency suite makes more calls at once
-  than one has threads: the lanes require what it prints (`POOL_LINES`). The
-  vendored store clients of swift, and csharp's for a store that runs a command,
-  still wait for that pool (#1107).
+  or the work leaves the worker with all its waits (`Threads.offPool`, clojure's
+  `off-pool`), as a lookup and a refresh do. On any other thread these two stay
+  where they are, since that thread may hold a lock that a provider or a
+  `system.fetch` needs. The thread of `offPool` takes the caller's class loader
+  and inheritable locals, and passes its interrupt on; the cached threads of
+  `Threads.start` serve other calls next, so they take nothing.
+  `test/sharedpool.test.ts` fails on a call that uses a shared pool, and each
+  concurrency suite makes more calls at once than one has threads: the lanes
+  require what it prints (`POOL_LINES`). The vendored store clients of swift, and
+  csharp's for a store that runs a command, still wait for that pool (#1107).
 - **A package installs every module its SDK holds, and only a lane that installs
   it can tell.** LuaRocks takes the modules a rockspec lists and MakeMaker the
   files `Makefile.PL` names, so a module neither names is missing from an
