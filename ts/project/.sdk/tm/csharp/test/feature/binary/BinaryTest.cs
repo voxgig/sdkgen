@@ -85,7 +85,7 @@ public partial class BinaryTest
         {
             _listener.Start();
             Base = "http://127.0.0.1:" + ((IPEndPoint)_listener.LocalEndpoint).Port;
-            Task.Run(Serve);
+            Raw.Apart(Serve);
         }
 
         public void Dispose()
@@ -142,7 +142,7 @@ public partial class BinaryTest
                 {
                     return;
                 }
-                Task.Run(() =>
+                Raw.Apart(() =>
                 {
                     using (conn)
                     {

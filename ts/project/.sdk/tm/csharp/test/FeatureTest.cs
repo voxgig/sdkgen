@@ -722,29 +722,46 @@ public class FeatureTimeoutTest
         Assert.Equal(1, f.Count);
     }
 
-    // What runs beneath a deadline ends with it: its request, and a retry, which
-    // would ask again for a call that has its answer.
+    // What runs beneath a deadline ends with it: its request, whose connection the
+    // far end then loses, and a retry, which would ask again for a call that has
+    // its answer.
     [Fact]
-    public void ADeadlineEndsTheRetryBeneathIt()
+    public void ADeadlineEndsTheRequestAndTheRetryBeneathIt()
     {
         if (Fh.SkipWithout("timeout", "retry")) return;
         var asked = 0;
-        using var ended = new ManualResetEventSlim();
-        var h = Fh.Make((_, _, def) =>
+        using var gone = new ManualResetEventSlim();
+        var mute = new TcpListener(IPAddress.Loopback, 0);
+        mute.Start();
+        new Thread(() =>
         {
-            Interlocked.Increment(ref asked);
-            if (((CancellationToken)def["signal"]!).WaitHandle.WaitOne(20000))
+            try
             {
-                ended.Set();
+                while (true)
+                {
+                    using var conn = mute.AcceptSocket();
+                    Interlocked.Increment(ref asked);
+                    while (0 < conn.Receive(new byte[4096]))
+                    {
+                    }
+                    gone.Set();
+                }
             }
-            throw new Exception("the request was ended");
-        }, (new RetryFeature(), new Dictionary<string, object?> { ["minDelay"] = 1, ["jitter"] = false }),
-            (new TimeoutFeature(), new Dictionary<string, object?> { ["ms"] = 30 }));
+            catch (SocketException)
+            {
+                gone.Set();
+            }
+        }) { IsBackground = true }.Start();
+        var url = "http://" + mute.LocalEndpoint + "/mute";
+        var h = Fh.Make((ctx, _, def) => SdkUtility.DefaultHttpFetch(url, def, ctx, null),
+            (new RetryFeature(), new Dictionary<string, object?> { ["minDelay"] = 1, ["jitter"] = false }),
+            (new TimeoutFeature(), new Dictionary<string, object?> { ["ms"] = 300 }));
         var res = h.Op(new FhOpSpec { Op = "load" });
         Assert.Equal("timeout", Fh.ErrCode(res.Err));
-        Assert.True(ended.Wait(20000), "its signal was never done");
+        Assert.True(gone.Wait(20000), "the far end still holds the connection");
         Thread.Sleep(200);
         Assert.Equal(1, asked);
+        mute.Stop();
     }
 
     // An answer no one waits for any more is let go, now or when it lands: one

@@ -41,7 +41,9 @@ public partial class BinaryTest
             });
         }
 
-        private static void Apart(Action run) => new Thread(() =>
+        // On a thread of its own: one that waits for a socket holds it, and the pool,
+        // which reads the client's answers, is slow to make another.
+        internal static void Apart(Action run) => new Thread(() =>
         {
             try
             {

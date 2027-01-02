@@ -1933,7 +1933,7 @@ public partial class BinaryTest
             _cut = cut;
             _listener.Start();
             Base = "http://127.0.0.1:" + ((IPEndPoint)_listener.LocalEndpoint).Port;
-            Task.Run(Serve);
+            Raw.Apart(Serve);
         }
 
         private void Serve()
@@ -1949,7 +1949,7 @@ public partial class BinaryTest
                 {
                     return;
                 }
-                Task.Run(() =>
+                Raw.Apart(() =>
                 {
                     using (conn)
                     {
@@ -2013,7 +2013,7 @@ public partial class BinaryTest
         {
             _listener.Start();
             Base = "http://127.0.0.1:" + ((IPEndPoint)_listener.LocalEndpoint).Port;
-            Task.Run(() =>
+            Raw.Apart(() =>
             {
                 while (true)
                 {
@@ -2026,7 +2026,7 @@ public partial class BinaryTest
                     {
                         return;
                     }
-                    Task.Run(() =>
+                    Raw.Apart(() =>
                     {
                         using (conn)
                         {
