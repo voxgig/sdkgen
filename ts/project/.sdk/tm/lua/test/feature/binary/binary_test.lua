@@ -78,6 +78,12 @@ while true do
   if conn then
     conn:settimeout(10)
     local line = conn:receive("*l") or ""
+    -- A TLS handshake gets no answer. Two of its random bytes can look like an empty line.
+    if line:byte() == 22 then
+      conn:receive("*a")
+      conn:close()
+      goto next
+    end
     local headers = {}
     while true do
       local h = conn:receive("*l")
@@ -220,7 +226,13 @@ end
 
 
 local function set_fault(fault, name)
-  spew(CTL .. "/fault", string.format("return { fault = %q, name = %q }", fault or "", name or "take.bin"))
+  -- The listener may read it for an earlier connection, so it is never half written.
+  local file = CTL .. "/fault"
+  spew(file .. ".new", string.format("return { fault = %q, name = %q }", fault or "", name or "take.bin"))
+  if not os.rename(file .. ".new", file) then
+    os.remove(file)
+    assert(os.rename(file .. ".new", file))
+  end
   spew(CTL .. "/arrivals", "")
 end
 
