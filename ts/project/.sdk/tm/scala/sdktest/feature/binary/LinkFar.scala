@@ -48,7 +48,8 @@ final class LinkFar(hand: LinkFar.Answer, store: LinkFar.Answer) extends AutoClo
 
   private def take(sock: Socket, stores: Boolean): Unit = {
     val req = new Req(sock, left)
-    if (req.method.nonEmpty) {
+    // Who leaves before its request is whole has asked nothing.
+    if (!req.gone) {
       val file = stores || req.url.startsWith("/files/")
       val own = synchronized {
         if (file) stored = stored :+ req else handed = handed :+ req
@@ -128,11 +129,13 @@ object LinkFar {
   // A request as it came by its connection, whose body is read by what answers it.
   final class Req(sock: Socket, left: AtomicInteger) {
     private val input = new BufferedInputStream(sock.getInputStream)
+    // Whether what was read last ended with its connection.
+    @volatile var gone = false
     private val first = line().split(" ")
     val method: String = first(0)
     val url: String = first.lift(1).getOrElse("")
 
-    private val lines = Iterator.continually(line()).takeWhile(_.nonEmpty)
+    private val lines = Iterator.continually(line()).takeWhile(!gone && _.nonEmpty)
       .map(one => one.takeWhile(_ != ':').toLowerCase(Locale.ROOT) -> one.dropWhile(_ != ':').drop(1).trim).toVector
 
     // Each header's name as often as it came, in lower case, and its value.
@@ -162,6 +165,7 @@ object LinkFar {
         out.append(one.toChar)
         one = input.read()
       }
+      gone = one < 0
       out.toString.trim
     }
 

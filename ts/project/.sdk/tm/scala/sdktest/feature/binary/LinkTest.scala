@@ -54,6 +54,8 @@ object SdkLinkTestMain {
 
   private val SENT = Seq("content-length", "content-type", "transfer-encoding")
 
+  private val BESIDE = "the link to another slot's file, beside this one's, is not taken for it"
+
   private val READS = Seq(
     Kase("each way of reading gives the file, and nothing of the client goes with it")(readEachWay),
     Kase("a file of 64 MB is read in constant memory")(readHuge),
@@ -86,10 +88,11 @@ object SdkLinkTestMain {
     Kase("a link is found in the answer to each request, in a header too", "again")(readFromHeader),
     Kase("a link relative to a redirected answer is at the place it came from", "again")(readRelative),
     Kase("at the API a link replaces what the client states, and no hosts hold it")(readAtApi),
-    Kase("a link states a credential of its own, whose refusal buys no token", "secrets")(readCredential),
+    Kase("a link states a credential of its own, whose refusal refreshes no token", "secrets")(readCredential),
     Kase("a wrapper that builds each request anew leaves the file outside the deadline", "timeout")(readAnew),
     Kase("what a wrapper sends once its call is over is as bare")(readLate),
     Kase("of the endpoints of an operation, the one that states the link is asked", "again")(readRouted),
+    Kase(BESIDE)(beside),
     Kase("files that one client reads at once each go by their own link", "again")(readAtOnce),
     Kase("in test mode a file cut short goes on by its link", "fs", "resume")(mockedCut),
     Kase("in test mode the slot is read by a link to no real host, signed for it")(mockedLink),
@@ -112,6 +115,7 @@ object SdkLinkTestMain {
     Kase("a link that states form fields takes the file after them, in a form", "form")(sendForm),
     Kase("a call given up on ends, as its file goes and between two reads of it")(sendGivenUp),
     Kase("the operation that ends a write is a call of its own, once the file is there", "end")(sendEnd),
+    Kase(BESIDE)(beside),
     Kase("in test mode what is put at a link is kept, and is none to read by")(mockedPut),
     Kase("in test mode a file in a form is kept without the form", "form")(mockedForm))
 
@@ -356,9 +360,11 @@ object SdkLinkTestMain {
     s.plan().stores(0)(s.soon(STALL))
     refused("request_aborted")(h.bytes(s.ctrl()))
     sure(s.far.letGo(1), "a file's connection is held")
-    s.plan().stores(0)(s.soon(say(202, "retry-after" -> "15")))
-    refused("request_aborted")(h.bytes(s.ctrl()))
-    expect(1, s.took().size)
+    for (by <- Seq(h, s.on(s.client(om("idle" -> I(0)))))) {
+      s.plan().stores(0)(s.soon(say(202, "retry-after" -> "15")))
+      refused("request_aborted")(by.bytes(s.ctrl()))
+      expect(1, s.took().size)
+    }
     if (0 < s.asks()) {
       s.plan().api(0)(s.signalled(WAIT))
       refused("request_aborted")(h.bytes(s.ctrl()))
@@ -399,6 +405,16 @@ object SdkLinkTestMain {
       fetch(ctx, url, merged(fetchdef, om("headers" -> merged(fetchdef.get("headers"), om("x-trace" -> "t1")))))
     }
     refused("binary_link_refused")(h.bytes())
+
+    // Nor does one reach what is no URL, built anew without its mark.
+    val other = s.client()
+    val by = s.on(other)
+    wrapped(other) { (fetch, ctx, url, fetchdef) =>
+      val anew = merged(fetchdef)
+      val far = anew.remove("bare") != null
+      fetch(ctx, if (far) "nowhere" else url, anew)
+    }
+    refused("binary_link_refused")(by.bytes())
     expect(0, s.took().size)
   }
 
@@ -414,14 +430,18 @@ object SdkLinkTestMain {
     val late = s.client()
     val by = s.plan().on(late)
     val left = s.bodies(late)
-    wrapped(late) { (fetch, ctx, url, fetchdef) =>
+    givenUpAsItAnswers(s, late)
+    refused("request_aborted")(by.bytes(s.ctrl()))
+    sure(left.get(0).closed, "a late answer is held")
+  }
+
+  // A transport that knows of no signal, and answers a call that is given up on meanwhile.
+  private def givenUpAsItAnswers(s: LinkSite, client: ProjectNameSDK): Unit =
+    wrapped(client) { (fetch, ctx, url, fetchdef) =>
       val answer = fetch(ctx, url, fetchdef)
       if (url.startsWith(s.far.far)) s.giveUp()
       answer
     }
-    refused("request_aborted")(by.bytes(s.ctrl()))
-    sure(left.get(0).closed, "a late answer is held")
-  }
 
   private def readQuoted(s: LinkSite): Unit = {
     s.stores(0)(says(500, Map("content-type" -> "application/octet-stream",
@@ -482,9 +502,11 @@ object SdkLinkTestMain {
       }
     }
     // What is no digest counts as none, though it is as long as one.
-    LinkSite.on(s.ref, om("digest" -> "link.digest")) { by =>
-      by.states = Map("digest" -> "z".repeat(64))
-      save(by)
+    for (none <- Seq("z".repeat(64), "_".repeat(43))) {
+      LinkSite.on(s.ref, om("digest" -> "link.digest")) { by =>
+        by.states = Map("digest" -> none)
+        save(by)
+      }
     }
   }
 
@@ -706,6 +728,14 @@ object SdkLinkTestMain {
     bare(s.took()(0))
   }
 
+  private def beside(s: LinkSite): Unit = {
+    val own = s.fact()
+    s.ref.point.put("links", jl(merged(own, om("slot" -> "another", "url" -> "id")), own))
+    val h = s.on(s.client())
+    if ("read" == s.ref.way) h.bytes() else h.put(file())
+    expect(1, s.took().size)
+  }
+
   private def readRouted(s: LinkSite): Unit = {
     val op = mapOf(member(member(sub(Config.sharedConfig(), "entity").get(s.ref.entity), "op"), s.ref.op))
     val without = merged(s.ref.point)
@@ -763,14 +793,23 @@ object SdkLinkTestMain {
   private def sendEach(s: LinkSite): Unit = {
     val client = s.client()
     val h = s.on(client)
+    var body: Object = null
+    var last: JMap[String, Object] = null
+    wrapped(client) { (fetch, ctx, url, fetchdef) =>
+      body = fetchdef.get("body")
+      fetch(ctx, url, fetchdef)
+    }
     for (one <- s.sources(client, file())) {
       s.plan()
-      sure(h.ent eq h.put(one.make()), one.name)
+      sure(h.ent eq h.put(one.make(), ctrl = onProgress(seen => last = seen)), one.name)
       val req = s.took()(0)
       expect(("PUT", if (one.sized) SIZE.toString else null, whole()),
         (req.method, req.headers.getOrElse("content-length", null), req.sum), one.name)
       bare(req, SENT*)
       expect((SIZE, ETAG, 200), (num(h.info().get("size")), h.info().get("etag"), num(h.info().get("status"))), one.name)
+      expect(String.valueOf(if (one.sized) SIZE else null), String.valueOf(last.get("total")), one.name)
+      // What is in memory goes to the transport as it is.
+      expect(one.name.endsWith("bytes"), body.isInstanceOf[Array[Byte]], one.name)
     }
     val empty = if (!has("stream")) Nil
       else Seq(client.binary.stream(InputStream.nullInputStream(), size = 0L) -> "")
@@ -1032,7 +1071,9 @@ object SdkLinkTestMain {
     expect((0, 0), s.counts())
     if (has("stream")) {
       // A source that fails because it is given up on is no failure of its own. Java's client
-      // can hold a request back until its source has given a second piece.
+      // can hold a request back until its source has given a second piece, so it may be counted
+      // with the next one.
+      var sent = 0
       for (last <- Seq[Any]("take", new IOException("take"))) {
         s.plan()
         def gives(): Any = {
@@ -1040,9 +1081,15 @@ object SdkLinkTestMain {
           last
         }
         refused("request_aborted")(h.put(client.binary.stream(new Let("take", () => gives(), "take")), ctrl = s.ctrl()))
-        sure(s.took().size < 2, "it is sent again")
+        sent += s.took().size
       }
+      sure(sent < 3, "one of them was sent again")
     }
+    val late = s.client()
+    val by = s.plan().on(late)
+    givenUpAsItAnswers(s, late)
+    refused("request_aborted")(by.put(file(), ctrl = s.ctrl()))
+    expect(1, s.took().size)
   }
 
   private def sendEnd(s: LinkSite): Unit = {
@@ -1178,7 +1225,7 @@ object SdkLinkTestMain {
       "https://files.example.test/a%20b/%C3%A9/take?sig=%27%22%C3%A9",
       "https://files.example.test?sig=1" -> "https://files.example.test/?sig=1",
       "https://files.example.test/a/./b/../c/.." -> "https://files.example.test/a/",
-      "https://files.example.test/%4z%" -> "https://files.example.test/%254z%25")) {
+      "https://files.example.test/%4z%z4%" -> "https://files.example.test/%254z%25z4%25")) {
       client.binary.link(text).put("take")
       expect("take", new String(client.binary.link(url).bytes(), StandardCharsets.UTF_8), text)
     }

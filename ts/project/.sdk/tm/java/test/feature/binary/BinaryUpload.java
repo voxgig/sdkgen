@@ -283,7 +283,11 @@ final class BinaryUpload {
       String method = parts[0];
       String url = parts[1].split("\\?")[0];
       Map<String, String> headers = new LinkedHashMap<>();
-      for (String h = line(in); h != null && !h.isEmpty(); h = line(in)) {
+      for (String h = line(in); !"".equals(h); h = line(in)) {
+        // Who leaves before its request is whole has asked nothing.
+        if (h == null) {
+          return;
+        }
         int colon = h.indexOf(':');
         if (0 < colon) {
           headers.put(h.substring(0, colon).trim().toLowerCase(Locale.ROOT), h.substring(colon + 1).trim());

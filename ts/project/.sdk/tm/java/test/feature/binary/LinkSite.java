@@ -95,7 +95,8 @@ final class LinkSite extends FarSite {
   }
 
   Object fact() {
-    return list(this.ref.point().get("links")).get(0);
+    return list(this.ref.point().get("links")).stream().filter((link) ->
+        this.ref.slot().equals(member(link, "slot"))).findFirst().orElseThrow();
   }
 
   // The usual answers from here on, and nothing has come yet.

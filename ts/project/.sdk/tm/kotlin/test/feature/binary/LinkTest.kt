@@ -89,6 +89,8 @@ private val OWN = intArrayOf(0, 0)
 /** A case, and what its slot or this SDK must have for it. */
 internal class Kase(val name: String, vararg val needs: String, val run: (LinkSite) -> Unit)
 
+private const val BESIDE = "the link to another slot's file, beside this one's, is not taken for it"
+
 private val READS = listOf(
   Kase("each way of reading gives the file, and nothing of the client goes with it", run = ::readEachWay),
   Kase("a file of 64 MB is read in constant memory", run = ::readHuge),
@@ -126,13 +128,14 @@ private val READS = listOf(
   Kase("a link is found in the answer to each request, in a header too", "again", run = ::readFromHeader),
   Kase("a link relative to a redirected answer is at the place it came from", "again", run = ::readRelative),
   Kase("at the API a link replaces what the client states, and no hosts hold it", run = ::readAtApi),
-  Kase("a link states a credential of its own, whose refusal buys no token", "secrets",
+  Kase("a link states a credential of its own, whose refusal refreshes no token", "secrets",
     run = ::readCredential),
   Kase("a wrapper that builds each request anew leaves the file outside the deadline", "timeout",
     run = ::readAnew),
   Kase("what a wrapper sends once its call is over is as bare", run = ::readLate),
   Kase("of the endpoints of an operation, the one that states the link is asked", "again",
     run = ::readRouted),
+  Kase(BESIDE, run = ::beside),
   Kase("files that one client reads at once each go by their own link", "again", run = ::readAtOnce),
   Kase("in test mode a file cut short goes on by its link", "fs", "resume", run = ::mockedCut),
   Kase("in test mode the slot is read by a link to no real host, signed for it", run = ::mockedLink),
@@ -157,6 +160,7 @@ private val WRITES = listOf(
   Kase("a link that states form fields takes the file after them, in a form", "form", run = ::sendForm),
   Kase("a call given up on ends, as its file goes and between two reads of it", run = ::sendGivenUp),
   Kase("the operation that ends a write is a call of its own, once the file is there", "end", run = ::sendEnd),
+  Kase(BESIDE, run = ::beside),
   Kase("in test mode what is put at a link is kept, and is none to read by", run = ::mockedPut),
   Kase("in test mode a file in a form is kept without the form", "form", run = ::mockedForm))
 
@@ -468,9 +472,11 @@ private fun readGivenUp(s: LinkSite) {
   s.plan().far(0, s.soon(STALL))
   refused("request_aborted") { h.bytes(s.ctrl()) }
   assertTrue(s.far.letGo(1), "a file's connection is held")
-  s.plan().far(0, s.soon(say(202, "retry-after" to "15")))
-  refused("request_aborted") { h.bytes(s.ctrl()) }
-  assertEquals(1, s.took().size)
+  for (by in listOf(h, s.on(s.client(mapOf("idle" to 0))))) {
+    s.plan().far(0, s.soon(say(202, "retry-after" to "15")))
+    refused("request_aborted") { by.bytes(s.ctrl()) }
+    assertEquals(1, s.took().size)
+  }
   if (0 < s.asks()) {
     s.plan().api(0, s.signalled(WAIT))
     refused("request_aborted") { h.bytes(s.ctrl()) }
@@ -512,6 +518,16 @@ private fun readTraced(s: LinkSite) {
     fetch(ctx, url, merged(def, mapOf("headers" to merged(def["headers"], mapOf("x-trace" to "t1")))))
   }
   refused("binary_link_refused") { h.bytes() }
+
+  // Nor does one reach what is no URL, built anew without its mark.
+  val other = s.client()
+  val by = s.on(other)
+  wrapped(other) { fetch, ctx, url, def ->
+    val anew = merged(def)
+    val far = anew.remove("bare") != null
+    fetch(ctx, if (far) "nowhere" else url, anew)
+  }
+  refused("binary_link_refused") { by.bytes() }
   assertEquals(0, s.took().size)
 }
 
@@ -527,11 +543,14 @@ private fun readLetGo(s: LinkSite) {
   val late = s.client()
   val by = s.plan().on(late)
   val left = s.bodies(late)
-  wrapped(late) { fetch, ctx, url, def ->
-    fetch(ctx, url, def).also { if (url.startsWith(s.far.far)) s.giveUp() }
-  }
+  givenUpAsItAnswers(s, late)
   refused("request_aborted") { by.bytes(s.ctrl()) }
   assertTrue(left[0].closed)
+}
+
+// A transport that knows of no signal, and answers a call that is given up on meanwhile.
+private fun givenUpAsItAnswers(s: LinkSite, client: ProjectNameSDK) = wrapped(client) { fetch, ctx, url, def ->
+  fetch(ctx, url, def).also { if (url.startsWith(s.far.far)) s.giveUp() }
 }
 
 private fun readQuoted(s: LinkSite) {
@@ -593,9 +612,11 @@ private fun saveDigest(s: LinkSite) {
     }
   }
   // What is no digest counts as none, though it is as long as one.
-  LinkSite.on(s.ref, mapOf("digest" to "link.digest")) { by ->
-    by.states = mapOf("digest" to "z".repeat(64))
-    save(by)
+  for (none in listOf("z".repeat(64), "_".repeat(43))) {
+    LinkSite.on(s.ref, mapOf("digest" to "link.digest")) { by ->
+      by.states = mapOf("digest" to none)
+      save(by)
+    }
   }
 }
 
@@ -817,6 +838,16 @@ private fun readLate(s: LinkSite) {
 }
 
 @Suppress("UNCHECKED_CAST")
+private fun beside(s: LinkSite) {
+  val own = s.fact()
+  (s.ref.point as MutableMap<String, Any?>)["links"] =
+    listOf(merged(own, mapOf("slot" to "another", "url" to "id")), own)
+  val h = s.on(s.client())
+  if ("read" == s.ref.way) h.bytes() else h.put(file())
+  assertEquals(1, s.took().size)
+}
+
+@Suppress("UNCHECKED_CAST")
 private fun readRouted(s: LinkSite) {
   val op = member(member(suite.sub(suite.config(), "entity")[s.ref.entity], "op"), s.ref.op)
     as MutableMap<String, Any?>
@@ -880,9 +911,15 @@ private fun mockedPlain(s: LinkSite) {
 private fun sendEach(s: LinkSite) {
   val client = s.client()
   val h = s.on(client)
+  val bodies = mutableListOf<Any?>()
+  val seen = mutableListOf<Map<String, Any?>>()
+  wrapped(client) { fetch, ctx, url, def ->
+    bodies.add(def["body"])
+    fetch(ctx, url, def)
+  }
   for (one in s.sources(client, file())) {
     s.plan()
-    assertSame(h.ent, h.put(one.make()), one.name)
+    assertSame(h.ent, h.put(one.make(), null, onProgress { seen.add(it) }), one.name)
     val req = s.took()[0]
     assertEquals("PUT " + (if (one.sized) SIZE else null) + " " + whole(),
       req.method + " " + req.headers["content-length"] + " " + req.sum, one.name)
@@ -890,6 +927,9 @@ private fun sendEach(s: LinkSite) {
     assertEquals(SIZE, num(h.info()!!["size"]), one.name)
     assertEquals(ETAG, h.info()!!["etag"], one.name)
     assertEquals(200, num(h.info()!!["status"]), one.name)
+    assertEquals((if (one.sized) SIZE else null).toString(), seen.last()["total"].toString(), one.name)
+    // What is in memory goes to the transport as it is.
+    assertEquals(one.name.endsWith("bytes"), bodies.last() is ByteArray, one.name)
   }
   val texts = mutableListOf<Pair<Any, String>>("h\u00e9llo" to "h\u00e9llo", "" to "")
   if (suite.has("stream")) {
@@ -1165,7 +1205,9 @@ private fun sendGivenUp(s: LinkSite) {
   assertEquals(listOf(0, 0), s.counts())
   if (suite.has("stream")) {
     // A source that fails because it is given up on is no failure of its own. Java's client
-    // can hold a request back until its source has given a second piece.
+    // can hold a request back until its source has given a second piece, so it may be counted
+    // with the next one.
+    var sent = 0
     for (last in listOf<Any>("take", IOException("take"))) {
       s.plan()
       val gives = {
@@ -1173,9 +1215,15 @@ private fun sendGivenUp(s: LinkSite) {
         last
       }
       refused("request_aborted") { h.put(client.binary.stream(Let("take", gives, "take")), null, s.ctrl()) }
-      assertTrue(s.counts()[1] < 2)
+      sent += s.counts()[1]
     }
+    assertTrue(sent < 3, "one of them was sent again")
   }
+  val late = s.client()
+  val by = s.plan().on(late)
+  givenUpAsItAnswers(s, late)
+  refused("request_aborted") { by.put(file(), null, s.ctrl()) }
+  assertEquals(1, s.took().size)
 }
 
 private fun sendEnd(s: LinkSite) {
@@ -1315,7 +1363,7 @@ private fun ownText(s: LinkSite) {
     "https://files.example.test/a%20b/%C3%A9/take?sig=%27%22%C3%A9",
     "https://files.example.test?sig=1" to "https://files.example.test/?sig=1",
     "https://files.example.test/a/./b/../c/.." to "https://files.example.test/a/",
-    "https://files.example.test/%4z%" to "https://files.example.test/%254z%25")) {
+    "https://files.example.test/%4z%z4%" to "https://files.example.test/%254z%25z4%25")) {
     client.binary.link(text).put("take")
     assertEquals("take", String(client.binary.link(url).bytes()), text)
   }

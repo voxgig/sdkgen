@@ -17,6 +17,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.SequenceInputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
@@ -70,6 +71,7 @@ final class BinaryHardening {
   static final int[] WIRE = {0, 0};
 
   private static final byte[] FILE = ("FILE-" + "x".repeat(995)).getBytes(StandardCharsets.UTF_8);
+  private static final byte[] WHY = "{\"why\":\"held\"}".getBytes(StandardCharsets.UTF_8);
 
   private static final List<AutoCloseable> OPEN = Collections.synchronizedList(new ArrayList<>());
 
@@ -1425,19 +1427,33 @@ final class BinaryHardening {
     return out.toByteArray();
   }
 
-  // Refuses a request below /no, and sends one below /hop on to the file, each with this
-  // text, which never ends.
-  private static String openBase(String media, String said) throws Exception {
+  private static byte[] whole(String status, String headers, byte[] body) throws IOException {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    out.write(("HTTP/1.1 " + status + "\r\nconnection: close\r\ncontent-type: " + headers
+        + "\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
+    out.write(body);
+    return out.toByteArray();
+  }
+
+  // Answers by the start of the path, each answer at once; what states no length has no
+  // end either.
+  private static String whyBase(String media) throws Exception {
+    String json = "application/json";
+    byte[] small = packed(WHY);
+    String gzip = json + "\r\ncontent-encoding: gzip\r\ncontent-length: ";
+    Map<String, byte[]> says = Map.of(
+        "open", whole("403 Forbidden", json, WHY),
+        "part", whole("403 Forbidden", json, Arrays.copyOf(WHY, 9)),
+        "cut", whole("403 Forbidden", json + "\r\ncontent-length: 99", WHY),
+        "coded", whole("403 Forbidden", gzip + small.length, small),
+        "false", whole("403 Forbidden", gzip + WHY.length, WHY),
+        "moved", whole("302 Found", json + "\r\nlocation: /file", WHY),
+        "file", whole("200 OK", media + "\r\ncontent-length: 4", Arrays.copyOf(FILE, 4)));
     return rawBase((socket) -> {
       try (Socket one = socket) {
-        String head = headOf(one);
-        String start = head.contains(" /no/") ? "403 Forbidden"
-            : head.contains(" /hop/") ? "302 Found\r\nlocation: /file" : "200 OK";
-        boolean file = "200 OK".equals(start);
-        one.getOutputStream().write(("HTTP/1.1 " + start + "\r\nconnection: close\r\ncontent-type: "
-            + (file ? media : "application/json") + "\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
-        one.getOutputStream().write(file ? FILE : said.getBytes(StandardCharsets.UTF_8));
-        if (!file) {
+        String kind = headOf(one).split("[ /]+")[1];
+        one.getOutputStream().write(says.get(kind));
+        if (!"cut".equals(kind)) {
           mute(one);
         }
       }
@@ -1445,6 +1461,15 @@ final class BinaryHardening {
         // The client went first.
       }
     });
+  }
+
+  // Reads what is refused with 403, and gives the body that the error holds.
+  private static Object turned(ProjectNameSDK sdk, BinaryTest.Slot read,
+      Map<String, Object> ctrl) throws Exception {
+    SdkError err = BinaryTest.refused(() -> new BinaryTest.H(sdk, read).bytes(null, ctrl));
+    assertEquals("request_status", err.code, err.getMessage());
+    assertEquals(403, err.status);
+    return ((Map<String, Object>) err.result).get("body");
   }
 
   // A listener that answers every request 503: `coded` names the body as gzip, and
@@ -1716,31 +1741,57 @@ final class BinaryHardening {
         }
       });
 
-      add.apply("a refusal whose text never ends keeps its status, and such a redirect is followed",
+      add.apply("a refusal keeps its status and a redirect is followed, whatever becomes of their text",
           () -> {
-            for (String said : List.of("{\"error\":\"refused\"", "{\"error\":\"refused\"}")) {
-              String far = openBase(media(read), said);
-              SdkError late = BinaryTest.refused(() -> new BinaryTest.H(at(far + "/no",
-                  map("connect", 5000, "idle", 1000), Map.of()), read).bytes(null, null));
-              assertEquals(said.endsWith("}") ? map("error", "refused") : null,
-                  ((Map<String, Object>) late.result).get("body"));
+            String far = whyBase(media(read));
+            Map<String, Object> held = map("why", "held");
+            for (String kind : List.of("open", "cut", "coded", "part", "false")) {
+              assertEquals(List.of("part", "false").contains(kind) ? null : held, turned(at(
+                  far + "/" + kind, map("connect", 1000, "idle", 1000), Map.of()), read, null), kind);
+            }
+            InputStream broken = new SequenceInputStream(new ByteArrayInputStream(WHY),
+                new InputStream() {
+                  @Override
+                  public int read() throws IOException {
+                    throw new IOException("cut");
+                  }
+                });
+            assertEquals(held, turned(via(new Scripted((u, d, n) -> answer(403, map("content-type",
+                "application/json"), broken))), read, null), "a supplied fetch");
 
-              // The caller gives up once the status has come.
-              CompletableFuture<Void> signal = new CompletableFuture<>();
-              ProjectNameSDK sdk = FarSite.hooked(at(far + "/no", map("connect", 5000, "idle", 20000),
-                  Map.of()), (stage, ctx) -> {
-                    if ("PreResponse".equals(stage)) {
-                      signal.complete(null);
-                    }
-                  });
-              SdkError given = BinaryTest.refused(() -> new BinaryTest.H(sdk, read).bytes(null,
-                  map("signal", signal)));
-              for (SdkError err : List.of(late, given)) {
-                assertEquals("request_status", err.code, err.getMessage());
-                assertEquals(403, err.status);
+            // The caller gives up once the status has come.
+            Map<String, Object> patient = map("connect", 20000, "idle", 20000);
+            CompletableFuture<Void> signal = new CompletableFuture<>();
+            turned(FarSite.hooked(at(far + "/open", patient, Map.of()), (stage, ctx) -> {
+              if ("PreResponse".equals(stage)) {
+                signal.complete(null);
               }
-              assertArrayEquals(FILE, new BinaryTest.H(at(far + "/hop", map("connect", 5000),
-                  Map.of()), read).bytes(null, null));
+            }), read, map("signal", signal));
+
+            long began = System.nanoTime();
+            assertArrayEquals(Arrays.copyOf(FILE, 4), new BinaryTest.H(at(far + "/moved", patient,
+                Map.of()), read).bytes(null, null));
+            assertTrue(System.nanoTime() - began < 10_000_000_000L, "it waited for the redirect's text");
+          });
+
+      add.apply("a file that is not ready is asked for again by the same request, and no cache "
+          + "keeps that answer", () -> {
+            for (List<String> on : List.of(List.<String>of(), List.of("cache"))) {
+              if (!on.stream().allMatch(BinaryHardening::featured)) {
+                continue;
+              }
+              List<Object> asked = new ArrayList<>();
+              Scripted s = new Scripted((u, d, n) -> {
+                asked.add(List.of(u, d.get("method"), new LinkedHashMap<>(BinaryTest.mapOf(d,
+                    "headers"))));
+                return n > 2 ? answer(200, typed(read), FILE) : answer(202, map("content-type",
+                    "application/json", "retry-after", "0"), "{}");
+              });
+              Map<String, Object> features = map();
+              on.forEach((name) -> features.put(name, map("active", true)));
+              assertArrayEquals(FILE, new BinaryTest.H(at("http://api.test", Map.of(), map("system",
+                  map("fetch", s.fetch), "feature", features)), read).bytes(null, null));
+              assertEquals(List.of(3, 1L), List.of(asked.size(), asked.stream().distinct().count()));
             }
           });
 

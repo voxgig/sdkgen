@@ -107,6 +107,9 @@ public class LinkTest {
   /** A case, and what its slot or this SDK must have for it. */
   record Kase(String name, On run, String... needs) {}
 
+  private static final String BESIDE =
+      "the link to another slot's file, beside this one's, is not taken for it";
+
   private static final List<Kase> READS = List.of(
       new Kase("each way of reading gives the file, and nothing of the client goes with it",
           LinkTest::readEachWay),
@@ -162,13 +165,14 @@ public class LinkTest {
           LinkTest::readRelative, "again"),
       new Kase("at the API a link replaces what the client states, and no hosts hold it",
           LinkTest::readAtApi),
-      new Kase("a link states a credential of its own, whose refusal buys no token",
+      new Kase("a link states a credential of its own, whose refusal refreshes no token",
           LinkTest::readCredential, "secrets"),
       new Kase("a wrapper that builds each request anew leaves the file outside the deadline",
           LinkTest::readAnew, "timeout"),
       new Kase("what a wrapper sends once its call is over is as bare", LinkTest::readLate),
       new Kase("of the endpoints of an operation, the one that states the link is asked",
           LinkTest::readRouted, "again"),
+      new Kase(BESIDE, LinkTest::beside),
       new Kase("files that one client reads at once each go by their own link",
           LinkTest::readAtOnce, "again"),
       new Kase("in test mode a file cut short goes on by its link", LinkTest::mockedCut, "fs",
@@ -208,6 +212,7 @@ public class LinkTest {
           LinkTest::sendGivenUp),
       new Kase("the operation that ends a write is a call of its own, once the file is there",
           LinkTest::sendEnd, "end"),
+      new Kase(BESIDE, LinkTest::beside),
       new Kase("in test mode what is put at a link is kept, and is none to read by",
           LinkTest::mockedPut),
       new Kase("in test mode a file in a form is kept without the form", LinkTest::mockedForm,
@@ -546,9 +551,11 @@ public class LinkTest {
     s.plan().far(0, s.soon(STALL));
     refused(() -> h.bytes(s.ctrl()), "request_aborted");
     assertTrue(s.far.letGo(1), "a file's connection is held");
-    s.plan().far(0, s.soon(say(202, "retry-after", "15")));
-    refused(() -> h.bytes(s.ctrl()), "request_aborted");
-    assertEquals(1, s.took().size());
+    for (Moves by : List.of(h, s.on(s.client(map("idle", 0))))) {
+      s.plan().far(0, s.soon(say(202, "retry-after", "15")));
+      refused(() -> by.bytes(s.ctrl()), "request_aborted");
+      assertEquals(1, s.took().size());
+    }
     if (0 < s.asks()) {
       s.plan().api(0, s.signalled(WAIT));
       refused(() -> h.bytes(s.ctrl()), "request_aborted");
@@ -595,6 +602,16 @@ public class LinkTest {
     wrapped(client, (fetch, ctx, url, def) -> fetch.fetch(ctx, url, merged(def,
         map("headers", merged(def.get("headers"), map("x-trace", "t1"))))));
     refused(h::bytes, "binary_link_refused");
+
+    // Nor does one reach what is no URL, built anew without its mark.
+    ProjectNameSDK other = s.client();
+    Moves by = s.on(other);
+    wrapped(other, (fetch, ctx, url, def) -> {
+      Map<String, Object> anew = merged(def);
+      boolean far = anew.remove("bare") != null;
+      return fetch.fetch(ctx, far ? "nowhere" : url, anew);
+    });
+    refused(by::bytes, "binary_link_refused");
     assertEquals(0, s.took().size());
   }
 
@@ -615,15 +632,20 @@ public class LinkTest {
     ProjectNameSDK late = s.client();
     Moves by = s.plan().on(late);
     List<Let> left = s.bodies(late);
-    wrapped(late, (fetch, ctx, url, def) -> {
+    givenUpAsItAnswers(s, late);
+    refused(() -> by.bytes(s.ctrl()), "request_aborted");
+    assertTrue(left.get(0).closed);
+  }
+
+  // A transport that knows of no signal, and answers a call that is given up on meanwhile.
+  private static void givenUpAsItAnswers(LinkSite s, ProjectNameSDK client) {
+    wrapped(client, (fetch, ctx, url, def) -> {
       Object answer = fetch.fetch(ctx, url, def);
       if (url.startsWith(s.far.far)) {
         s.giveUp();
       }
       return answer;
     });
-    refused(() -> by.bytes(s.ctrl()), "request_aborted");
-    assertTrue(left.get(0).closed);
   }
 
   private static void readQuoted(LinkSite s) throws Exception {
@@ -689,10 +711,12 @@ public class LinkTest {
       });
     }
     // What is no digest counts as none, though it is as long as one.
-    LinkSite.on(s.ref, map("digest", "link.digest"), (by) -> {
-      by.states = map("digest", "z".repeat(64));
-      save(by, Map.of(), null);
-    });
+    for (String none : List.of("z".repeat(64), "_".repeat(43))) {
+      LinkSite.on(s.ref, map("digest", "link.digest"), (by) -> {
+        by.states = map("digest", none);
+        save(by, Map.of(), null);
+      });
+    }
   }
 
   private static void holds(BinaryTest.Run save, Path path, boolean fits) throws Exception {
@@ -938,6 +962,14 @@ public class LinkTest {
     bare(s.took().get(0));
   }
 
+  private static void beside(LinkSite s) throws Exception {
+    Object own = s.fact();
+    s.ref.point().put("links", List.of(merged(own, map("slot", "another", "url", "id")), own));
+    Moves h = s.on(s.client());
+    Object got = "read".equals(s.ref.way()) ? h.bytes() : h.put(file());
+    assertEquals(1, s.took().size());
+  }
+
   private static void readRouted(LinkSite s) throws Exception {
     Map<String, Object> bare = merged(s.ref.point());
     bare.remove("links");
@@ -1015,9 +1047,16 @@ public class LinkTest {
   private static void sendEach(LinkSite s) throws Exception {
     ProjectNameSDK client = s.client();
     Moves h = s.on(client);
+    List<Object> bodies = new ArrayList<>();
+    List<Map<String, Object>> seen = new ArrayList<>();
+    wrapped(client, (fetch, ctx, url, def) -> {
+      bodies.add(def.get("body"));
+      return fetch.fetch(ctx, url, def);
+    });
     for (Source one : s.sources(client, file())) {
       s.plan();
-      assertSame(h.ent(), h.put(one.make().call()), one.name());
+      assertSame(h.ent(), h.put(one.make().call(), null,
+          map("progress", (Consumer<Map<String, Object>>) seen::add)), one.name());
       Req req = s.took().get(0);
       assertEquals("PUT " + (one.sized() ? SIZE : null) + " " + whole(), req.method + " "
           + req.headers.get("content-length") + " " + req.sum, one.name());
@@ -1025,6 +1064,11 @@ public class LinkTest {
       assertEquals(SIZE, num(h.info().get("size")), one.name());
       assertEquals(ETAG, h.info().get("etag"), one.name());
       assertEquals(200, num(h.info().get("status")), one.name());
+      assertEquals(String.valueOf(one.sized() ? SIZE : null),
+          String.valueOf(seen.get(seen.size() - 1).get("total")), one.name());
+      // What is in memory goes to the transport as it is.
+      assertEquals(one.name().endsWith("bytes"),
+          bodies.get(bodies.size() - 1) instanceof byte[], one.name());
     }
     Map<Object, String> texts = new LinkedHashMap<>(Map.of("h\u00e9llo", "h\u00e9llo", "", ""));
     if (has("stream")) {
@@ -1335,7 +1379,9 @@ public class LinkTest {
     assertEquals(List.of(0, 0), s.counts());
     if (has("stream")) {
       // A source that fails because it is given up on is no failure of its own. Java's client
-      // can hold a request back until its source has given a second piece.
+      // can hold a request back until its source has given a second piece, so it may be counted
+      // with the next one.
+      int sent = 0;
       for (Object last : List.of("take", new IOException("take"))) {
         s.plan();
         Callable<Object> gives = () -> {
@@ -1344,9 +1390,15 @@ public class LinkTest {
         };
         refused(() -> h.put(client.binary.stream(new Let("take", gives, "take")), null, s.ctrl()),
             "request_aborted");
-        assertTrue(s.counts().get(1) < 2);
+        sent += s.counts().get(1);
       }
+      assertTrue(sent < 3, "one of them was sent again");
     }
+    ProjectNameSDK late = s.client();
+    Moves by = s.plan().on(late);
+    givenUpAsItAnswers(s, late);
+    refused(() -> by.put(file(), null, s.ctrl()), "request_aborted");
+    assertEquals(1, s.took().size());
   }
 
   private static void sendEnd(LinkSite s) throws Exception {
@@ -1505,7 +1557,8 @@ public class LinkTest {
         "https://files.example.test/a%20b/%C3%A9/take?sig=%27%22%C3%A9");
     texts.put("https://files.example.test?sig=1", "https://files.example.test/?sig=1");
     texts.put("https://files.example.test/a/./b/../c/..", "https://files.example.test/a/");
-    texts.put("https://files.example.test/%4z%", "https://files.example.test/%254z%25");
+    texts.put("https://files.example.test/%4z%z4%",
+        "https://files.example.test/%254z%25z4%25");
     for (Map.Entry<String, String> one : texts.entrySet()) {
       client.binary.link(one.getKey()).put("take");
       assertEquals("take", new String(client.binary.link(one.getValue()).bytes(),

@@ -209,7 +209,7 @@ object SdkLinkSessionTestMain {
       at.length = Some(WHOLE)
       h.put(stream())
       arrived(at, "by the session")
-      sure(h.info().get("status") != null && !h.info().containsKey("answer"), text(h.info()))
+      sure(0 < num(h.info().get("status")) && !h.info().containsKey("answer"), text(h.info()))
       // One that holds some bytes, and does not say of how many.
       at.length = None
       at.afresh()
