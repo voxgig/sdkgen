@@ -80,10 +80,9 @@ jobs:
       env:
         SDKGEN_WHOLE_SUITES: '1'
 
-  # The whole suite on Windows, with the toolchains the runner image carries;
-  # a pull request runs only build.yml's recipes there. As one job it ran past
-  # the runner's job time limit, so it runs as three: the cpp lanes, about half
-  # of the lanes' time, those of every other target, and all that is no lane.
+  # The same parts on Windows, with the toolchains the runner image carries; a
+  # pull request runs only build.yml's recipes there. As one job they ran past
+  # the runner's job time limit, and the cpp lanes are about half of their time.
   windows:
 
     name: windows (${{ matrix.parts }})
@@ -93,7 +92,8 @@ jobs:
       matrix:
         parts:
           - cpp
-          - c-ocaml-swift kotlin jvm-dotnet-beam go-rust-zig-scripting
+          - go-rust-zig-scripting
+          - c-ocaml-swift kotlin jvm-dotnet-beam
           - rest
 
     runs-on: windows-latest
