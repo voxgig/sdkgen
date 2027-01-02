@@ -2284,37 +2284,69 @@ object SdkBinaryTestMain {
         }
       }
 
-      add("a refusal whose text never ends keeps its status, and such a redirect is followed") { _ =>
-        val file = B8("FILE-CONTENT")
-        for (said <- Seq("{\"error\":\"refused\"", "{\"error\":\"refused\"}")) {
-          // Refuses a request below /no, and sends one below /hop on to the file.
-          rawBase { socket =>
-            val head = headOf(socket)
-            val close = "connection" -> "close"
-            if (!head.contains(" /no/") && !head.contains(" /hop/")) {
-              answers(socket, "200 OK", Seq("content-type" -> media, close), file)
-            }
-            else {
-              if (head.contains(" /no/")) answers(socket, "403 Forbidden", Seq("content-type" -> "application/json", close), B8(said))
-              else answers(socket, "302 Found", Seq("location" -> "/file", close), B8(said))
-              mute(socket)
-            }
-          } { base =>
-            val late = refused(bytes(handle(client(base + "/no", om("connect" -> I(5000), "idle" -> I(1000))), r)._2))
-            same("text", if (said.endsWith("}")) om("error" -> "refused") else null, prop(late.result, "body"))
+      add("a refusal keeps its status and a redirect is followed, whatever becomes of their text") { s =>
+        val why = B8("{\"why\":\"held\"}")
+        val held = om("why" -> "held")
+        def typed(media: String, more: (String, String)*): Seq[(String, String)] =
+          Seq("content-type" -> media, "connection" -> "close") ++ more
+        def json(more: (String, String)*): Seq[(String, String)] = typed("application/json", more*)
+        def coded(text: Array[Byte]): (String, Seq[(String, String)], Array[Byte]) =
+          ("403 Forbidden", json("content-encoding" -> "gzip", "content-length" -> text.length.toString), text)
+        // Each answer goes at once; what states no length has no end either.
+        val says = Map(
+          "open" -> ("403 Forbidden", json(), why),
+          "part" -> ("403 Forbidden", json(), why.take(9)),
+          "cut" -> ("403 Forbidden", json("content-length" -> "99"), why),
+          "coded" -> coded(packed(why)),
+          "false" -> coded(why),
+          "moved" -> ("302 Found", json("location" -> "/file"), why),
+          "file" -> ("200 OK", typed(media, "content-length" -> "4"), B8("FILE")))
+        // Reads what is refused with 403, and gives the body that the error holds.
+        def turned(sdk: ProjectNameSDK, ctrl: JMap[String, Object] = null): Object = {
+          val e = refused(bytes(handle(sdk, r)._2, null, ctrl))
+          same("code", "request_status", e.code)
+          same("status", I(403), I(e.status))
+          prop(e.result, "body")
+        }
 
-            // The caller gives up once the status has come.
-            val signal = new java.util.concurrent.CompletableFuture[Object]()
-            val sdk = FarSite.hooked(client(base + "/no", om("connect" -> I(5000), "idle" -> I(20000)))) {
-              (stage, _) => if ("PreResponse" == stage) signal.complete("stop")
-            }
-            val ended = refused(bytes(handle(sdk, r)._2, null, om("signal" -> signal)))
-            for (e <- Seq(late, ended)) {
-              same("code", "request_status", e.code)
-              same("status", I(403), I(e.status))
-            }
-            same("followed", file, bytes(handle(client(base + "/hop", om("connect" -> I(5000))), r)._2))
+        rawBase { socket =>
+          val kind = headOf(socket).split("[ /]+")(1)
+          val (status, headers, body) = says(kind)
+          answers(socket, status, headers, body)
+          if ("cut" != kind) mute(socket)
+        } { base =>
+          def at(kind: String, ms: Int): ProjectNameSDK =
+            client(base + "/" + kind, om("connect" -> I(ms), "idle" -> I(ms)))
+          for (kind <- Seq("open", "cut", "coded", "part", "false"))
+            same(kind, if (Seq("part", "false").contains(kind)) null else held, turned(at(kind, 1000)))
+
+          // The caller gives up once the status has come.
+          val signal = new java.util.concurrent.CompletableFuture[Object]()
+          turned(FarSite.hooked(at("open", 20000)) {
+            (stage, _) => if ("PreResponse" == stage) signal.complete("stop")
+          }, om("signal" -> signal))
+
+          val began = System.nanoTime()
+          same("followed", B8("FILE"), bytes(handle(at("moved", 20000), r)._2))
+          check(System.nanoTime() - began < 10000000000L, "it waited for the redirect's text")
+        }
+        s.answer = (_, _, _) => s.reply("application/json", Seq(why), 403, broken = "cut")
+        same("a supplied fetch", held, turned(sclient(s)))
+      }
+
+      add("a file that is not ready is asked for again by the same request, and no cache keeps that answer") { _ =>
+        val file = B8("FILE-CONTENT")
+        for (on <- Seq(Nil, Seq("cache")) if on.forall(featured)) {
+          val asked = scala.collection.mutable.ArrayBuffer[Object]()
+          val s = new Script()
+          s.answer = (n, url, d) => {
+            asked += Seq(url, d.get("method"), new LinkedHashMap[String, Object](Helpers.toMapAny(d.get("headers"))))
+            if (n > 2) s.reply(mediaOf(r), Seq(file))
+            else s.reply("application/json", Seq(B8("{}")), 202, Seq("retry-after" -> "0"))
           }
+          val features = om(on.map(name => name -> om("active" -> B(true)))*)
+          same("bytes", file, bytes(handle(sclient(s, sdkopts = om("feature" -> features)), r)._2))
+          same("requests", (3, 1), (asked.size, asked.distinct.size))
         }
       }
 
@@ -3784,6 +3816,8 @@ object SdkBinaryTestMain {
         if (0 < colon) hb.put(h.substring(0, colon).trim.toLowerCase(java.util.Locale.ROOT), h.substring(colon + 1).trim)
         h = sline(in)
       }
+      // Who leaves before its request is whole has asked nothing.
+      if (h == null) return
       val headers = hb.toMap
       val planned = SPLAN.synchronized {
         val p = sfault

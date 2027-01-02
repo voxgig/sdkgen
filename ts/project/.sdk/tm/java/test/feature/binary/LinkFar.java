@@ -125,7 +125,8 @@ final class LinkFar implements AutoCloseable {
   private void take(Socket sock, boolean stores) throws Exception {
     try (sock) {
       Req req = new Req(sock);
-      if (req.method.isEmpty()) {
+      // Who leaves before its request is whole has asked nothing.
+      if (req.gone) {
         return;
       }
       boolean file = stores || req.url.startsWith("/files/");
@@ -338,6 +339,8 @@ final class LinkFar implements AutoCloseable {
     private final Socket sock;
     private final InputStream in;
     private final boolean chunked;
+    // Whether what was read last ended with its connection.
+    private boolean gone = false;
     // What is left of its body, or of a chunk of that.
     private long rest;
 
@@ -347,7 +350,7 @@ final class LinkFar implements AutoCloseable {
       String[] first = line().split(" ");
       this.method = first[0];
       this.url = first.length < 2 ? "" : first[1];
-      for (String line = line(); !line.isEmpty(); line = line()) {
+      for (String line = line(); !this.gone && !line.isEmpty(); line = line()) {
         String name = line.substring(0, line.indexOf(':')).toLowerCase(Locale.ROOT);
         this.names.add(name);
         this.headers.put(name, line.substring(name.length() + 1).trim());
@@ -362,9 +365,11 @@ final class LinkFar implements AutoCloseable {
 
     private String line() throws IOException {
       StringBuilder out = new StringBuilder();
-      for (int one = this.in.read(); 0 <= one && '\n' != one; one = this.in.read()) {
+      int one = this.in.read();
+      for (; 0 <= one && '\n' != one; one = this.in.read()) {
         out.append((char) one);
       }
+      this.gone = one < 0;
       return out.toString().trim();
     }
 

@@ -75,7 +75,7 @@ internal class LinkSite(private val of: LinkSlot?) : FarSite() {
 
   override fun keep(req: LinkFar.Req) = this.store(req)
 
-  fun fact(): Any? = list(this.ref.point["links"])[0]
+  fun fact(): Any? = list(this.ref.point["links"]).first { this.ref.slot == member(it, "slot") }
 
   // The usual answers from here on, and nothing has come yet.
   fun plan(): LinkSite {

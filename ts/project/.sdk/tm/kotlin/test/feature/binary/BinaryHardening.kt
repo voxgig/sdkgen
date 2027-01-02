@@ -10,6 +10,7 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.io.SequenceInputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -49,6 +50,7 @@ import KOTLINPACKAGE.utility.ResultBody
 import KOTLINPACKAGE.utility.struct.Struct
 
 private val FILE = ("FILE-" + "x".repeat(995)).toByteArray(Charsets.UTF_8)
+private val WHY = "{\"why\":\"held\"}".toByteArray(Charsets.UTF_8)
 
 private const val BIG = 1048576
 private const val CUT = 200000
@@ -1128,23 +1130,44 @@ internal class BinaryHardening(private val t: BinaryTest) {
     GZIPOutputStream(out).use { it.write(data) }
   }.toByteArray()
 
-  // Refuses a request below /no, and sends one below /hop on to the file, each with this
-  // text, which never ends.
-  private fun openBase(media: String, said: String): String = rawBase { socket ->
-    try {
-      socket.use { one ->
-        val head = headOf(one)
-        val start = if (head.contains(" /no/")) "403 Forbidden"
-          else if (head.contains(" /hop/")) "302 Found\r\nlocation: /file" else "200 OK"
-        val file = "200 OK" == start
-        one.getOutputStream().write(("HTTP/1.1 $start\r\nconnection: close\r\ncontent-type: " +
-          (if (file) media else "application/json") + "\r\n\r\n").toByteArray(Charsets.ISO_8859_1))
-        one.getOutputStream().write(if (file) FILE else said.toByteArray())
-        if (!file) mute(one)
-      }
-    } catch (e: IOException) {
-      // The client went first.
+  private fun whole(status: String, headers: String, body: ByteArray): ByteArray =
+    "HTTP/1.1 $status\r\nconnection: close\r\ncontent-type: $headers\r\n\r\n"
+      .toByteArray(Charsets.ISO_8859_1) + body
+
+  // Answers by the start of the path, each answer at once; what states no length has no
+  // end either.
+  private fun whyBase(media: String): String {
+    val json = "application/json"
+    val coded = { text: ByteArray ->
+      whole("403 Forbidden", "$json\r\ncontent-encoding: gzip\r\ncontent-length: ${text.size}", text)
     }
+    val says = mapOf(
+      "open" to whole("403 Forbidden", json, WHY),
+      "part" to whole("403 Forbidden", json, WHY.copyOf(9)),
+      "cut" to whole("403 Forbidden", "$json\r\ncontent-length: 99", WHY),
+      "coded" to coded(packed(WHY)),
+      "false" to coded(WHY),
+      "moved" to whole("302 Found", "$json\r\nlocation: /file", WHY),
+      "file" to whole("200 OK", "$media\r\ncontent-length: 4", FILE.copyOf(4)))
+    return rawBase { socket ->
+      try {
+        socket.use { one ->
+          val kind = headOf(one).split(Regex("[ /]+"))[1]
+          one.getOutputStream().write(says.getValue(kind))
+          if ("cut" != kind) mute(one)
+        }
+      } catch (e: IOException) {
+        // The client went first.
+      }
+    }
+  }
+
+  // Reads what is refused with 403, and gives the body that the error holds.
+  private fun turned(sdk: ProjectNameSDK, read: BinaryTest.Slot, ctrl: Map<String, Any?>?): Any? {
+    val err = t.refused { t.H(sdk, read).bytes(null, ctrl) }
+    assertEquals("request_status", err.code, err.message)
+    assertEquals(403, err.status)
+    return (err.result as Map<String, Any?>)["body"]
   }
 
   // A listener that answers every request 503: `coded` names the body as gzip, and
@@ -1371,26 +1394,44 @@ internal class BinaryHardening(private val t: BinaryTest) {
         }
       }
 
-      add("a refusal whose text never ends keeps its status, and such a redirect is followed") {
-        for (said in listOf("{\"error\":\"refused\"", "{\"error\":\"refused\"}")) {
-          val far = openBase(media(read), said)
-          val late = t.refused {
-            t.H(at("$far/no", map("connect", 5000, "idle", 1000), mapOf()), read).bytes()
-          }
-          assertEquals(if (said.endsWith("}")) mapOf("error" to "refused") else null,
-            (late.result as Map<String, Any?>)["body"])
+      add("a refusal keeps its status and a redirect is followed, whatever becomes of their text") {
+        val far = whyBase(media(read))
+        val held = mapOf("why" to "held")
+        for (kind in listOf("open", "cut", "coded", "part", "false")) {
+          val sdk = at("$far/$kind", map("connect", 1000, "idle", 1000), mapOf())
+          assertEquals(if (kind in listOf("part", "false")) null else held, turned(sdk, read, null), kind)
+        }
+        val broken = SequenceInputStream(ByteArrayInputStream(WHY), object : InputStream() {
+          override fun read(): Int = throw IOException("cut")
+        })
+        val supplied = via(Scripted { _, _, _ -> answer(403, map("content-type", "application/json"), broken) })
+        assertEquals(held, turned(supplied, read, null), "a supplied fetch")
 
-          // The caller gives up once the status has come.
-          val signal = CompletableFuture<Void?>()
-          val sdk = FarSite.hooked(at("$far/no", map("connect", 5000, "idle", 20000), mapOf())) { stage, _ ->
-            if ("PreResponse" == stage) signal.complete(null)
+        // The caller gives up once the status has come.
+        val patient = map("connect", 20000, "idle", 20000)
+        val signal = CompletableFuture<Void?>()
+        turned(FarSite.hooked(at("$far/open", patient, mapOf())) { stage, _ ->
+          if ("PreResponse" == stage) signal.complete(null)
+        }, read, map("signal", signal))
+
+        val began = System.nanoTime()
+        assertArrayEquals(FILE.copyOf(4), t.H(at("$far/moved", patient, mapOf()), read).bytes())
+        assertTrue(System.nanoTime() - began < 10_000_000_000L, "it waited for the redirect's text")
+      }
+
+      add("a file that is not ready is asked for again by the same request, and no cache keeps that answer") {
+        for (on in listOf(listOf(), listOf("cache"))) {
+          if (!on.all(::featured)) continue
+          val asked = mutableListOf<Any?>()
+          val s = Scripted { u, d, n ->
+            asked.add(listOf(u, d["method"], LinkedHashMap(t.sub(d, "headers"))))
+            if (n > 2) answer(200, typed(read), FILE)
+            else answer(202, map("content-type", "application/json", "retry-after", "0"), "{}")
           }
-          val given = t.refused { t.H(sdk, read).bytes(null, map("signal", signal)) }
-          for (err in listOf(late, given)) {
-            assertEquals("request_status", err.code, err.message)
-            assertEquals(403, err.status)
-          }
-          assertArrayEquals(FILE, t.H(at("$far/hop", map("connect", 5000), mapOf()), read).bytes())
+          val sdk = at("http://api.test", mapOf(), map("system", map("fetch", s.fetch),
+            "feature", on.associateWith { map("active", true) }))
+          assertArrayEquals(FILE, t.H(sdk, read).bytes())
+          assertEquals(listOf(3, 1), listOf(asked.size, asked.distinct().size))
         }
       }
 

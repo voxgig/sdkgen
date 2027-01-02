@@ -67,7 +67,7 @@ final class LinkSite(val ref: LinkSlot) extends FarSite {
 
   override def keep(req: Req): Unit = store(req)
 
-  def fact(): Object = list(ref.point.get("links")).head
+  def fact(): Object = list(ref.point.get("links")).find(link => ref.slot == member(link, "slot")).get
 
   // The usual answers from here on, and nothing has come yet.
   def plan(): LinkSite = {

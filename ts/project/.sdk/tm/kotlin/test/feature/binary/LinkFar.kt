@@ -76,7 +76,8 @@ internal class LinkFar(private val hand: Answer, private val store: Answer) : Au
 
   private fun take(sock: Socket, stores: Boolean) {
     val req = Req(sock)
-    if (req.method.isEmpty()) return
+    // Who leaves before its request is whole has asked nothing.
+    if (req.gone) return
     val file = stores || req.url.startsWith("/files/")
     val own = synchronized(this) {
       val came = if (file) this.took else this.asked
@@ -141,6 +142,10 @@ internal class LinkFar(private val hand: Answer, private val store: Answer) : Au
     val method: String
     val url: String
 
+    // Whether what was read last ended with its connection.
+    var gone = false
+      private set
+
     // Each header's name as often as it came, in lower case, and its value.
     val names = mutableListOf<String>()
     val headers = linkedMapOf<String, String>()
@@ -163,7 +168,7 @@ internal class LinkFar(private val hand: Answer, private val store: Answer) : Au
       val first = line().split(" ")
       this.method = first[0]
       this.url = first.getOrElse(1) { "" }
-      generateSequence { line().ifEmpty { null } }.forEach { line ->
+      generateSequence { line().takeUnless { this.gone || it.isEmpty() } }.forEach { line ->
         val name = line.substringBefore(':').lowercase()
         this.names.add(name)
         this.headers[name] = line.substringAfter(':').trim()
@@ -181,6 +186,7 @@ internal class LinkFar(private val hand: Answer, private val store: Answer) : Au
         out.append(one.toChar())
         one = this.input.read()
       }
+      this.gone = one < 0
       return out.toString().trim()
     }
 
