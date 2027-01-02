@@ -13,7 +13,8 @@ const { spawnSync } = require('node:child_process')
 const PARTS = {
   cpp: ['cpp'],
   'c-ocaml-swift': ['c', 'ocaml', 'swift'],
-  'jvm-dotnet-beam': ['clojure', 'csharp', 'elixir', 'java', 'kotlin', 'scala'],
+  kotlin: ['kotlin'],
+  'jvm-dotnet-beam': ['clojure', 'csharp', 'elixir', 'java', 'scala'],
   'go-rust-zig-scripting': [
     'go', 'go-cli', 'go-mcp', 'js', 'lua', 'perl', 'php', 'py', 'py-data', 'rb', 'rust', 'ts', 'zig',
   ],
