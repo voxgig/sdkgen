@@ -8973,20 +8973,31 @@ that pool, a part of the SDK could wait for one as well:
 | `csharp` | With `timeout`, calls could end long after their deadline, on whichever thread a program made them. A download could fail with its `connect` limit although the server had answered. |
 | `swift` on Linux | As many calls at once as the machine has cores took a second each, and forty of them took 37 seconds. |
 
-These SDKs now run such work on threads of their own. Two waits for a thread of
-the shared pool are left:
+These SDKs now run such work on threads of their own. Some of it still needs a
+thread of the shared pool:
 
-- In `csharp`, .NET's `HttpClient` needs such threads itself. A program that
-  makes many calls at once from `Task.Run` still needs a pool that starts them
-  without delay, which `ThreadPool.SetMinThreads` asks for.
+- In `csharp`, .NET's `HttpClient` and timers, and the output of a command that a
+  credential store runs. A program that makes many calls at once from `Task.Run`
+  still needs a pool that starts them without delay, which
+  `ThreadPool.SetMinThreads` asks for.
 - In `swift` on Linux, the lookup of a credential in a remote store, such as a
-  vault, still gets its answer through the global queue.
+  vault, or through a command.
 
-In `java`, `kotlin`, `scala`, and `clojure`, a provider of your own for the
-`secrets` feature, or a `system.fetch` that carries a refresh, no longer runs on
-the calling thread, and finds none of its `ThreadLocal` values.
+In `java`, `kotlin`, `scala`, and `clojure`, a call on a worker of such a pool
+now looks up a credential, or refreshes a token, on another thread. A provider
+of your own, or a `system.fetch` that carries the refresh, finds none of the
+`ThreadLocal` values of the calling thread there.
 [The `secrets` reference](../reference/features.md#secrets) says what it does
 find.
+
+Two more things change with these threads:
+
+- In `csharp` and `swift`, the deadline of `timeout` also ends the request
+  itself, and a `retry` beneath it. Before, the requests of its retries could go
+  out after the call had ended.
+- In `clojure`, a program that makes its calls with `timeout` on ends with its
+  last line. It went on for a minute, unless it called `shutdown-agents` or
+  `System/exit`.
 
 ### Expect a `swift` client on Linux to report a refused login
 

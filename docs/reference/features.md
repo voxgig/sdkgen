@@ -2205,12 +2205,18 @@ feature instead, which lets a refresh finish. In Ruby, the refresh then runs on 
 thread of its own, so a `system.fetch` that carries it finds none of the calling
 thread's local values.
 
-A lookup of the chain, or a refresh, runs on a thread that its call starts in
-`java`, `kotlin`, `scala`, and `clojure`. A provider of your own, or a
-`system.fetch` that carries the refresh, finds no `ThreadLocal` value of the
-calling thread there. It does find that thread's context class loader, its
-inheritable thread-locals, and, in Clojure, its bindings. An interrupt of the
-calling thread reaches it too.
+In `java`, `kotlin`, `scala`, and `clojure`, a call runs a lookup of the chain,
+or a refresh, on its own thread, with two exceptions:
+
+- A call on a worker of a fork-join pool, such as the common pool behind
+  `supplyAsync` and parallel streams, starts a thread for it. There, a provider
+  of your own, or a `system.fetch` that carries the refresh, finds no
+  `ThreadLocal` value of the calling thread, and cannot take a lock that it
+  holds. It does find that thread's context class loader, its inheritable
+  thread-locals, and, in Clojure, its bindings. An interrupt of the calling
+  thread reaches it too.
+- With [`timeout`](#timeout) active, both run on the thread of the attempt. In
+  `java`, `kotlin`, and `scala`, that thread has nothing of the calling one's.
 
 By default the exchange follows no redirect. A `3xx` from the token
 endpoint is a failed exchange, reported as `secrets: token exchange failed:

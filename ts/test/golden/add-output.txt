@@ -209,7 +209,7 @@ tm/clojure/feature/binary/sdk/feature/binary/plugin/resume/resume.clj 99bd4b0803
 tm/clojure/feature/binary/sdk/feature/binary/plugin/session_rufh/rufh.clj 06701cb9dfdb
 tm/clojure/feature/binary/sdk/feature/binary/plugin/session_tus/tus.clj cf3a7a8ff314
 tm/clojure/feature/binary/sdk/feature/binary/plugin/stream/stream.clj 9c1185bf4fef
-tm/clojure/feature/secrets/sdk/feature/secrets.clj e225fad3af8f
+tm/clojure/feature/secrets/sdk/feature/secrets.clj 7fb219aff5fd
 tm/clojure/feature/secrets/voxgig/plugin.clj 07ea8e3913b1
 tm/clojure/feature/secrets/voxgig/plugin/capability.clj 06a10247c21a
 tm/clojure/feature/secrets/voxgig/plugin/catalog.clj 6e3950bfab13
@@ -276,8 +276,8 @@ tm/clojure/src/sdk/codec/form.clj a4a9119f9088
 tm/clojure/src/sdk/codec/handle.clj bfab9fd2d0bb
 tm/clojure/src/sdk/codec/multipart.clj 00fcf3faf5ab
 tm/clojure/src/sdk/codec/raw.clj 603b57a95454
-tm/clojure/src/sdk/core.clj 433608abc6d3
-tm/clojure/src/sdk/features.clj fd997098b3d9
+tm/clojure/src/sdk/core.clj b3e4f1e43d40
+tm/clojure/src/sdk/features.clj 4eec6c3b97af
 tm/clojure/src/sdk/make_options.clj a039d4c68d1d
 tm/clojure/src/sdk/option.clj e60610624518
 tm/clojure/src/sdk/origin.clj 6473baf174dd
@@ -285,12 +285,12 @@ tm/clojure/src/sdk/plain.clj 529159cf7650
 tm/clojure/src/voxgig/struct.clj abf1bcea6da0
 tm/clojure/test/sdk/filecontent.clj 9a7b5ad461de
 tm/clojure/test/sdk/test/codec_test.clj 6397e3b5aed9
-tm/clojure/test/sdk/test/concurrency.clj f6ae01a3a01e
+tm/clojure/test/sdk/test/concurrency.clj 3c2f0148a109
 tm/clojure/test/sdk/test/construction.clj 3fd61181ff00
-tm/clojure/test/sdk/test/feature.clj ac05926ac0c3
-tm/clojure/test/sdk/test/feature/binary/binary_test.clj dd5580913866
+tm/clojure/test/sdk/test/feature.clj 79b331d6a46c
+tm/clojure/test/sdk/test/feature/binary/binary_test.clj e3a022f3b65b
 tm/clojure/test/sdk/test/feature/hmac.clj 9d9069a98f85
-tm/clojure/test/sdk/test/feature/secrets.clj e1281e80d349
+tm/clojure/test/sdk/test/feature/secrets.clj 31d53580cfa7
 tm/clojure/test/sdk/test/netsim.clj 656d38e281f6
 tm/clojure/test/sdk/test/omni.clj 8a1062dba551
 tm/clojure/test/sdk/test/omni_smoke.clj 8a48e55961c6
@@ -1031,7 +1031,7 @@ tm/java/utility/Register.java 4b414103f012
 tm/java/utility/ResultBasic.java 634fc934c946
 tm/java/utility/ResultBody.java f5449a34c8a6
 tm/java/utility/ResultHeaders.java 9fab31e3503b
-tm/java/utility/Threads.java e6e0ea7531a0
+tm/java/utility/Threads.java 6201e15f6df1
 tm/java/utility/Transfer.java 00719d67a1ee
 tm/java/utility/TransformRequest.java 5522b40a862b
 tm/java/utility/TransformResponse.java 342dd1702956
@@ -1316,7 +1316,7 @@ tm/kotlin/utility/Register.kt 9be0320c2422
 tm/kotlin/utility/ResultBasic.kt 2f8adb8364f4
 tm/kotlin/utility/ResultBody.kt f958c7192fb8
 tm/kotlin/utility/ResultHeaders.kt 5cc805973db8
-tm/kotlin/utility/Threads.kt f3cf9b82be77
+tm/kotlin/utility/Threads.kt 23181c866fb1
 tm/kotlin/utility/Transfer.kt ff820196b97f
 tm/kotlin/utility/TransformRequest.kt 28f2a29d7499
 tm/kotlin/utility/TransformResponse.kt a1076459d776
@@ -2320,7 +2320,7 @@ tm/scala/feature/ProxyFeature.scala 3e0ecaff7d19
 tm/scala/feature/RatelimitFeature.scala 49f67e6e6655
 tm/scala/feature/RbacFeature.scala 205d9053fb22
 tm/scala/feature/RetryFeature.scala 8d5c068b8cf0
-tm/scala/feature/SecretsFeature.scala 1dcc7812e223
+tm/scala/feature/SecretsFeature.scala 77d1eafce293
 tm/scala/feature/StreamingFeature.scala 7e5f982933ae
 tm/scala/feature/TelemetryFeature.scala 01e104b6a5ec
 tm/scala/feature/TestFeature.scala d648b9a4bffb
@@ -2381,7 +2381,7 @@ tm/scala/sdktest/ServerVariableTest.scala 304a85ccb838
 tm/scala/sdktest/StructCorpus.scala c3748da821e3
 tm/scala/sdktest/feature/binary/BinaryTest.scala f04a3980d0bf
 tm/scala/sdktest/feature/hmac/HmacTestMain.scala 4499291e93b4
-tm/scala/sdktest/feature/secrets/SecretsTestMain.scala 03a844ea71fd
+tm/scala/sdktest/feature/secrets/SecretsTestMain.scala 18bf113a00a5
 tm/scala/sdktest/sdk-test-control.json acadc87764f6
 tm/scala/sdktest/vendor/omni/Json.scala 7ee999f86550
 tm/scala/sdktest/vendor/omni/Runner.scala a74768d64e08
@@ -2427,8 +2427,8 @@ tm/scala/utility/Prepare.scala 1e208f9b1385
 tm/scala/utility/Register.scala 7ada95a3d763
 tm/scala/utility/Results.scala d2f920948e25
 tm/scala/utility/StructUtility.scala 2dc27377f838
-tm/scala/utility/Threads.scala 99fb15201ea8
-tm/scala/utility/Transfer.scala 3d1d6ffb441f
+tm/scala/utility/Threads.scala f3ec584e6150
+tm/scala/utility/Transfer.scala c7ec8954c479
 tm/scala/utility/Transform.scala 4afd27c6fa56
 tm/scala/utility/codec/FormCodec.scala 3c63f6715aeb
 tm/scala/utility/codec/HandleCodec.scala 603aea4da45d

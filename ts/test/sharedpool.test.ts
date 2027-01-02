@@ -12,7 +12,8 @@ import { isJunk } from '../dist/helpers/junk.js'
 // These languages give a program one pool of threads, about as many as the
 // machine has cores, and everything in it shares them. Callers can hold every
 // one while they wait for an SDK, so work that a call waits for starts there
-// late or never. An SDK runs it on threads of its own, which `own` names.
+// late or never. An SDK runs it on threads of its own, which `own` names in an
+// argument that follows the work.
 type Row = { targets: string[], shared: RegExp, own?: RegExp, finds: string[], passes?: string[] }
 
 const ROWS: Row[] = [
@@ -21,27 +22,32 @@ const ROWS: Row[] = [
     shared: new RegExp('\\b(?:supplyAsync|runAsync|sendAsync|commonPool|parallelStream|' +
       '(?:then|when|handle|exceptionally)\\w*Async)\\b|\\.par(?:allel\\(\\)|\\b(?!\\())|' +
       '\\bExecutionContext\\.|\\bGlobalScope\\b|\\bDispatchers\\.'),
-    own: /\bThreads\b|\bpool\b/,
+    own: /\bThreads(?:::|\.)start\b/,
     finds: ['CompletableFuture.supplyAsync(() -> inner.fetch(ctx, (url), def));', 'client.sendAsync(req, handler)',
       'ForkJoinPool.commonPool()', 'calls.parallelStream()', 'calls.stream().parallel()', 'done.thenApplyAsync(next)',
       'calls.par.map(send)', 'Future(send())(ExecutionContext.global)', 'GlobalScope.launch { send() }',
-      'withContext(Dispatchers.IO) { send() }'],
-    passes: ['CompletableFuture.supplyAsync(() -> { return send(); }, Threads::start);',
-      'CompletableFuture.supplyAsync(() => body.read(), pool)'],
+      'withContext(Dispatchers.IO) { send() }', 'CompletableFuture.supplyAsync(() -> Threads.offPool(send));',
+      'CompletableFuture.supplyAsync(() -> put(at, Threads.start(work)), pool)'],
+    passes: ['CompletableFuture.supplyAsync(() -> { return put(at, body); }, Threads::start);',
+      'CompletableFuture.supplyAsync(sup, (work: Runnable) => Threads.start(work))'],
   },
+  // A thread of the agents' pool keeps a program that has ended alive for a minute.
   {
     targets: ['clojure'],
-    shared: /\bCompletableFuture\/(?:supply|run)Async\b|\.sendAsync\b|\bForkJoinPool\/commonPool\b|\.parallelStream\b/,
+    shared: new RegExp('\\bCompletableFuture/(?:supply|run)Async\\b|\\.sendAsync\\b|\\bForkJoinPool/commonPool\\b|' +
+      '\\.parallelStream\\b|\\((?:future|future-call|send-off|pmap|pcalls)\\s'),
     finds: ['(java.util.concurrent.CompletableFuture/supplyAsync work)', '(.sendAsync client req handler)',
-      '(java.util.concurrent.ForkJoinPool/commonPool)', '(.parallelStream calls)'],
-    passes: ['(future (.send client req handler))'],
+      '(java.util.concurrent.ForkJoinPool/commonPool)', '(.parallelStream calls)',
+      '(future (.send client req handler))', '(pmap send calls)'],
+    passes: ['(on-own-thread (fn [] (.send client req handler)))', '(future-cancel task)'],
   },
   {
     targets: ['csharp'],
     shared: /\bTask\.Run\b|\bTask\.Factory\.StartNew\b|\bThreadPool\.|\bParallel\.|\.AsParallel\b/,
     own: /\bTaskCreationOptions\.LongRunning\b/,
     finds: ['Task.Run(() => send(own, def))', 'Task.Factory.StartNew(work)', 'ThreadPool.QueueUserWorkItem(send)',
-      'Parallel.ForEach(calls, send)', 'calls.AsParallel()'],
+      'Parallel.ForEach(calls, send)', 'calls.AsParallel()',
+      'Task.Factory.StartNew(() => Log(TaskCreationOptions.LongRunning))'],
     passes: ['Task.Factory.StartNew(work, none, TaskCreationOptions.LongRunning, TaskScheduler.Default)'],
   },
   {
@@ -65,6 +71,9 @@ const CONSUMERS = ['go-cli', 'go-mcp', 'py-data']
 const LATER: [string, string][] = [
   ['tm/csharp/utility/ResultBody.cs', 'Task.Run(() => held.Dispose())'],
   ['tm/csharp/utility/Threads.cs', 'return Task.Run(work);'],
+  ['tm/java/utility/Threads.java', 'ForkJoinPool.commonPool().execute(work);'],
+  ['tm/kotlin/utility/Threads.kt', 'ForkJoinPool.commonPool().execute(work)'],
+  ['tm/scala/utility/Threads.scala', 'ForkJoinPool.commonPool().execute(work)'],
   ['tm/swift/Sources/ProjectNameSDK/utility/ResultUtil.swift', 'DispatchQueue.global().async { held() }'],
 ]
 
@@ -84,21 +93,24 @@ function files(rel: string): string[] {
 }
 
 
-// What stands in the parentheses that follow a call's name.
-function args(text: string, at: number): string {
+// The arguments in the parentheses that follow a call's name.
+function args(text: string, at: number): string[] {
+  const out = ['']
   let depth = 0
-  for (let i = at; i < text.length; i++) {
-    if ('(' === text[i]) depth++
-    else if (')' === text[i] && 0 === --depth) return text.slice(at, i)
-    else if (0 === depth && !/\s/.test(text[i])) return ''
+  for (const c of text.slice(at)) {
+    if (/[)\]}]/.test(c) && 0 === --depth) return out
+    if (0 === depth && '(' !== c && !/\s/.test(c)) return []
+    if (1 === depth && ',' === c) out.push('')
+    else out[out.length - 1] += c
+    if (/[(\[{]/.test(c)) depth++
   }
-  return text.slice(at)
+  return out
 }
 
 
 function found(row: Row, text: string): { line: number, text: string }[] {
   return [...text.matchAll(new RegExp(row.shared, 'g'))]
-    .filter((m) => !(row.own?.test(args(text, m.index + m[0].length)) ?? false))
+    .filter((m) => !args(text, m.index + m[0].length).slice(1).some((arg) => row.own?.test(arg)))
     .map((m) => text.slice(0, m.index).split('\n').length)
     .map((line) => ({ line, text: text.split('\n')[line - 1].trim() }))
     .filter((call) => !/^(?:\/\/|\*|;)/.test(call.text))

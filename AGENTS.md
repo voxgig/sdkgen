@@ -1677,20 +1677,25 @@ emitted broken source reached the fleet unchallenged.
   threads as the machine has cores, and its calls can hold every one while they
   wait for an SDK. An attempt handed to that pool started past its own deadline
   (#1103, #1105), and with `secrets` such calls hung for good (#1104): a worker
-  of the JVM's common pool that waits for a `CompletableFuture` runs other tasks
-  of its queue on top of the wait, and one can be a call that needs what lies
+  of a fork-join pool that waits for a `CompletableFuture` runs other tasks of
+  its queue on top of the wait, and one can be a call that needs what lies
   beneath. `sendAsync` is no way out, since its answer completes in that pool.
   So work runs on a thread of the SDK's own, by way of `Threads` in java, kotlin,
-  scala and csharp, `apart` in clojure, and a `Thread` and the sessions' own
-  callback queue in swift. A wait on the JVM goes through `managedBlock`
-  (`Threads.await`, clojure's `wait-for`), so that the pool adds a worker for it.
-  `Threads.apart` gives a lookup or a refresh a thread that takes the caller's
-  class loader and inheritable locals, and passes its interrupt on; the cached
-  threads of `Threads.start` serve other calls next, so they take nothing.
-  `test/sharedpool.test.ts` fails on a call that uses such a pool, and each
-  concurrency suite makes more calls at once than one has threads: the lanes
-  require what it prints (`POOL_LINES`). In swift the vendored store client still
-  gets its answers through that pool (#1107).
+  scala and csharp, `on-own-thread` in clojure, and a `Thread` and the sessions'
+  own callback queue in swift. Each is a daemon: one of clojure's agents' pool,
+  where `future` runs, kept a program that had ended alive for a minute (#1108).
+  On a worker of such a pool, a wait goes through `managedBlock`
+  (`Threads.await`, clojure's `wait-for`), so that the pool adds another for it,
+  or a lookup, a refresh or a file transfer leaves it whole (`Threads.offPool`,
+  clojure's `off-pool`). On any other thread these stay where they are, since
+  that thread may hold a lock that a provider or a `system.fetch` needs. The
+  thread of `offPool` takes the caller's class loader and inheritable locals, and
+  passes its interrupt on; the cached threads of `Threads.start` serve other
+  calls next, so they take nothing. `test/sharedpool.test.ts` fails on a call
+  that uses a shared pool, and each concurrency suite makes more calls at once
+  than one has threads: the lanes require what it prints (`POOL_LINES`). The
+  vendored store clients of swift, and csharp's for a store that runs a command,
+  still wait for that pool (#1107).
 - **A package installs every module its SDK holds, and only a lane that installs
   it can tell.** LuaRocks takes the modules a rockspec lists and MakeMaker the
   files `Makefile.PL` names, so a module neither names is missing from an
