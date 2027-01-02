@@ -3712,8 +3712,10 @@ class ProjectNameBinarySessionTest < Minitest::Test
     reply(sock, status, out, data)
   end
 
-  def self.listen(host, &handler)
-    server = TCPServer.new(host, 0)
+  # On the address of every other listener here, whatever its URL says: the two
+  # families that `localhost` can name may share a port number.
+  def self.listen(&handler)
+    server = TCPServer.new("127.0.0.1", 0)
     thread = Thread.new do
       loop do
         sock = server.accept
@@ -3731,9 +3733,9 @@ class ProjectNameBinarySessionTest < Minitest::Test
     [server, thread]
   end
 
-  SERVER, ACCEPTOR = listen("127.0.0.1") { |s| serve(s) }
+  SERVER, ACCEPTOR = listen { |s| serve(s) }
   BASE = "http://127.0.0.1:#{SERVER.addr[1]}"
-  ELSEWHERE, ELSEWHERE_ACCEPTOR = listen("localhost") do |s|
+  ELSEWHERE, ELSEWHERE_ACCEPTOR = listen do |s|
     s.gets("\r\n")
     reply(s, 500, {}, nil)
   end
