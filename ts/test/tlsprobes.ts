@@ -123,9 +123,45 @@ say("unheard", file("/mute", 5000, 400):put(bytes))
 `
 
 
+const TLS_FILE_C_PROBE = String.raw`
+#include "api.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+
+static void file(const char* name, const char* path, int connect, int idle) {
+  char base[128];
+  snprintf(base, sizeof base, "%s%s", getenv("TLS_BASE"), path);
+  PNError* err = NULL;
+  DemoSDK* client = demo_sdk_new(cmap(2, "base", v_str(base), "feature", cmap(1, "binary",
+    cmap(3, "active", v_bool(true), "connect", v_int(connect), "idle", v_int(idle)))), &err);
+  Entity* artwork = demo_artwork(client, NULL);
+  artwork->vt->matchv(artwork, cmap(1, "id", v_str("a1")));
+  BinaryHandle handle = artwork_binary(artwork, NULL);
+  size_t len = 0;
+  binary_handle_bytes(&handle, NULL, NULL, &len, &err);
+  if (NULL == err) {
+    printf("tls-file: %s ok %zu\n", name, len);
+    return;
+  }
+  const char* kind = get_str(err->timeout, "kind");
+  printf("tls-file: %s %s %s %lld\n", name, err->code, NULL == kind ? err->msg : kind,
+    (long long)to_int(getp(err->timeout, "ms")));
+}
+
+int main(void) {
+  file("paused", "/slow", 5000, 5000);
+  file("stalled", "/stall", 5000, 400);
+  file("unanswered", "/mute", 400, 5000);
+  return 0;
+}
+`
+
+
 export {
   TLS_EOF_LUA_PROBE,
   TLS_EOF_SERVER,
+  TLS_FILE_C_PROBE,
   TLS_FILE_LUA_PROBE,
   TLS_FILE_SERVER,
   TLS_PROBE,
