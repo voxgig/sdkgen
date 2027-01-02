@@ -847,10 +847,10 @@ browser. Its answer then has the `connect` limit and, for each 64 KB of the
 upload, one `idle` limit, which is the one that the error names. Where `idle`
 is `0`, it has no limit.
 
-In `java`, `kotlin`, `scala`, `csharp`, `clojure`, `elixir`, `c`, `cpp`,
-`zig`, and `ocaml`, an upload held in memory has `connect` for the whole of
-it, as it has in `swift` with a `system.fetch`. Raise that limit for a large
-one, or send it with `binary.path` or `binary.stream`.
+In `csharp`, `clojure`, `elixir`, `c`, `cpp`, `zig`, and `ocaml`, an upload
+held in memory has `connect` for the whole of it, as it has in `swift` with a
+`system.fetch`. Raise that limit for a large one, or send it with
+`binary.path` or `binary.stream`.
 
 The limits hold the SDK's own transport in every target that has one. Whether
 they hold a `system.fetch` that the caller supplies depends on the target.
@@ -2826,7 +2826,8 @@ await cover.put(content, { args: { size: content.length } })
 ```
 
 **Targets.** The targets that move files by a link are `ts`, `js`, `go`, `py`,
-`php`, `rb`, `perl`, and `lua`. They are also those that send a file to an
+`php`, `rb`, `perl`, `lua`, `java`, `kotlin`, and `scala`. They are also those
+that send a file to an
 [upload session at a link](#an-upload-session-at-a-link), that send an
 [upload in parts](#uploads-in-parts), and that wait for
 [a file that is not ready](#a-file-that-is-not-ready).
@@ -2873,7 +2874,10 @@ and else with `binary_link_failed`. `err.status` is the status that the link's
 URL answered. A resumed `save()` goes on by the same link, or by a new one
 where the first is about to end. The `attempts` option bounds the links of one
 call. An answer without a link fails with `binary_link_missing`, which names
-the place where the model puts it.
+the place where the model puts it. In `java`, `kotlin`, and `scala`, a link to
+a host with an underscore or a letter outside ASCII in its name fails with
+`binary_link_refused`, and a file's redirect there with
+`binary_redirect_refused`: Java's HTTP client does not reach such a host.
 
 **Writing.** The method is the link's own, else that of `send` in the model,
 else `PUT`, or `POST` for a form. Only `PUT`, `POST`, and `PATCH` write a
@@ -3274,9 +3278,13 @@ too large for a safe integer fails with `binary_too_large`. A `Repr-Digest`
 or `Content-Digest` that offers SHA-256 or SHA-512 with a value that is not
 base64 fails with `binary_digest_mismatch`; of a key given twice, the last
 counts. A body that stops before its declared length fails with
-`binary_truncated`, the transport's own failure kept as an unseen cause. An
-error answer to a file point is read to 64 KiB for its preview, and the
-rest is never read.
+`binary_truncated`, the transport's own failure kept as an unseen cause.
+
+An error answer to a file point is read to 64 KiB for its preview, and the
+rest is never read. Its status is the error's, also where the text breaks off
+or comes to a time limit, and the preview is then what had arrived. In
+`csharp`, `clojure`, and `elixir`, the call can lose the status to such a
+text, and in `clojure` no limit ends the wait for it.
 
 With `identity: false`, an answer whose `Content-Encoding` names a coding
 other than `identity` is taken decoded, and no digest is compared: both

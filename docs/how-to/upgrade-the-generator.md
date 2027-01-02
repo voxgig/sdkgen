@@ -8865,7 +8865,7 @@ the calls. Without `session-parts`, the SDK is as it was.
 In the documents of every target, the example of an operation no longer shows
 the endpoint that ends such an upload, where the operation has another one.
 
-### Move files by a link, and send large ones in pieces, in a `go`, `py`, `php`, `rb`, `perl`, or `lua` SDK
+### Move files by a link, and send large ones in pieces, in a `go`, `py`, `php`, `rb`, `perl`, `lua`, `java`, `kotlin`, or `scala` SDK
 
 A handle of these SDKs now does what a `ts` or `js` handle does with a file
 that the API keeps elsewhere, or takes in pieces:
@@ -8903,16 +8903,30 @@ These faults are gone as well:
   and `lua`, the call lost the status and failed with the broken connection.
   In `rb`, it did where the server reset the connection, and in `php` where
   the answer to a stream was a success.
-- A download that is refused with a compressed answer fails with its status.
-  In `perl`, the call ended with a plain `Could not close socket`. In `php`,
-  it lost the status where the answer was longer than 64 KiB. In `lua`, the
-  error now holds the answer's content.
-- In `go`, `py`, `perl`, and `lua`, the error of a transfer that reached a
-  time limit names the limit, in `timeout` (`Timeout` in `go`). The field was
-  empty.
+- A download that the server refuses fails with the status, whatever becomes
+  of the refusal's text. All of these SDKs but those of `perl` and `lua` lost
+  the status to a text without an end. Those of `php`, `java`, `kotlin`, and
+  `scala` lost it to one that broke off, and those of `php` and `kotlin` to
+  one that was not compressed as its header said. In `perl`, a text that broke
+  off or came compressed ended the call with a plain `Could not close socket`.
+  In `lua`, the error now holds the content of a compressed one.
+- A redirect is followed as soon as it comes. The SDKs of `rb`, `php`, `java`,
+  `kotlin`, and `scala`, and the `requests` transport of `py`, read its text
+  first, and the call failed where that had no end.
+- The error of a transfer that reached a time limit names the limit, in
+  `timeout` (`Timeout` in `go`). In all but `php` and `rb`, it was empty.
 - A fault that test mode simulates inside a file's bytes strikes a download
-  alone. In all six, the answer to an upload used it up, and the read that
+  alone. In all nine, the answer to an upload used it up, and the read that
   followed came whole.
+- In `java`, `kotlin`, and `scala`, a file's redirect to an address with a
+  blank, a quote, or a lone percent sign in it is followed. The call failed
+  with the status of the redirect. One to a host that Java's HTTP client does
+  not reach, for an underscore or a letter outside ASCII in its name, now
+  fails with `binary_redirect_refused`.
+- In `java`, `kotlin`, and `scala`, a `GET` states no `Content-Length: 0`. It
+  did on Java 19 and later.
+- In `kotlin`, a `progress` callback that throws a checked exception, such as
+  an `IOException`, does not end the transfer.
 - In `rb`, on a Ruby whose `uri` library is older than 0.13.2, a redirect or a
   page link that begins with `//` goes to the usual port of the host that it
   names. It kept the API's own port, and the user name and password of the
@@ -8939,8 +8953,9 @@ The `connect` limit of a file transfer ends with the first byte that moves.
 Nothing saw the bytes of an upload held in memory move, so one that took
 longer than `connect`, 10 seconds by default, failed with `timeout`. Now it
 [runs as long as it moves](../reference/features.md#timeout) in `ts`, `js`,
-`go`, `py`, `php`, `perl`, and `lua`, as it did in `rb`. If you raised
-`connect` for the sake of such uploads, you can take that out.
+`go`, `py`, `php`, `perl`, `lua`, `java`, `kotlin`, and `scala`, as it did in
+`rb`. If you raised `connect` for the sake of such uploads, you can take that
+out.
 
 A `system.fetch` of yours is given the bytes as before, and has more time for
 them: `connect` and one `idle` for each 64 KB.
@@ -8954,9 +8969,13 @@ These faults of the time limits are gone as well:
   `timeout` code, and `lua` gave a host that does not answer the TLS handshake
   a minute.
 - The deadline of `timeout` ends a `retry` beneath it. In `perl`, a call to a
-  server that stopped answering went on for two minutes. In `php`, each attempt
-  had the whole deadline. In `lua`, a call over `https` could raise an error of
-  the HTTP library. In `py`, a further attempt could start.
+  server that stopped answering went on for two minutes. In `php`, each
+  attempt had the whole deadline. In `lua`, a call over `https` could raise an
+  error of the HTTP library. In `py`, a further attempt could start. In
+  `java`, `kotlin`, and `scala`, the call ended in time, and the requests of
+  its retries went out behind it.
+- In `java` and `kotlin`, with `retry` and `timeout` both on, a file transfer
+  ends at its limit where the server falls silent. The call never returned.
 
 ### Expect a stream that breaks or does not fit its `size` to leave no file
 
