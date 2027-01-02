@@ -36,7 +36,7 @@ public partial class BinaryTest
 
     private sealed record Arrived(string Method, string Url, Dictionary<string, string> Headers, byte[] Body);
 
-    private sealed record Slot(string Entity, MethodInfo Accessor, string Name, string Op,
+    internal sealed record Slot(string Entity, MethodInfo Accessor, string Name, string Op,
         Dictionary<string, object?> Point);
 
     private sealed record Case(string Name, Action<Listener> Run);
@@ -57,13 +57,15 @@ public partial class BinaryTest
     // The plugins this SDK was generated with.
     private static readonly List<object?> Plugins = SdkConfig.FeaturePlugins("binary");
 
-    private static bool Has(string plugin) => plugin switch
+    internal static bool Has(string plugin) => plugin switch
     {
         "stream" => Plugins.Any(p => p is IBinaryStreamPlugin),
         "fs" => Plugins.Any(p => p is IBinaryFsPlugin),
         "digest" => Plugins.Any(p => p is IBinaryDigestPlugin),
         "resume" => Plugins.Any(p => p is IBinaryResumePlugin),
-        _ => Plugins.Any(p => p is IBinarySessionDialect d && d.Name == plugin),
+        "indirect" => Plugins.Any(p => p is IBinaryIndirectPlugin),
+        "session-parts" => Plugins.Any(p => p is IBinaryPartsPlugin),
+        _ => Plugins.Any(p => (p as IBinarySessionDialect)?.Name == plugin || (p as IBinaryLinkDialect)?.Name == plugin),
     };
 
     // A loopback origin serving a generated file per path, with the faults a case asks for.
@@ -337,7 +339,7 @@ public partial class BinaryTest
         return alg + "=:" + Convert.ToBase64String(hash) + ":";
     }
 
-    private static Dictionary<string, MethodInfo> Accessors(ProjectNameSDK client)
+    internal static Dictionary<string, MethodInfo> Accessors(ProjectNameSDK client)
     {
         var out_ = new Dictionary<string, MethodInfo>();
         foreach (var m in typeof(ProjectNameSDK).GetMethods(BindingFlags.Public | BindingFlags.Instance))
@@ -356,7 +358,7 @@ public partial class BinaryTest
 
     // What a call on the point must carry: its path parameters, and the
     // fields its selector requires to exist.
-    private static Dictionary<string, object?> Params(Dictionary<string, object?> point)
+    internal static Dictionary<string, object?> Params(Dictionary<string, object?> point)
     {
         var out_ = new Dictionary<string, object?>();
         foreach (var part in point.GetValueOrDefault("parts") as List<object?> ?? new List<object?>())
@@ -389,10 +391,10 @@ public partial class BinaryTest
             .Select(p => (p as string ?? "").StartsWith('{') ? "p1" : p as string));
     }
 
-    private static string? ActionOf(Dictionary<string, object?> point) =>
+    internal static string? ActionOf(Dictionary<string, object?> point) =>
         (point.GetValueOrDefault("select") as Dictionary<string, object?>)?.GetValueOrDefault("$action") as string;
 
-    private static bool RawBinary(Dictionary<string, object?> point, string side) =>
+    internal static bool RawBinary(Dictionary<string, object?> point, string side) =>
         point.GetValueOrDefault(side) is Dictionary<string, object?> part &&
         "raw".Equals(part.GetValueOrDefault("kind")) && part.GetValueOrDefault("binary") is true;
 
@@ -545,7 +547,7 @@ public partial class BinaryTest
         return (ent, (IBinaryHandle)binary.Invoke(ent, args)!);
     }
 
-    private static Exception Unwrapped(Exception err) =>
+    internal static Exception Unwrapped(Exception err) =>
         err is TargetInvocationException { InnerException: { } inner } ? inner : err;
 
     private static ProjectNameError Refused(Action what)

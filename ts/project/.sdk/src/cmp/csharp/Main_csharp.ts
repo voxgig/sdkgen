@@ -6,7 +6,7 @@ import {
   File, Content, Copy, Folder, Fragment,
   inactiveFeatureExcludes,
   pluginExcludes,
-  codecExcludes,
+  codecExcludes, linkedSlotOptions,
   TEST_CONTROL_EXCLUDE,
   TargetLicense,
   TargetVersion,
@@ -55,7 +55,7 @@ const Main = cmp(async function Main(props: any) {
     from: 'tm/' + target.name,
     exclude: [LICENSE_EXCLUDE, VERSION_EXCLUDE, /src\//, TEST_CONTROL_EXCLUDE,
       ...inactiveFeatureExcludes(props.ctx$, target), ...pluginExcludes(model),
-      ...codecExcludes(model)],
+      ...codecExcludes(model, linkedSlotOptions(model, target))],
     replace: {
       ...props.ctx$.stdrep,
     }

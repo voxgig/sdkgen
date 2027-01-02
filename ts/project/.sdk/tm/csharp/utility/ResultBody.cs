@@ -119,7 +119,7 @@ public static partial class SdkUtility
             (string.IsNullOrWhiteSpace(text) ? "" : ", body: " + Response.Preview(ctx, text));
     }
 
-    private static object? JsonOrNull(string text)
+    internal static object? JsonOrNull(string text)
     {
         try
         {

@@ -13,8 +13,14 @@ using static ProjectNameSdk.Feature.FeatureOptions;
 
 namespace ProjectNameSdk.Feature;
 
-public class TestFeature : BaseFeature
+public class TestFeature : BaseFeature, IBinaryMock
 {
+    // Where the links that the mock hands out point, and how long one lasts.
+    private const string LinkOrigin = "https://files.test.invalid";
+    private const long LinkLasts = 3600000;
+
+    private const string Octets = "application/octet-stream";
+
     private ProjectNameSDK? _client;
     private Dictionary<string, object?>? _options;
     // Requests at once share the records and the call count, under _lock.
@@ -25,13 +31,30 @@ public class TestFeature : BaseFeature
     private sealed class StoredSlot
     {
         public byte[] Data = Array.Empty<byte>();
-        public string Type = "application/octet-stream";
+        public string Type = Octets;
         public bool Untyped;
         public string? Etag;
         public string? Digest;
     }
 
+    // A file at a URL that a caller gave is none of an entity's.
     private readonly Dictionary<(string Entity, string Id, string Slot), StoredSlot> _bytes = new();
+
+    // An upload session's bytes as they come in, until the slot has the file.
+    private sealed class HeldUpload
+    {
+        public MemoryStream Data = new();
+        public long Size;
+        public bool Complete;
+    }
+
+    // By URL. Null where the session was ended.
+    private readonly Dictionary<string, HeldUpload?> _uploads = new();
+    private readonly Dictionary<string, List<Dictionary<string, object?>>?> _parts = new();
+    private readonly string _secret = MintId();
+    private Dictionary<string, object?> _records = new();
+
+    private IBinaryMock Mock => this;
 
     public TestFeature()
     {
@@ -47,7 +70,7 @@ public class TestFeature : BaseFeature
 
         // The mock writes its own copy of the records: every request reads the
         // client's options, so they stay as the client was built.
-        var entity = Helpers.ToMapAny(StructUtils.Clone(StructUtils.GetProp(options, "entity")))
+        var entity = _records = Helpers.ToMapAny(StructUtils.Clone(StructUtils.GetProp(options, "entity")))
             ?? new Dictionary<string, object?>();
 
         _client!.Mode = "test";
@@ -56,6 +79,8 @@ public class TestFeature : BaseFeature
         {
             _bytes.Clear();
         }
+        _uploads.Clear();
+        _parts.Clear();
         SeedSlots(StructUtils.GetProp(options, "binary"));
 
         // Ensure entity ids are correct.
@@ -77,209 +102,12 @@ public class TestFeature : BaseFeature
             return val;
         });
 
-        // Answers null where it needs the request's body and was not given it.
-        Dictionary<string, object?>? Answer(Context ctx2, Dictionary<string, object?> _fetchdef, byte[]? body)
-        {
-            // THE MOCK HAS TO AGREE WITH THE MODEL. A point carrying
-            // `transform.res: `body.item`` describes an API that answers
-            // {"item": {...}}, and the response transform unwraps that key on
-            // the way back. Returning the bare payload means the transform
-            // unwraps a property that is not there and the caller gets
-            // nothing. Mirrors the go/ts/lua/php mocks.
-            //
-            // NOT `static`: it closes over ctx2 to read the point, which is
-            // how go's mock does it too.
-            object? Envelope(object? data)
-            {
-                if (data == null || ctx2.Point == null) { return data; }
-                var tm = StructUtils.GetProp(ctx2.Point, "transform");
-                var key = ItemEnvelopeKey(StructUtils.GetProp(tm, "res"));
-                if (key != null && data is System.Collections.IList items)
-                {
-                    var wrapped = new List<object?>();
-                    foreach (var item in items)
-                    {
-                        wrapped.Add(new Dictionary<string, object?> { [key] = item });
-                    }
-                    return wrapped;
-                }
-                if (StructUtils.GetProp(tm, "res") is not string spec) { return data; }
-                // Rebuild whatever nesting the transform unwraps. Multi-segment on purpose:
-                // GraphQL ops unwrap `body.data.<field>`, not just one envelope property.
-                if (!spec.StartsWith("`body.", StringComparison.Ordinal) || !spec.EndsWith('`') || spec.Length < 8)
-                {
-                    return data;
-                }
-                var inner = spec.Substring(6, spec.Length - 7);
-                if (inner.Length == 0) { return data; }
-                var segs = inner.Split('.');
-                object? built = data;
-                for (var i = segs.Length - 1; 0 <= i; i--)
-                {
-                    built = new Dictionary<string, object?> { [segs[i]] = built };
-                }
-                return built;
-            }
-
-            Dictionary<string, object?> Respond(int status, object? data,
-                Dictionary<string, object?>? extra)
-            {
-                var payload = Envelope(data);
-                var res = new Dictionary<string, object?>
-                {
-                    ["status"] = status,
-                    ["statusText"] = "OK",
-                    ["json"] = (Func<object?>)(() => payload),
-                    // Bytes, not text: the mock offers no text.
-                    ["body"] = SdkUtility.StandIn,
-                };
-                if (extra != null)
-                {
-                    foreach (var kv in extra)
-                    {
-                        res[kv.Key] = kv.Value;
-                    }
-                }
-                return res;
-            }
-
-            var op = ctx2.Op!;
-            // A record created for an entity nothing seeded is kept for the next call.
-            var entmap = Helpers.ToMapAny(StructUtils.GetProp(entity, op.Entity));
-            if (entmap == null)
-            {
-                entmap = new Dictionary<string, object?>();
-                entity[op.Entity] = entmap;
-            }
-
-            var slotkind = SlotKind(ctx2.Config, op.Entity, ctx2.Point, op.Name);
-            if ("read" == slotkind || "write" == slotkind)
-            {
-                return SlotAnswer(ctx2, op, entmap, _fetchdef, slotkind, Respond, body);
-            }
-
-            if (op.Name == "load")
-            {
-                var found = Matching(ctx2, op, entmap, ctx2.Reqmatch);
-                var ent = StructUtils.GetElem(found, 0);
-                if (ent == null)
-                {
-                    return Respond(404, null, new Dictionary<string, object?>
-                    {
-                        ["statusText"] = "Not found",
-                    });
-                }
-                StructUtils.DelProp(ent, "$KEY");
-                var outval = StructUtils.Clone(ent);
-                return Respond(200, outval, null);
-            }
-            else if (op.Name == "list")
-            {
-                var found = Matching(ctx2, op, entmap, ctx2.Reqmatch);
-                if (found == null)
-                {
-                    return Respond(404, null, new Dictionary<string, object?>
-                    {
-                        ["statusText"] = "Not found",
-                    });
-                }
-                foreach (var item in found)
-                {
-                    StructUtils.DelProp(item, "$KEY");
-                }
-                var outval = StructUtils.Clone(found);
-                return Respond(200, outval, null);
-            }
-            else if (op.Name == "update" || op.Name == "patch")
-            {
-                var found = Matching(ctx2, op, entmap, Record(ctx2));
-                var ent = StructUtils.GetElem(found, 0);
-                if (ent == null)
-                {
-                    // update miss: 404, never another record
-                    return Respond(404, null, new Dictionary<string, object?>
-                    {
-                        ["statusText"] = "Not found",
-                    });
-                }
-                if ("parts" == slotkind && body == null)
-                {
-                    return null;
-                }
-                if (ent is Dictionary<string, object?> && ctx2.Reqdata != null)
-                {
-                    TakeOver(ent, Record(ctx2));
-                }
-                StructUtils.DelProp(ent, "$KEY");
-                var outval = StructUtils.Clone(ent);
-                return "parts" == slotkind
-                    ? PartsAnswer(ctx2, op.Entity, StructUtils.GetProp(ent, "id"), _fetchdef,
-                        () => Respond(200, outval, null), body!)
-                    : Respond(200, outval, null);
-            }
-            else if (op.Name == "remove")
-            {
-                var found = Matching(ctx2, op, entmap, ctx2.Reqmatch);
-                var ent = StructUtils.GetElem(found, 0);
-                // Remove only the first matched entity. If nothing matches,
-                // succeed as a no-op rather than erroring. An action has an
-                // endpoint of its own, which leaves the record.
-                if (ent is Dictionary<string, object?> entm2 && ActionOf(ctx2.Point) == null)
-                {
-                    var id = StructUtils.GetProp(entm2, "id");
-                    StructUtils.DelProp(entmap, id);
-                }
-                return Respond(200, null, null);
-            }
-            else if (op.Name == "create")
-            {
-                if ("parts" == slotkind && body == null)
-                {
-                    return null;
-                }
-                _ = BuildArgs(ctx2, op, ctx2.Reqdata);
-                var id = SdkUtility.SentForm(SdkUtility.ParamValue(ctx2, ctx2.Point, "id"));
-                id ??= string.Format("{0:x4}{1:x4}{2:x4}{3:x4}",
-                    Random.Shared.Next(0x10000), Random.Shared.Next(0x10000),
-                    Random.Shared.Next(0x10000), Random.Shared.Next(0x10000));
-
-                var ent = StructUtils.Clone(Record(ctx2));
-                if (ActionOf(ctx2.Point) != null &&
-                    StructUtils.GetProp(entmap, id) is Dictionary<string, object?> stored)
-                {
-                    ent = TakeOver(stored, ent);
-                }
-                if (ent is Dictionary<string, object?> entm)
-                {
-                    entm["id"] = id;
-                    foreach (var idField in OwnIdFields(ctx2.Config, op.Entity))
-                    {
-                        if (StructUtils.GetProp(entm, idField) == null)
-                        {
-                            entm[idField] = id;
-                        }
-                    }
-                    StructUtils.SetProp(entmap, id, entm);
-                    StructUtils.DelProp(entm, "$KEY");
-                    var outval = StructUtils.Clone(entm);
-                    return "parts" == slotkind
-                        ? PartsAnswer(ctx2, op.Entity, id, _fetchdef, () => Respond(200, outval, null), body!)
-                        : Respond(200, outval, null);
-                }
-                return Respond(200, ent, null);
-            }
-
-            return Respond(404, null, new Dictionary<string, object?>
-            {
-                ["statusText"] = "Unknown operation",
-            });
-        }
-        FetcherFunc shared = (ctx2, _fullurl, fetchdef) =>
+        FetcherFunc shared = (ctx2, fullurl, fetchdef) =>
         {
             Dictionary<string, object?>? answered;
             lock (_lock)
             {
-                answered = Answer(ctx2, fetchdef, null);
+                answered = Serve(ctx2, fullurl, fetchdef, null);
             }
             if (answered != null)
             {
@@ -291,7 +119,7 @@ public class TestFeature : BaseFeature
             var body = BodyBytes(fetchdef.GetValueOrDefault("body"));
             lock (_lock)
             {
-                return Answer(ctx2, fetchdef, body);
+                return Serve(ctx2, fullurl, fetchdef, body);
             }
         };
 
@@ -302,6 +130,196 @@ public class TestFeature : BaseFeature
         var net = Helpers.ToMapAny(StructUtils.GetProp(options, "net"));
         ctx.Utility!.Fetcher = net == null ? shared : MakeNetsim(net, shared);
     }
+
+    // Answers null where it needs the request's body and was not given it.
+    private Dictionary<string, object?>? Serve(Context ctx, string url, Dictionary<string, object?> fetchdef, byte[]? body)
+    {
+        if (url.StartsWith(LinkOrigin, StringComparison.Ordinal) ||
+            SdkUtility.TransferOf(ctx, fetchdef)?.GetValueOrDefault("leg") is true)
+        {
+            return LinkAnswer(ctx, url, fetchdef, body);
+        }
+
+        var op = ctx.Op!;
+        var entmap = Mock.Records(op.Entity);
+        if (Far(ctx)?.Answer(this, ctx, fetchdef, body) is { } told)
+        {
+            return told.Answer;
+        }
+
+        var slotkind = SlotKind(ctx.Config, op.Entity, ctx.Point, op.Name);
+        if ("read" == slotkind || "write" == slotkind)
+        {
+            return SlotAnswer(ctx, op, entmap, fetchdef, slotkind, body);
+        }
+
+        if (op.Name == "load")
+        {
+            var found = Matching(ctx, op, entmap, ctx.Reqmatch);
+            var ent = StructUtils.GetElem(found, 0);
+            if (ent == null)
+            {
+                return Failed(ctx, 404, "Not found");
+            }
+            StructUtils.DelProp(ent, "$KEY");
+            var outval = StructUtils.Clone(ent);
+            return Answer(ctx, outval);
+        }
+        else if (op.Name == "list")
+        {
+            var found = Matching(ctx, op, entmap, ctx.Reqmatch);
+            if (found == null)
+            {
+                return Failed(ctx, 404, "Not found");
+            }
+            foreach (var item in found)
+            {
+                StructUtils.DelProp(item, "$KEY");
+            }
+            var outval = StructUtils.Clone(found);
+            return Answer(ctx, outval);
+        }
+        else if (op.Name == "update" || op.Name == "patch")
+        {
+            var found = Matching(ctx, op, entmap, Record(ctx));
+            var ent = StructUtils.GetElem(found, 0);
+            if (ent == null)
+            {
+                // update miss: 404, never another record
+                return Failed(ctx, 404, "Not found");
+            }
+            if ("parts" == slotkind && body == null)
+            {
+                return null;
+            }
+            if (ent is Dictionary<string, object?> && ctx.Reqdata != null)
+            {
+                TakeOver(ent, Record(ctx));
+            }
+            StructUtils.DelProp(ent, "$KEY");
+            var outval = StructUtils.Clone(ent);
+            return "parts" == slotkind
+                ? PartsAnswer(ctx, op.Entity, StructUtils.GetProp(ent, "id"), fetchdef,
+                    () => Answer(ctx, outval), body!)
+                : Answer(ctx, outval);
+        }
+        else if (op.Name == "remove")
+        {
+            var found = Matching(ctx, op, entmap, ctx.Reqmatch);
+            var ent = StructUtils.GetElem(found, 0);
+            // Remove only the first matched entity. If nothing matches,
+            // succeed as a no-op rather than erroring. An action has an
+            // endpoint of its own, which leaves the record.
+            if (ent is Dictionary<string, object?> entm2 && ActionOf(ctx.Point) == null)
+            {
+                var id = StructUtils.GetProp(entm2, "id");
+                StructUtils.DelProp(entmap, id);
+            }
+            return Mock.Respond(ctx, 200, null, null);
+        }
+        else if (op.Name == "create")
+        {
+            if ("parts" == slotkind && body == null)
+            {
+                return null;
+            }
+            _ = BuildArgs(ctx, op, ctx.Reqdata);
+            var id = SdkUtility.SentForm(SdkUtility.ParamValue(ctx, ctx.Point, "id"));
+            id ??= MintId();
+
+            var ent = StructUtils.Clone(Record(ctx));
+            if (ActionOf(ctx.Point) != null &&
+                StructUtils.GetProp(entmap, id) is Dictionary<string, object?> stored)
+            {
+                ent = TakeOver(stored, ent);
+            }
+            if (ent is Dictionary<string, object?> entm)
+            {
+                entm["id"] = id;
+                foreach (var idField in OwnIdFields(ctx.Config, op.Entity))
+                {
+                    if (StructUtils.GetProp(entm, idField) == null)
+                    {
+                        entm[idField] = id;
+                    }
+                }
+                Far(ctx)?.Opened(this, ctx, entm);
+                StructUtils.SetProp(entmap, id, entm);
+                StructUtils.DelProp(entm, "$KEY");
+                var outval = StructUtils.Clone(entm);
+                return "parts" == slotkind
+                    ? PartsAnswer(ctx, op.Entity, id, fetchdef, () => Answer(ctx, outval), body!)
+                    : Answer(ctx, outval);
+            }
+            return Mock.Respond(ctx, 200, ent, null);
+        }
+
+        return Failed(ctx, 404, "Unknown operation");
+    }
+
+    // THE MOCK HAS TO AGREE WITH THE MODEL. A point carrying
+    // `transform.res: `body.item`` describes an API that answers
+    // {"item": {...}}, and the response transform unwraps that key on
+    // the way back. Returning the bare payload means the transform
+    // unwraps a property that is not there and the caller gets
+    // nothing. Mirrors the go/ts/lua/php mocks.
+    private static object? Envelope(Context ctx, object? data)
+    {
+        if (data == null || ctx.Point == null) { return data; }
+        var tm = StructUtils.GetProp(ctx.Point, "transform");
+        var key = ItemEnvelopeKey(StructUtils.GetProp(tm, "res"));
+        if (key != null && data is System.Collections.IList items)
+        {
+            var wrapped = new List<object?>();
+            foreach (var item in items)
+            {
+                wrapped.Add(new Dictionary<string, object?> { [key] = item });
+            }
+            return wrapped;
+        }
+        if (StructUtils.GetProp(tm, "res") is not string spec) { return data; }
+        // Rebuild whatever nesting the transform unwraps. Multi-segment on purpose:
+        // GraphQL ops unwrap `body.data.<field>`, not just one envelope property.
+        if (!spec.StartsWith("`body.", StringComparison.Ordinal) || !spec.EndsWith('`') || spec.Length < 8)
+        {
+            return data;
+        }
+        var inner = spec.Substring(6, spec.Length - 7);
+        if (inner.Length == 0) { return data; }
+        var segs = inner.Split('.');
+        object? built = data;
+        for (var i = segs.Length - 1; 0 <= i; i--)
+        {
+            built = new Dictionary<string, object?> { [segs[i]] = built };
+        }
+        return built;
+    }
+
+    Dictionary<string, object?> IBinaryMock.Respond(Context ctx, int status, object? data,
+        Dictionary<string, object?>? extra)
+    {
+        var payload = Envelope(ctx, data);
+        var res = new Dictionary<string, object?>
+        {
+            ["status"] = status,
+            ["statusText"] = "OK",
+            ["json"] = (Func<object?>)(() => payload),
+            ["body"] = SdkUtility.StandIn,
+        };
+        foreach (var kv in extra ?? new Dictionary<string, object?>())
+        {
+            res[kv.Key] = kv.Value;
+        }
+        return res;
+    }
+
+    private Dictionary<string, object?> Failed(Context ctx, int status, string statusText) =>
+        Mock.Respond(ctx, status, null, new Dictionary<string, object?> { ["statusText"] = statusText });
+
+    // What an operation answers, with the links that its point hands out.
+    private Dictionary<string, object?> Answer(Context ctx, object? data) =>
+        Mock.Respond(ctx, 200, data, 0 == Items(StructUtils.GetProp(ctx.Point, "links")).Count ? null
+            : new Dictionary<string, object?> { ["headers"] = Mock.Linked(ctx, data) });
 
     // MakeNetsim wraps a transport with simulated network conditions: latency
     // (fixed or {min,max}), a budget of first-N failures (`failTimes` ->
@@ -379,6 +397,10 @@ public class TestFeature : BaseFeature
             return faults(ctx, inner(ctx, url, fetchdef), fetchdef);
         };
     }
+
+    private static string MintId() => string.Format("{0:x4}{1:x4}{2:x4}{3:x4}",
+        Random.Shared.Next(0x10000), Random.Shared.Next(0x10000),
+        Random.Shared.Next(0x10000), Random.Shared.Next(0x10000));
 
     // What a point moves: bytes out of a slot, bytes into one, or a multipart
     // body whose binary fields each fill a slot. An unnamed raw write is a
@@ -586,12 +608,13 @@ public class TestFeature : BaseFeature
     }
 
     // Slots described, never their bytes: `{ entity: { id: { slot: { size, type, etag } } } }`.
+    // A file at a URL that a caller gave is in none.
     public Dictionary<string, object?> Slots()
     {
         var outmap = new Dictionary<string, object?>();
         lock (_bytes)
         {
-            foreach (var kv in _bytes)
+            foreach (var kv in _bytes.Where(kv => "" != kv.Key.Entity))
             {
                 if (outmap.GetValueOrDefault(kv.Key.Entity) is not Dictionary<string, object?> ids)
                 {
@@ -638,7 +661,7 @@ public class TestFeature : BaseFeature
                             new StoredSlot
                             {
                                 Data = SeedBytes(plain != null ? plain.GetValueOrDefault("data") : slot.Value),
-                                Type = plain?.GetValueOrDefault("type") as string ?? "application/octet-stream",
+                                Type = plain?.GetValueOrDefault("type") as string ?? Octets,
                                 Untyped = plain?.GetValueOrDefault("type") is not string,
                                 Digest = plain?.GetValueOrDefault("digest") as string,
                             };
@@ -676,29 +699,17 @@ public class TestFeature : BaseFeature
     }
 
     private Dictionary<string, object?>? SlotAnswer(Context ctx, Operation op,
-        Dictionary<string, object?> entmap, Dictionary<string, object?> fetchdef, string way,
-        Func<int, object?, Dictionary<string, object?>?, Dictionary<string, object?>> respond, byte[]? data)
+        Dictionary<string, object?> entmap, Dictionary<string, object?> fetchdef, string way, byte[]? data)
     {
-        var notFound = new Dictionary<string, object?> { ["statusText"] = "Not found" };
         var ent = SlotRecord(ctx, op, entmap);
         if (ent == null)
         {
-            return respond(404, null, notFound);
+            return Failed(ctx, 404, "Not found");
         }
 
-        var slot = ActionOf(ctx.Point) ?? "";
-        var key = (op.Entity, Convert.ToString(StructUtils.GetProp(ent, "id"),
-            System.Globalization.CultureInfo.InvariantCulture) ?? "", slot);
+        var key = SlotKey(op.Entity, StructUtils.GetProp(ent, "id"), ActionOf(ctx.Point));
         var headers = fetchdef.GetValueOrDefault("headers");
-        StoredSlot? stored;
-        lock (_bytes)
-        {
-            stored = _bytes.GetValueOrDefault(key);
-            if (stored != null)
-            {
-                Tagged(stored);
-            }
-        }
+        var stored = Held(key);
 
         if ("write" == way)
         {
@@ -708,29 +719,47 @@ public class TestFeature : BaseFeature
             }
             if (Precondition(stored, headers, false) != null)
             {
-                return respond(412, null, new Dictionary<string, object?> { ["statusText"] = "Precondition Failed" });
+                return Failed(ctx, 412, "Precondition Failed");
             }
             if (!DigestHolds(Header(headers, "repr-digest"), data))
             {
-                return respond(400, null, new Dictionary<string, object?> { ["statusText"] = "Digest Mismatch" });
+                return Failed(ctx, 400, "Digest Mismatch");
             }
             var type = Header(headers, "content-type").Trim();
-            stored = Tagged(new StoredSlot { Data = data, Type = type == "" ? "application/octet-stream" : type });
-            lock (_bytes)
-            {
-                _bytes[key] = stored;
-            }
+            stored = Keep(key, new StoredSlot { Data = data, Type = type == "" ? Octets : type });
             ExplainSlot(ctx, stored);
-            return respond(200, StructUtils.Clone(ent), new Dictionary<string, object?>
+            return Mock.Respond(ctx, 200, StructUtils.Clone(ent), new Dictionary<string, object?>
             {
                 ["headers"] = new Dictionary<string, object?> { ["etag"] = stored.Etag },
             });
         }
 
-        if (stored == null)
+        return stored == null ? Failed(ctx, 404, "Not found") : ReadAnswer(ctx, stored, headers,
+            StructUtils.GetProp(StructUtils.GetProp(ctx.Point, "response"), "media"));
+    }
+
+    private static (string Entity, string Id, string Slot) SlotKey(string entity, object? id, string? slot) =>
+        (entity, Convert.ToString(id, System.Globalization.CultureInfo.InvariantCulture) ?? "", slot ?? "");
+
+    private StoredSlot? Held((string, string, string) key)
+    {
+        lock (_bytes)
         {
-            return respond(404, null, notFound);
+            return _bytes.TryGetValue(key, out var stored) ? Tagged(stored) : null;
         }
+    }
+
+    private StoredSlot Keep((string, string, string) key, StoredSlot stored)
+    {
+        lock (_bytes)
+        {
+            return _bytes[key] = Tagged(stored);
+        }
+    }
+
+    // A stored slot, whole or a range of it, as the request's conditions ask.
+    private static Dictionary<string, object?> ReadAnswer(Context ctx, StoredSlot stored, object? headers, object? media)
+    {
         ExplainSlot(ctx, stored);
 
         var size = stored.Data.LongLength;
@@ -749,10 +778,8 @@ public class TestFeature : BaseFeature
             ["etag"] = stored.Etag,
             ["accept-ranges"] = "bytes",
             ["repr-digest"] = stored.Digest,
-            // A seed with no type is served as the type the point declares.
-            ["content-type"] = stored.Untyped &&
-                StructUtils.GetProp(StructUtils.GetProp(ctx.Point, "response"), "media") is string declared
-                ? declared : stored.Type,
+            // What has no type is served as the one the model declares.
+            ["content-type"] = stored.Untyped && media is string declared ? declared : stored.Type,
         };
         var ifRange = Header(headers, "if-range").Trim();
         var range = ifRange == "" || ifRange == stored.Etag ? RangeOf(Header(headers, "range"), size) : null;
@@ -770,6 +797,248 @@ public class TestFeature : BaseFeature
         }
         tags["content-length"] = size.ToString(System.Globalization.CultureInfo.InvariantCulture);
         return BytesAnswer(200, "OK", tags, (byte[])stored.Data.Clone());
+    }
+
+    Dictionary<string, object?> IBinaryMock.Records(string entity)
+    {
+        // A record created for an entity nothing seeded is kept for the next call.
+        if (Helpers.ToMapAny(StructUtils.GetProp(_records, entity)) is not { } records)
+        {
+            _records[entity] = records = new Dictionary<string, object?>();
+        }
+        return records;
+    }
+
+    Dictionary<string, List<Dictionary<string, object?>>?> IBinaryMock.Parts => _parts;
+
+    void IBinaryMock.Store(string entity, object? id, string slot, byte[] data) =>
+        Keep(SlotKey(entity, id, slot), new StoredSlot { Data = data, Untyped = true });
+
+    // The far end of uploads in parts, where this SDK has their plugin.
+    private static IPartsFar? Far(Context ctx) => ctx.Client?._binary?.PartsFar;
+
+    private static long Now() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+    // Puts a link into the record, or its headers, for each slot the point names,
+    // and with one to write by what its form and its completion take. An action's
+    // is always new. Any other record keeps the one it states, and has none for
+    // a slot that holds nothing to read.
+    Dictionary<string, object?> IBinaryMock.Linked(Context ctx, object? answer)
+    {
+        var headers = new Dictionary<string, object?>();
+        foreach (var record in answer as List<object?> ?? new List<object?> { answer })
+        {
+            void Put(string path, object? value)
+            {
+                if (path.StartsWith("header:", StringComparison.Ordinal))
+                {
+                    headers[path.Substring(7).ToLowerInvariant()] = SdkUtility.WireText(value);
+                }
+                else
+                {
+                    StructUtils.SetPath(record, path, value);
+                }
+            }
+            bool Lacks(string path) => StructUtils.GetPath(record, path) == null;
+
+            foreach (var fact in Items(StructUtils.GetProp(ctx.Point, "links")))
+            {
+                string? Said(string name) => StructUtils.GetProp(fact, name) as string;
+                var (url, dir, session) = (Said("url")!, Said("dir")!, Said("session"));
+                var key = SlotKey(ctx.Op!.Entity, StructUtils.GetProp(record, "id"), Said("slot"));
+                if ((session != null && ("write" != dir || ctx.Client!._binary?.Spoken(session) == null)) ||
+                    (ActionOf(ctx.Point) == null && (!Lacks(url) || ("read" == dir && Held(key) == null))))
+                {
+                    continue;
+                }
+                var at = Now() + LinkLasts;
+                Put(url, Minted(key, session ?? dir, at, session == null ? "" : MintId()));
+                if (Said("expires") is { } expires)
+                {
+                    Put(expires, EndStated(expires, TypeOf(ctx, expires), at));
+                }
+                if (Said("fields") is { } fields)
+                {
+                    Put(fields, new Dictionary<string, object?> { ["key"] = MintId() });
+                }
+                var takes = StructUtils.GetPath(fact, "complete.fields") as Dictionary<string, object?>;
+                foreach (var path in (takes?.Values.OfType<string>() ?? Array.Empty<string>()).Where(Lacks))
+                {
+                    Put(path, MintId());
+                }
+            }
+        }
+        return headers;
+    }
+
+    private static object? TypeOf(Context ctx, string name) =>
+        Items(StructUtils.GetPath(ctx.Config, StructUtils.Jt("entity", ctx.Op!.Entity, "fields")))
+            .Where(field => name.Equals(StructUtils.GetProp(field, "name")))
+            .Select(field => StructUtils.GetProp(field, "type")).FirstOrDefault();
+
+    // When a link ends, as an answer states it there: how many seconds are left
+    // where the name says so, else a time, as a number where the field holds one.
+    private static object EndStated(string path, object? type, long at)
+    {
+        if (new[] { "in", "seconds", "ttl" }.Any(end => path.EndsWith(end, StringComparison.OrdinalIgnoreCase)))
+        {
+            return (at - Now() + 999) / 1000;
+        }
+        return type is string named && (named.Contains("NUMBER") || named.Contains("INTEGER"))
+            ? at / 1000 : SdkUtility.TimeText(at);
+    }
+
+    // The link to a slot, for a direction or a kind of upload session, until a
+    // time: signed, as storage signs one. Each session has a name of its own.
+    private string Minted((string Entity, string Id, string Slot) key, string use, long at, string upload)
+    {
+        var path = "/" + string.Join("/", new[] { key.Entity, key.Id, key.Slot }.Select(Uri.EscapeDataString));
+        var sum = System.Security.Cryptography.SHA256.HashData(
+            Encoding.UTF8.GetBytes(string.Join(" ", _secret, use, path, SdkUtility.WireText(at), upload)));
+        return LinkOrigin + path + "?" + ("" == upload ? "" : "upload=" + upload + "&") + "expires=" +
+            SdkUtility.WireText(at) + "&signature=" + Convert.ToHexString(sum, 0, 16).ToLowerInvariant();
+    }
+
+    // The slot that a link of the mock's names, when it ends, and its session.
+    private static ((string, string, string) Key, long Ends, string Upload) Minting(string url)
+    {
+        var (at, query) = (url.Split('?')[0].Split('/'), url.Split('?').ElementAtOrDefault(1) ?? "");
+        string Asked(string name) => query.Split('&').Select(pair => pair.Split('=', 2))
+            .FirstOrDefault(pair => 2 == pair.Length && name == pair[0])?[1] ?? "";
+        var key = at.Skip(3).Select(Uri.UnescapeDataString).ToList();
+        _ = long.TryParse(Asked("expires"), System.Globalization.NumberStyles.None,
+            System.Globalization.CultureInfo.InvariantCulture, out var ends);
+        return (3 == key.Count ? (key[0], key[1], key[2]) : ("", "", ""), ends, Asked("upload"));
+    }
+
+    // What storage beside the API answers at a link: a minted one for the slot
+    // it was signed for, one that an answer held for the slot of its call, and
+    // one that the caller gave for what was put there.
+    private Dictionary<string, object?>? LinkAnswer(Context ctx, string url, Dictionary<string, object?> fetchdef,
+        byte[]? body)
+    {
+        var transfer = SdkUtility.TransferOf(ctx, fetchdef);
+        var fact = transfer?.GetValueOrDefault("link");
+        if (StructUtils.GetProp(fact, "session") is string session)
+        {
+            return SessionAnswer(ctx, url, fetchdef, session, transfer!.GetValueOrDefault("size") as long?, body);
+        }
+        var writes = !"GET".Equals(fetchdef.GetValueOrDefault("method") ?? "GET");
+        var key = ctx.Entity == null ? ("", url, "") : SlotKey(ctx.Op!.Entity,
+            StructUtils.GetProp(ctx.Result?.Resdata ?? ctx.Entity.HeldData(), "id"), StructUtils.GetProp(fact, "slot") as string);
+        if (url.StartsWith(LinkOrigin, StringComparison.Ordinal))
+        {
+            (key, var ends, _) = Minting(url);
+            if (url != Minted(key, writes ? "write" : "read", ends, ""))
+            {
+                return TextAnswer(403, "Forbidden", "The signature does not match.");
+            }
+            if (ends <= Now())
+            {
+                return TextAnswer(403, "Forbidden", "The link has expired.");
+            }
+        }
+        if (writes)
+        {
+            return body == null ? null : LinkTakes(ctx, key, StructUtils.GetPath(fact, "send.file") as string, fetchdef, body);
+        }
+        return Held(key) is not { } stored ? TextAnswer(404, "Not found", "The link names no file.")
+            : ReadAnswer(ctx, stored, fetchdef.GetValueOrDefault("headers"), StructUtils.GetProp(fact, "media"));
+    }
+
+    // What the far end of an upload session answers, at a URL that the mock handed
+    // out for one: the plugin of its dialect reads the request and words the answer.
+    // The slot gets its file once the whole size is here.
+    private Dictionary<string, object?>? SessionAnswer(Context ctx, string url, Dictionary<string, object?> fetchdef,
+        string dialect, long? size, byte[]? body)
+    {
+        var far = ctx.Client!._binary!.Spoken(dialect)!;
+        var (key, ends, named) = Minting(url);
+        var upload = _uploads.TryGetValue(url, out var opened) ? opened : new HeldUpload();
+        if (upload == null || "" == named || ends <= Now() || url != Minted(key, dialect, ends, named))
+        {
+            return TextAnswer(404, "Not found", "The URL names no upload session.");
+        }
+
+        var sent = Helpers.ToMapAny(fetchdef.GetValueOrDefault("headers")) ?? new Dictionary<string, object?>();
+        var asked = far.Asked(fetchdef.GetValueOrDefault("method") as string ?? "GET",
+            sent.ToDictionary(kv => kv.Key.ToLowerInvariant(), kv => SdkUtility.WireText(kv.Value)))!;
+        var append = "append" == asked.Phase;
+        if (append && !upload.Complete && body == null)
+        {
+            return null;
+        }
+        _uploads[url] = "abandon" == asked.Phase ? null : upload;
+        if (append && !upload.Complete)
+        {
+            if (asked.Offset != upload.Size)
+            {
+                return TextAnswer(409, "Conflict", "The session holds " + upload.Size + " bytes.");
+            }
+            upload.Data.Write(body!);
+            upload.Size += body!.Length;
+        }
+        if (!upload.Complete && size == upload.Size && (append || !far.Signals))
+        {
+            upload.Complete = true;
+            Keep(key, new StoredSlot { Data = upload.Data.ToArray(), Untyped = true });
+            upload.Data = new MemoryStream();
+        }
+
+        var (entity, id, _) = key;
+        var answer = far.Answer(new FarHeld(asked.Phase, upload.Size, size, upload.Complete, SdkUtility.TimeText(ends),
+            StructUtils.Clone(Mock.Records(entity).GetValueOrDefault(id))));
+        var headers = new Dictionary<string, object?>();
+        if (answer.Json != null)
+        {
+            headers["content-type"] = "application/json";
+        }
+        foreach (var kv in answer.Headers ?? new Dictionary<string, object?>())
+        {
+            headers[kv.Key] = kv.Value;
+        }
+        var told = BytesAnswer(answer.Status, "", headers,
+            answer.Json == null ? null : Encoding.UTF8.GetBytes(StructUtils.Jsonify(answer.Json)));
+        told["json"] = (Func<object?>)(() => answer.Json);
+        return told;
+    }
+
+    private static Dictionary<string, object?> TextAnswer(int status, string statusText, string text) =>
+        BytesAnswer(status, statusText, new Dictionary<string, object?> { ["content-type"] = "text/plain" },
+            Encoding.UTF8.GetBytes(text));
+
+    SentFile? IBinaryMock.Sent(Dictionary<string, object?> fetchdef, byte[] body, string? field)
+    {
+        var sent = Header(fetchdef.GetValueOrDefault("headers"), "content-type").Trim();
+        var (data, type) = ((byte[]?)body, (string?)sent);
+        if (sent.StartsWith("multipart/form-data", StringComparison.OrdinalIgnoreCase))
+        {
+            var named = string.IsNullOrEmpty(field) ? "file" : field;
+            (_, type, data) = MultipartParts(body, sent)?.Find(part => named == part.Name) ?? default;
+        }
+        type = string.IsNullOrEmpty(type) ? Octets : type;
+        return data == null ? null : new SentFile(data, type, Tagged(new StoredSlot { Data = data }).Etag!);
+    }
+
+    // Keeps the file that a write at a link carries, or the part of one.
+    private Dictionary<string, object?> LinkTakes(Context ctx, (string, string, string) key, string? field,
+        Dictionary<string, object?> fetchdef, byte[] body)
+    {
+        if (Mock.Sent(fetchdef, body, field) is not { } file)
+        {
+            return TextAnswer(400, "Bad Request", "The form holds no file.");
+        }
+        var headers = new Dictionary<string, object?> { ["etag"] = file.Etag };
+        if (Far(ctx)?.Takes(this, ctx, file) is not { } taken)
+        {
+            Keep(key, new StoredSlot { Data = file.Data, Type = file.Type });
+            return BytesAnswer(200, "OK", headers, null);
+        }
+        foreach (var kv in taken)
+        {
+            headers[kv.Key] = kv.Value;
+        }
+        return BytesAnswer(200, "OK", headers, null);
     }
 
     // The parts of a multipart body: name, the declared content type, the bytes.
@@ -831,27 +1100,17 @@ public class TestFeature : BaseFeature
         var parts = MultipartParts(body, Header(fetchdef.GetValueOrDefault("headers"), "content-type"));
         if (parts == null)
         {
-            return new Dictionary<string, object?>
-            {
-                ["status"] = 400,
-                ["statusText"] = "Bad Request",
-                ["body"] = "not-used",
-                ["json"] = (Func<object?>)(() => null),
-            };
+            return Failed(ctx, 400, "Bad Request");
         }
-        var idText = Convert.ToString(id, System.Globalization.CultureInfo.InvariantCulture) ?? "";
         foreach (var part in parts)
         {
             if (binary.Contains(part.Name))
             {
-                lock (_bytes)
+                Keep(SlotKey(entity, id, part.Name), new StoredSlot
                 {
-                    _bytes[(entity, idText, part.Name)] = Tagged(new StoredSlot
-                    {
-                        Data = part.Data,
-                        Type = string.IsNullOrEmpty(part.Type) ? "application/octet-stream" : part.Type,
-                    });
-                }
+                    Data = part.Data,
+                    Type = string.IsNullOrEmpty(part.Type) ? Octets : part.Type,
+                });
             }
         }
         return answer();

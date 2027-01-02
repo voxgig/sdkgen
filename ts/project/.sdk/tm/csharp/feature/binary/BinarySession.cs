@@ -93,12 +93,12 @@ internal sealed class BinarySessions
     private const string PartsPlugin = "session-parts";
 
     // What the path of a value holds before a name, where the value is a header's.
-    private const string Header = "header:";
+    internal const string Header = "header:";
 
     // The least a server may hold an append to while more than that is left.
     private const long AppendFloor = 1024;
 
-    internal static readonly Regex DigestForm = new("^[A-Za-z0-9+/]{43}=$");
+    internal static readonly Regex DigestForm = new("^[A-Za-z0-9+/]{43}=\\z");
 
     // The codes of what the SDK itself refuses, which no second try mends.
     private static readonly Regex RefusalCode = new("^(?:binary|cost|fetch|hmac|spec|url)_");
@@ -386,8 +386,7 @@ internal sealed class BinarySessions
     {
         var ctx = entity.SessionContext();
         ProjectNameError Invalid(string why) => ctx.MakeError("binary_resume_invalid", "The resume token " + why + ".");
-        if (given is not IDictionary<string, object?> map ||
-            new Dictionary<string, object?>(map) is not { } token || !TokenKind.Equals(token.GetValueOrDefault("binary$")))
+        if (SdkUtility.NameMap(given) is not { } token || !TokenKind.Equals(token.GetValueOrDefault("binary$")))
         {
             throw Invalid("is not an upload session's");
         }
@@ -400,8 +399,7 @@ internal sealed class BinarySessions
         {
             throw Invalid("is for another entity or dialect");
         }
-        if (token.GetValueOrDefault("match") is not IDictionary<string, object?> match ||
-            !match.Values.All(Scalar))
+        if (token.GetValueOrDefault("match") is not Dictionary<string, object?> match || !match.Values.All(Scalar))
         {
             throw Invalid("names no record");
         }
@@ -480,7 +478,7 @@ internal sealed class BinarySessions
         var state = StateOf(entity, def, "Send()");
         Origins(ctx, state);
 
-        var src = source as BinarySourceBase ?? SdkUtility.AsSource(source);
+        var src = SdkUtility.AsSource(source);
         if (src == null)
         {
             throw ctx.MakeError("binary_source_refused", "Send() takes bytes, a string or a source built " +

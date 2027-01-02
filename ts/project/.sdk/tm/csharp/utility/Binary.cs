@@ -35,9 +35,9 @@ public static partial class SdkUtility
     }
 
     // What a write takes as a source: a value read piece by piece is none.
-    internal static BinarySource? AsSource(object? value)
+    internal static BinarySourceBase? AsSource(object? value)
     {
-        return value is BinarySource source ? source
+        return value is BinarySourceBase source ? source
             : value is string || IsBytes(value) ? BinarySource.Bytes(ToBytes(value)) : null;
     }
 

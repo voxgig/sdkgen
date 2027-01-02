@@ -59,11 +59,21 @@ public static partial class SdkUtility
             "text/event-stream" == Essence(Response.HeaderValue(headers, "content-type"));
     }
 
-    // A time in UTC to the millisecond, as an answer states one.
+    // The days of a calendar are the same every 400 years.
+    private const long CalendarMs = 146097L * 86400000;
+
+    private static readonly long LastMs = DateTimeOffset.MaxValue.ToUnixTimeMilliseconds();
+
+    // A time in UTC to the millisecond, as an answer states one. A year past
+    // 9999, which no DateTimeOffset holds, has a sign and six digits.
     internal static string TimeText(long at)
     {
-        return DateTimeOffset.FromUnixTimeMilliseconds(at)
-            .ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
+        var cycles = at <= LastMs ? 0 : (at - LastMs - 1) / CalendarMs + 1;
+        var time = DateTimeOffset.FromUnixTimeMilliseconds(at - cycles * CalendarMs);
+        var year = time.Year + 400 * cycles;
+        return (9999 < year ? "+" + year.ToString("D6", CultureInfo.InvariantCulture)
+            : year.ToString("D4", CultureInfo.InvariantCulture)) +
+            time.ToString("-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
     }
 
     private static readonly Regex ImfFixdate = new(
@@ -224,9 +234,11 @@ public static partial class SdkUtility
     // Stream, or enumerable of byte arrays, can be read once, so it is read
     // here, within maxBuffer, before the first attempt, and a retry sends the
     // same bytes again. A source's stream is never buffered.
-    internal static object? RawBodyOf(Context ctx, Dictionary<string, object?>? sources)
+    internal static object? RawBodyOf(Context ctx, Dictionary<string, object?>? sources) =>
+        RawContent(ctx, sources?.GetValueOrDefault(RawBody), ctx.Ctrl.Signal ?? CancellationToken.None);
+
+    internal static object? RawContent(Context ctx, object? body, CancellationToken signal)
     {
-        var body = sources != null && sources.TryGetValue(RawBody, out var found) ? found : null;
         if (body is BinarySource source)
         {
             return source.Data;
@@ -238,7 +250,7 @@ public static partial class SdkUtility
         if (body is Stream || body is IEnumerable<byte[]>)
         {
             var max = MaxBuffer(ctx);
-            return ReadWithin(ctx, body, max) ?? throw ctx.MakeError("binary_too_large",
+            return ReadWithin(ctx, body, max, signal) ?? throw ctx.MakeError("binary_too_large",
                 "A stream given as the body is read into memory before it is sent, and this one " +
                 "is longer than " + SdkOption.Path("limit.buffer") + " (" + max + " bytes): " +
                 "send it as BinarySource.Stream(...), " +
@@ -258,9 +270,9 @@ public static partial class SdkUtility
 
     // Once the call's signal is cancelled the read fails, however long the
     // stream stalls: nothing waits for it, nor for the dispose that ends it.
-    private static byte[]? ReadWithin(Context ctx, object body, long max)
+    private static byte[]? ReadWithin(Context ctx, object body, long max, CancellationToken signal)
     {
-        if (ctx.Ctrl.Signal is not { CanBeCanceled: true } signal)
+        if (!signal.CanBeCanceled)
         {
             return ReadWithin(body, max);
         }

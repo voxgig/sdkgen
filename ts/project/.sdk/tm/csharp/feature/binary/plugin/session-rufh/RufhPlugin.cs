@@ -10,7 +10,7 @@ using ProjectNameSdk.Util;
 
 namespace ProjectNameSdk.Feature;
 
-public sealed class BinarySessionRufhPlugin : IBinarySessionDialect
+public sealed class BinarySessionRufhPlugin : IBinarySessionDialect, IBinaryLinkDialect
 {
     public static readonly BinarySessionRufhPlugin Instance = new();
 
@@ -64,6 +64,34 @@ public sealed class BinarySessionRufhPlugin : IBinarySessionDialect
     {
         var text = BareItem(headers, "upload-complete");
         return "?1" == text ? true : "?0" == text ? false : null;
+    }
+
+    BinaryAsked IBinaryLinkDialect.Offset(long? size) => new("HEAD", OffsetHeaders());
+
+    BinaryAsked IBinaryLinkDialect.Append(long offset, long length, long? size, bool last) =>
+        new("PATCH", AppendHeaders(offset, length, last));
+
+    BinaryAsked IBinaryLinkDialect.Abandon() => new("DELETE", OffsetHeaders());
+
+    BinaryTold IBinaryLinkDialect.Told(BinaryAnswer answer) => new(OffsetOf(answer.Headers), SizeOf(answer.Headers),
+        LimitOf(answer.Headers), CompleteOf(answer.Headers));
+
+    FarAsked ISessionFar.Asked(string method, Dictionary<string, string> headers) => "PATCH" == method
+        ? new("append", OffsetOf(SdkUtility.HeaderMap(headers)!).Value ?? -1) : new("HEAD" == method ? "offset" : "abandon");
+
+    FarAnswer ISessionFar.Answer(FarHeld held)
+    {
+        var headers = new Dictionary<string, object?> { ["upload-draft-interop-version"] = InteropVersion };
+        if ("abandon" != held.Phase)
+        {
+            headers["upload-offset"] = held.Offset.ToString(CultureInfo.InvariantCulture);
+            headers["upload-complete"] = held.Complete ? "?1" : "?0";
+        }
+        if ("offset" == held.Phase && held.Size is { } size)
+        {
+            headers["upload-length"] = size.ToString(CultureInfo.InvariantCulture);
+        }
+        return new FarAnswer("append" == held.Phase && held.Complete ? 200 : 204, headers);
     }
 
     // A header's value without the parameters a structured field may carry.

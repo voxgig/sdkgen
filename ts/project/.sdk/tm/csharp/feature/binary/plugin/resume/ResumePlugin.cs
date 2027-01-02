@@ -30,7 +30,7 @@ public sealed class BinaryResumePlugin : IBinaryResumePlugin
     };
 
     private static readonly Regex StrongTag = new("^\"[^\"]*\"$");
-    private static readonly Regex Sha256Value = new("^[A-Za-z0-9+/]{43}=$");
+    private static readonly Regex Sha256Value = new(@"^[A-Za-z0-9+/]{43}=\z");
 
     // Only a strong validator names one version of a file.
     internal static bool Strong(object? etag) => etag is string tag && StrongTag.IsMatch(tag.Trim());
@@ -82,7 +82,7 @@ public sealed class BinaryResumePlugin : IBinaryResumePlugin
     // A token the caller kept, checked against the call that would use it.
     public Dictionary<string, object?> Check(Context ctx, object? given, BinaryCall call)
     {
-        if (given is not Dictionary<string, object?> token || !"resume".Equals(token.GetValueOrDefault("binary$")))
+        if (SdkUtility.NameMap(given) is not { } token || !"resume".Equals(token.GetValueOrDefault("binary$")))
         {
             throw Invalid(ctx, "it is not a resume token");
         }

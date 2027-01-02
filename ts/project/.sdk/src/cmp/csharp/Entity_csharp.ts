@@ -33,8 +33,9 @@ const Entity = cmp(function Entity(props: any) {
 
   const ff = Path.normalize(__dirname + '/../../../src/cmp/csharp/fragment/')
 
-  const binarySlot = binarySlotSource(model.const.Name, cls, entitySlots(entity, linkedSlotOptions(model, target)))
-  const session = entitySession(entity)
+  const slotOptions = linkedSlotOptions(model, target)
+  const binarySlot = binarySlotSource(model.const.Name, cls, entitySlots(entity, slotOptions))
+  const session = entitySession(entity, slotOptions)
 
   Folder({ name: 'entity' }, () => {
 
@@ -80,7 +81,7 @@ const Entity = cmp(function Entity(props: any) {
 `),
 
           '#SessionDriver': ({ indent }: any) => null == session ? undefined :
-            Content({ indent }, sessionDriver(entity, session, cls)),
+            Content({ indent }, sessionDriver(model.const.Name, entity, session, cls, entityColl)),
 
           ...opfrags,
         }
@@ -94,20 +95,29 @@ const Entity = cmp(function Entity(props: any) {
 
 // An upload session: the entity's own Send(), Token() and Resume(), each the
 // binary feature's, which a session entity reaches through IBinarySession.
-function sessionDriver(entity: any, session: any, cls: string): string {
+function sessionDriver(Name: string, entity: any, session: any, cls: string, entityColl: any): string {
   const lit = (v: any) => JSON.stringify(String(v))
   const inactive = 'Entity "' + entity.name + '" is an upload session: Send(), Token() and Resume() ' +
     'need the binary feature.'
+  const parts = 'parts' === session.dialect
+  const classOf = (op: any) => entityClassName({ name: op.entity, Name: op.accessor }, entityColl)
+  // The class of the record that completes an upload in parts, which Send() answers.
+  const sentCls = null == session.complete?.entity ? cls : classOf(session.complete)
+  // The other entities whose operations the upload runs.
+  const others = Object.fromEntries([session.part, session.complete, session.held]
+    .filter((op) => null != op?.entity).map((op: any) => [op.entity, classOf(op)]))
   return `private static readonly BinarySessionDef BinarySession =
-    new(${lit(session.dialect)}, ${lit(session.append)}, ${lit(session.offset)});
+    new(${(parts ? [session.dialect] : [session.dialect, session.append, session.offset]).map(lit).join(', ')});
 
-// Moves a whole source through the entity's own operations, from the offset
-// the server holds; resolves to the entity.
-public ${cls} Send(object? source, Dictionary<string, object?>? opts = null,
+${parts ?
+`// An upload in parts: Send() moves a whole source in numbered parts, each by an
+// operation of the API, and then completes the upload.` :
+`// Moves a whole source through the entity's own operations, from the offset
+// the server holds; resolves to the entity.`}
+public ${sentCls} Send(object? source, Dictionary<string, object?>? opts = null,
     Dictionary<string, object?>? ctrl = null)
 {
-    SessionDriver().Send(source, opts, ctrl);
-    return this;
+    return (${sentCls})SessionDriver().Send(source, opts, ctrl);
 }
 
 // What resumes this session in another process: plain data, and a capability.
@@ -125,7 +135,12 @@ IEntity IBinarySession.Send(object? source, Dictionary<string, object?>? opts,
     Dictionary<string, object?>? ctrl) => Send(source, opts, ctrl);
 
 IEntity IBinarySession.Resume(object? token) => Resume(token);
-
+${0 === Object.keys(others).length ? '' : `
+${Name}EntityBase? IBinarySession.SessionEntity(string name) => name switch
+{
+${Object.keys(others).sort().map((name) => '    ' + lit(name) + ' => new ' + others[name] + '(client),\n').join('')}    _ => null,
+};
+`}
 private IBinarySessionDriver SessionDriver()
 {
     return client._binary?.Session(this, BinarySession) ??
@@ -165,8 +180,18 @@ function binarySlotSource(Name: string, cls: string, slots: any[]): string | und
   if (0 === slots.length) return undefined
 
   const lit = (v: any) => null == v ? 'null' : JSON.stringify(String(v))
+  const links = (link: any) => `new Dictionary<string, ${Name}BinaryLink>
+            {
+${Object.keys(link).sort().map((way) => `                [${lit(way)}] = new(` +
+    [lit(link[way].op), lit(link[way].action), ...(null == link[way].session ? [] :
+      ['new[] { ' + link[way].session.map(lit).join(', ') + ' }'])].join(', ') + '),').join('\n')}
+            }`
   const table = slots.map((slot: any) => `        [${lit(slot.name)}] = new ${Name}BinarySlot(` +
-    `${lit(slot.action)}, ${lit(slot.read)}, ${lit(slot.write)}),`).join('\n')
+    `${lit(slot.action)}, ${lit(slot.read)}, ${lit(slot.write)})` +
+    (null == (slot.max ?? slot.link) ? '' : `
+        {
+${null == slot.max ? '' : `            Max = ${slot.max},\n`}${null == slot.link ? '' : `            Link = ${links(slot.link)},\n`}        }`) +
+    ',').join('\n')
 
   const named = slots.map((slot: any) => slot.name).filter((name: string) => '' !== name)
   const idents = slotConsts(slots)

@@ -46,7 +46,7 @@ public partial class BinaryTest
     private static Dictionary<string, object?> Sub(Dictionary<string, object?> node, string key) =>
         node.GetValueOrDefault(key) as Dictionary<string, object?> ?? new Dictionary<string, object?>();
 
-    private static List<Dictionary<string, object?>> EntityPoints(string entity, string opname) =>
+    internal static List<Dictionary<string, object?>> EntityPoints(string entity, string opname) =>
         (Sub(Sub(Sub(Sub(SdkConfig.SharedConfig(), "entity"), entity), "op"), opname)
             .GetValueOrDefault("points") as List<object?> ?? new List<object?>())
             .OfType<Dictionary<string, object?>>().ToList();
@@ -96,7 +96,7 @@ public partial class BinaryTest
 
     // What a slot's entity holds: what the endpoint requires, less each transfer header, and
     // less any other header sent by itself where the endpoint is its operation's only one.
-    private static Dictionary<string, object?> HeldBy(Slot slot)
+    internal static Dictionary<string, object?> HeldBy(Slot slot)
     {
         var match = Params(slot.Point);
         var sent = 1 == EntityPoints(slot.Entity, slot.Op).Count ? SetHeaders : TransferHeaders;

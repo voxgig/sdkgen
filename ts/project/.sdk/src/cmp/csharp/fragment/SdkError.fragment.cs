@@ -83,6 +83,10 @@ public class ProjectNameError : Exception
         {
             record["resume"] = Resume;
         }
+        if (Timeout != null)
+        {
+            record["timeout"] = Timeout;
+        }
         return record;
     }
 

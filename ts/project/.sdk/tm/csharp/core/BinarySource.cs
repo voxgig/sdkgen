@@ -462,6 +462,9 @@ public sealed record BinaryCall(IEntity? Entity, Context Ctx, string Slot, strin
     Dictionary<string, object?> Select,
     Func<Dictionary<string, object?>, Dictionary<string, object?>, object?> Run)
 {
+    // The operation that the call runs.
+    internal string Op { get; init; } = "";
+
     // The file at a link of the caller's own, in place of an entity.
     internal IBinaryFar? Far { get; init; }
 
@@ -542,7 +545,7 @@ public interface IBinaryFar
 
 // What the model says of an upload session entity: its dialect, and the
 // operations that append to it and read its offset.
-public sealed record BinarySessionDef(string Dialect, string Append, string Offset);
+public sealed record BinarySessionDef(string Dialect, string Append = "", string Offset = "");
 
 public interface IBinarySessionDriver
 {

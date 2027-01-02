@@ -1096,7 +1096,7 @@ public static class TestRunner
     private static readonly Lazy<Dictionary<string, object?>> Started =
         new(() => ProjectNameSDK.TestSDK(null, null).Options());
 
-    private static bool TurnedOn(Dictionary<string, object?> opts, string name)
+    internal static bool TurnedOn(Dictionary<string, object?> opts, string name)
     {
         var path = PathOf("feature." + name + ".active");
         return (SdkOption.Walk(opts, path) ?? SdkOption.Walk(Started.Value, path)) is true;
