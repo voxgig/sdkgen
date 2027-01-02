@@ -54,6 +54,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
@@ -908,6 +914,160 @@ public class SecretsFeatureTest {
 
     driveEntityOp(client, wire);
     credentialIs(wire.api().get(0).auth, "RECOVERED01");
+  }
+
+  // Makes a call on a thread of its own, or on a worker of a pool, as a
+  // parallel stream does. A lookup of the chain leaves only the second.
+  static Thread calling(boolean pooled, Runnable call) throws InterruptedException {
+    if (!pooled) {
+      Thread thread = new Thread(call);
+      thread.start();
+      return thread;
+    }
+    ForkJoinPool pool = new ForkJoinPool(1);
+    AtomicReference<Thread> worker = new AtomicReference<>();
+    CountDownLatch begun = new CountDownLatch(1);
+    pool.execute(() -> {
+      worker.set(Thread.currentThread());
+      begun.countDown();
+      try {
+        call.run();
+      }
+      finally {
+        pool.shutdown();
+      }
+    });
+    assertTrue(begun.await(10, TimeUnit.SECONDS), "the pool never ran the call");
+    return worker.get();
+  }
+
+  // A provider that hangs, as a child process can, ends with the call that
+  // asked it once that call's thread is interrupted. The next call asks again.
+  @Test
+  public void active_anInterruptEndsTheLookupOfItsCall() throws InterruptedException {
+    for (boolean pooled : new boolean[] {false, true}) {
+      CountDownLatch asked = new CountDownLatch(1);
+      AtomicBoolean ended = new AtomicBoolean();
+      Wire wire = new Wire();
+      ProjectNameSDK client = liveClient(wire, secretsOpts(
+          List.of(new TestProvider((name) -> {
+            if (0 < asked.getCount()) {
+              asked.countDown();
+              try {
+                Thread.sleep(20000);
+              }
+              catch (InterruptedException e) {
+                ended.set(true);
+                throw new IllegalStateException(BROKENMSG);
+              }
+            }
+            return CREDID.equals(name) ? "RECOVERED01" : null;
+          }))));
+
+      Thread call = calling(pooled, () -> client.direct(map("path", "/one")));
+      assertTrue(asked.await(10, TimeUnit.SECONDS), "the chain was not asked");
+      call.interrupt();
+      call.join(10000);
+      assertTrue(ended.get(), "the lookup outlived its call, on a worker of a pool: " + pooled);
+      assertEquals(0, wire.api().size(), "the interrupted call must not reach the wire");
+
+      client.direct(map("path", "/two"));
+      credentialIs(wire.api().get(0).auth, "RECOVERED01");
+    }
+  }
+
+  // A provider finds the class loader that a server set for the call, and its
+  // inheritable locals, on whatever thread it is asked.
+  @Test
+  public void active_aProviderFindsTheClassLoaderOfItsCall() throws InterruptedException {
+    InheritableThreadLocal<String> local = new InheritableThreadLocal<>();
+    ClassLoader loader = new ClassLoader(getClass().getClassLoader()) {};
+    for (boolean pooled : new boolean[] {false, true}) {
+      AtomicBoolean found = new AtomicBoolean();
+      Wire wire = new Wire();
+      ProjectNameSDK client = liveClient(wire, secretsOpts(
+          List.of(new TestProvider((name) -> {
+            found.set(loader == Thread.currentThread().getContextClassLoader());
+            return CREDID.equals(name) ? "KEY-" + local.get() : null;
+          }))));
+
+      calling(pooled, () -> {
+        Thread.currentThread().setContextClassLoader(loader);
+        local.set("LOCAL01");
+        client.direct(map("path", "/one"));
+      }).join(10000);
+      assertTrue(found.get(), "another class loader, on a worker of a pool: " + pooled);
+      credentialIs(wire.api().get(0).auth, "KEY-LOCAL01");
+    }
+  }
+
+  // A program may hold a lock while it calls that its provider takes, or its
+  // own fetch during a refresh: both run on the call's thread.
+  @Test
+  public void active_aLookupAndARefreshMayTakeALockOfTheirCall() throws InterruptedException {
+    ReentrantLock held = new ReentrantLock();
+    List<String> took = Collections.synchronizedList(new ArrayList<>());
+    java.util.function.Consumer<String> take = (who) -> {
+      try {
+        if (held.tryLock(5, TimeUnit.SECONDS)) {
+          took.add(who);
+          held.unlock();
+        }
+      }
+      catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
+    };
+    Wire wire = new Wire();
+    BiFunction<String, Map<String, Object>, Object> fetch = (url, fetchdef) -> {
+      take.accept(url.endsWith("/" + wire.tokenpath) ? "the refresh" : "the request");
+      return wire.apply(url, fetchdef);
+    };
+    Map<String, Object> opts = secretsOpts(List.of(new TestProvider((name) -> {
+      take.accept("the lookup");
+      return "REFRESH_TOKEN".equalsIgnoreCase(name) ? "REFRESH01" : null;
+    })), "name", "refresh_token", "exchange", map("active", true));
+    opts.put("system", map("fetch", fetch));
+    ProjectNameSDK client = liveClient(wire, opts);
+
+    calling(false, () -> {
+      held.lock();
+      try {
+        client.direct(map("path", "/one"));
+      }
+      finally {
+        held.unlock();
+      }
+    }).join(20000);
+    assertTrue(took.containsAll(List.of("the lookup", "the refresh", "the request")),
+        "only these got the lock that their call holds: " + took);
+    credentialIs(wire.api().get(0).auth, "ACCESS01");
+  }
+
+  // What a provider throws reaches the program as it is, a checked exception
+  // that it did not declare included.
+  @Test
+  public void active_anUndeclaredExceptionOfAProviderKeepsItsType() throws InterruptedException {
+    for (boolean pooled : new boolean[] {false, true}) {
+      ProjectNameSDK client = liveClient(new Wire(), secretsOpts(
+          List.of(new TestProvider((name) -> SecretsFeatureTest.<RuntimeException>undeclared()))));
+      AtomicReference<Throwable> raised = new AtomicReference<>();
+      calling(pooled, () -> {
+        try {
+          client.direct(map("path", "/one"));
+        }
+        catch (Throwable e) {
+          raised.set(e);
+        }
+      }).join(10000);
+      assertTrue(raised.get() instanceof IOException,
+          "raised on a worker of a pool: " + pooled + ": " + raised.get());
+    }
+  }
+
+  @SuppressWarnings("unchecked")
+  private static <E extends Throwable> String undeclared() throws E {
+    throw (E) new IOException(BROKENMSG);
   }
 
   // `cache: false` is documented as "every resolve asks the chain again".

@@ -27,14 +27,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.concurrent.CancellationException;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.regex.Matcher;
@@ -63,25 +58,6 @@ public final class Fetcher {
   // key pools across calls. None follows a redirect: followRedirects does.
   private static final ConcurrentHashMap<String, HttpClient> CLIENTS =
       new ConcurrentHashMap<>();
-
-  // What is under way, cancelled once the caller's signal is done.
-  static <T> T awaitUntil(CompletableFuture<T> pending, Future<?> signal) throws Exception {
-    while (true) {
-      if (signal != null && signal.isDone()) {
-        pending.cancel(true);
-        throw new CancellationException("request aborted");
-      }
-      try {
-        return pending.get(10, TimeUnit.MILLISECONDS);
-      }
-      catch (TimeoutException e) {
-        // Still in flight: look at the signal again.
-      }
-      catch (ExecutionException e) {
-        throw e.getCause() instanceof Exception ? (Exception) e.getCause() : e;
-      }
-    }
-  }
 
   private static HttpClient clientFor(Map<String, Object> fetchdef, String[] trust) {
     Object praw = fetchdef.get("proxy");
@@ -554,7 +530,9 @@ public final class Fetcher {
       HttpResponse.BodyHandler<?> handler =
           raw ? HttpResponse.BodyHandlers.ofInputStream() : decodedText(ctx, opened);
       if (signal instanceof Future) {
-        resp = awaitUntil(clientFor(fetchdef, trust).sendAsync(req, handler), (Future<?>) signal);
+        // Not sendAsync, whose answer needs a worker of the common pool.
+        HttpClient client = clientFor(fetchdef, trust);
+        resp = Threads.call(() -> client.send(req, handler), (Future<?>) signal);
       }
       else {
         resp = clientFor(fetchdef, trust).send(req, handler);

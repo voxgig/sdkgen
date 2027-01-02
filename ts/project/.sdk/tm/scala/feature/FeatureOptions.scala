@@ -4,6 +4,7 @@ import java.security.SecureRandom
 import java.util.{ArrayList, List => JList, Map => JMap}
 import java.util.function.{IntConsumer, LongSupplier}
 import SCALAPACKAGE.core.Context
+import SCALAPACKAGE.utility.Threads
 
 // Shared option readers for the feature implementations.
 object FeatureOptions {
@@ -76,13 +77,8 @@ object FeatureOptions {
     val injected = options != null && options.get("sleep").isInstanceOf[IntConsumer]
     if (signal == null || injected) foptSleep(options).accept(ms)
     else {
-      try signal.get(ms.toLong, java.util.concurrent.TimeUnit.MILLISECONDS)
-      catch {
-        case _: java.util.concurrent.TimeoutException =>
-        case _: java.util.concurrent.ExecutionException =>
-        case _: java.util.concurrent.CancellationException =>
-        case _: InterruptedException => Thread.currentThread().interrupt()
-      }
+      try Threads.await(new java.util.concurrent.CountDownLatch(1), ms.toLong, signal)
+      catch { case _: InterruptedException => Thread.currentThread().interrupt() }
     }
     signal != null && signal.isDone
   }

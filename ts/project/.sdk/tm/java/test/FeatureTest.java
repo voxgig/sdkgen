@@ -743,7 +743,7 @@ public class FeatureTest {
   public void timeout_aTransportWhoseAnswerReadsItsBodyLateIsHeldToTheDeadline() {
     assumeFeatures("timeout");
     for (Kind kind : List.of(JSON, FAILED)) {
-      // Let go after the call: a worker that waits holds a thread of the common pool.
+      // Let go after the call: an attempt that waits holds a thread.
       CompletableFuture<Object> body = new CompletableFuture<Object>()
           .completeOnTimeout(null, 3, TimeUnit.SECONDS);
       Supplier<Object> late = body::join;

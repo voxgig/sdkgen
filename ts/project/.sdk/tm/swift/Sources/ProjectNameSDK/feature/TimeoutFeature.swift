@@ -1,8 +1,8 @@
 // Per-request timeout. Wraps the active transport and races each attempt, its
 // answer's body included, against a deadline; if the deadline wins, the
 // request resolves to a `timeout` error instead of hanging. The inner
-// transport is left to finish on its own background queue and its own copy
-// of the call, and the answer it still delivers is let go.
+// transport works on its own thread and its own copy of the call; past the
+// deadline its signal is set, and an answer that still comes is let go.
 
 import Foundation
 
@@ -38,10 +38,10 @@ public final class TimeoutFeature: BaseFeature {
     }
   }
 
-  // Captures the inner transport's outcome from the background queue. The
-  // caller may look, after the deadline, as the losing racer writes. An answer
-  // no one waits for any more is let go by whichever of landing and abandoning
-  // comes second.
+  // Captures the inner transport's outcome from the worker. The caller may
+  // look, after the deadline, as the losing racer writes. An answer no one
+  // waits for any more is let go by whichever of landing and abandoning comes
+  // second.
   private final class Box: @unchecked Sendable {
     private let lock = NSLock()
     private var gone = false
@@ -118,8 +118,8 @@ public final class TimeoutFeature: BaseFeature {
   }
 
   // The attempt holds its context, and so the client. The worker takes the
-  // call out of it before it signals, since the queue can release the
-  // worker's block after the caller has woken and let the client go.
+  // call out of it before it signals, since its thread can release the block
+  // after the caller has woken and let the client go.
   private final class Attempt: @unchecked Sendable {
     private var run: (() throws -> Value)?
 
@@ -168,16 +168,22 @@ public final class TimeoutFeature: BaseFeature {
     let sem = DispatchSemaphore(value: 0)
     let apart = Apart(ctx, fetchdef)
     let lapse = Lapse()
+    let signal = fsignal(fetchdef)
+    let done: () -> Bool = { lapse.ended || true == signal?() }
+    apart.fetchdef.entries["signal"] = .nat(done)
     let attempt = Attempt { try readAhead(apart.ctx, inner(apart.ctx, url, apart.fetchdef), lapse) }
 
-    // An error in the box holds the context too, so the worker holds the box weakly.
-    DispatchQueue.global().async { [weak box] in
+    // A thread of its own: callers can hold every thread of the global queue.
+    // An error in the box holds the context too, so the worker holds the box
+    // weakly.
+    Thread.detachNewThread { [weak box] in
       TimeoutFeature.perform(attempt, box, now)
       sem.signal()
     }
 
     let remaining = max(Int64(0), Int64(msLimit) - (now() - start))
-    if waitOrCancel(sem, remaining, fetchdef) {
+    // The signal ends the body too, whose text may then look whole.
+    if waitOrCancel(sem, remaining, signal) || true == signal?() {
       lapse.end()
       box.abandon()
       throw ctx.makeError("request_aborted", "request aborted")
@@ -198,8 +204,8 @@ public final class TimeoutFeature: BaseFeature {
 
   // Waits for the worker up to ms, or until the caller cancels; true when
   // the caller did.
-  private func waitOrCancel(_ sem: DispatchSemaphore, _ ms: Int64, _ fetchdef: VMap) -> Bool {
-    guard let signal = fsignal(fetchdef) else {
+  private func waitOrCancel(_ sem: DispatchSemaphore, _ ms: Int64, _ signal: (() -> Bool)?) -> Bool {
+    guard let signal = signal else {
       _ = sem.wait(timeout: .now() + .milliseconds(Int(ms)))
       return false
     }

@@ -1,15 +1,13 @@
 package KOTLINPACKAGE.feature
 
 import java.security.SecureRandom
-import java.util.concurrent.CancellationException
-import java.util.concurrent.ExecutionException
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Future
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.TimeoutException
 import java.util.function.IntConsumer
 import java.util.function.LongSupplier
 
 import KOTLINPACKAGE.core.Context
+import KOTLINPACKAGE.utility.Threads
 
 // Shared option readers for the feature implementations. Feature options
 // arrive as Map<String,Any?> (from SDK options or test harnesses), so numeric
@@ -119,13 +117,7 @@ object FeatureOptions {
       foptSleep(options).accept(ms)
     } else {
       try {
-        signal.get(ms.toLong(), TimeUnit.MILLISECONDS)
-      } catch (e: TimeoutException) {
-        // Slept the whole wait.
-      } catch (e: ExecutionException) {
-        // Done: the check below answers.
-      } catch (e: CancellationException) {
-        // Done: the check below answers.
+        Threads.await(CountDownLatch(1), ms.toLong(), signal)
       } catch (e: InterruptedException) {
         Thread.currentThread().interrupt()
       }

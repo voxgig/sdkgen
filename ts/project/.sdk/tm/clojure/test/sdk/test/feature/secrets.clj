@@ -41,6 +41,9 @@
 
 (def ^:private BASE "http://secrets.test/api")
 
+;; Whose credential a provider gives, as an application binds it for a call.
+(def ^:private ^:dynamic *holder* nil)
+
 ;; Where the API's scheme signs, each client is pinned to one placing a key.
 (defn- keyed-or [opts] (or (t/keyed opts) opts))
 
@@ -139,6 +142,19 @@
 (defn- wire [stub]
   (str/join ", " (map (fn [c] (str (:url c) " auth=" (pr-str (:auth c))))
                       (deref (:calls stub)))))
+
+
+;; Makes a call on a thread of its own, or on a worker of a pool, as a parallel
+;; stream does. A lookup of the chain leaves only the second.
+(defn- calling ^Thread [pooled ^Runnable call]
+  (if-not pooled
+    (doto (Thread. call) (.start))
+    (let [pool (java.util.concurrent.ForkJoinPool. 1)
+          worker (promise)]
+      (.execute pool ^Runnable (fn []
+                                 (deliver worker (Thread/currentThread))
+                                 (try (.run call) (finally (.shutdown pool)))))
+      @worker)))
 
 
 ;; A result, summarised. NEVER pr-str a raw result: an SDK error carries
@@ -876,36 +892,86 @@
     ;; waits for it, which asks the chain itself.
     (chk "secrets-an-interrupted-lookup-is-asked-again"
          (fn []
-           (let [entered (java.util.concurrent.CountDownLatch. 1)
-                 asked (atom 0)
-                 slow (reify provider/Provider
-                        (lookup [_ n]
-                          (when (= n CREDID)
-                            (when (= 1 (swap! asked inc))
-                              (.countDown entered)
-                              (try (Thread/sleep 10000)
-                                   (catch InterruptedException _
-                                     (.interrupt (Thread/currentThread))
-                                     (throw (sekreto/sekretoerror "the lookup was interrupted")))))
-                            "WAITKEY01"))
-                        (describe [_] "slow:test"))
-                 stub (counting-fetch)
-                 sdk (live-sdk stub :secrets (sekopts "providers" (vs/jt slow)))
-                 answers (atom {})
-                 asking (fn [at]
-                          (doto (Thread. ^Runnable #(swap! answers assoc at (client/direct sdk (vs/jm "path" at))))
-                            (.start)))
-                 stopped (asking "/stopped")
-                 _ (.await entered)
-                 waiting (asking "/thing")]
-             (while (= Thread$State/RUNNABLE (.getState ^Thread waiting)) (Thread/sleep 1))
-             (.interrupt ^Thread stopped)
-             (doseq [^Thread thread [stopped waiting]] (.join thread))
-             (t/is-eq (vs/getprop (get @answers "/stopped") "ok") false "the interrupted request fails")
-             (t/is-eq (vs/getprop (get @answers "/thing") "ok") true
-                      (str "the request that waited: " (brief (get @answers "/thing"))))
-             (credential-is (:auth (call-at stub 0)) "WAITKEY01" "the request that waited")
-             (t/is-eq @asked 2 "lookups"))))
+           (doseq [pooled [false true]]
+             (let [where (str ", on a worker of a pool: " pooled)
+                   entered (java.util.concurrent.CountDownLatch. 1)
+                   asked (atom 0)
+                   slow (reify provider/Provider
+                          (lookup [_ n]
+                            (when (= n CREDID)
+                              (when (= 1 (swap! asked inc))
+                                (.countDown entered)
+                                (try (Thread/sleep 10000)
+                                     (catch InterruptedException _
+                                       (.interrupt (Thread/currentThread))
+                                       (throw (sekreto/sekretoerror "the lookup was interrupted")))))
+                              "WAITKEY01"))
+                          (describe [_] "slow:test"))
+                   stub (counting-fetch)
+                   sdk (live-sdk stub :secrets (sekopts "providers" (vs/jt slow)))
+                   answers (atom {})
+                   asking (fn [at] (calling pooled #(swap! answers assoc at (client/direct sdk (vs/jm "path" at)))))
+                   stopped (asking "/stopped")
+                   _ (.await entered)
+                   waiting (asking "/thing")]
+               (while (= Thread$State/RUNNABLE (.getState ^Thread waiting)) (Thread/sleep 1))
+               (.interrupt ^Thread stopped)
+               (doseq [^Thread thread [stopped waiting]] (.join thread))
+               (t/is-eq (vs/getprop (get @answers "/stopped") "ok") false (str "the interrupted request fails" where))
+               (t/is-eq (vs/getprop (get @answers "/thing") "ok") true
+                        (str "the request that waited" where ": " (brief (get @answers "/thing"))))
+               (credential-is (:auth (call-at stub 0)) "WAITKEY01" (str "the request that waited" where))
+               (t/is-eq @asked 2 (str "lookups" where))))))
+
+    ;; A provider finds the bindings of the call, and its class loader, on
+    ;; whatever thread it is asked.
+    (chk "secrets-a-provider-finds-the-bindings-of-its-call"
+         (fn []
+           (doseq [pooled [false true]]
+             (let [loader (clojure.lang.DynamicClassLoader.)
+                   found (atom nil)
+                   bound (reify provider/Provider
+                           (lookup [_ n]
+                             (when (= n CREDID)
+                               (reset! found (.getContextClassLoader (Thread/currentThread)))
+                               (str "KEY-" *holder*)))
+                           (describe [_] "bound:test"))
+                   stub (counting-fetch)
+                   sdk (live-sdk stub :secrets (sekopts "providers" (vs/jt bound)))]
+               (.join (calling pooled
+                               #(do (.setContextClassLoader (Thread/currentThread) loader)
+                                    (binding [*holder* "BOUND01"] (client/direct sdk (vs/jm "path" "/thing"))))))
+               (credential-is (:auth (call-at stub 0)) "KEY-BOUND01" "the request")
+               (t/is-eq (identical? loader @found) true
+                        (str "the class loader of the call, on a worker of a pool: " pooled))))))
+
+    ;; A program may hold a lock while it calls that its provider takes, or its
+    ;; own fetch during a refresh: both run on the call's thread.
+    (chk "secrets-a-lookup-and-a-refresh-may-take-a-lock-of-their-call"
+         (fn []
+           (let [^java.util.concurrent.locks.ReentrantLock held (java.util.concurrent.locks.ReentrantLock.)
+                 took (atom #{})
+                 take-it (fn [who]
+                           (when (.tryLock held 5 java.util.concurrent.TimeUnit/SECONDS)
+                             (swap! took conj who)
+                             (.unlock held)))
+                 locking-chain (reify provider/Provider
+                                 (lookup [_ n] (take-it :lookup) (when (= n "refresh_token") "REFRESH01"))
+                                 (describe [_] "locking:test"))
+                 stub (grant-fetch)
+                 fetch (fn [url fetchdef]
+                         (take-it (if (str/includes? url "/auth/token") :refresh :request))
+                         ((:fetch stub) url fetchdef))
+                 sdk (live-sdk (assoc stub :fetch fetch)
+                               :secrets (sekopts "name" "refresh_token"
+                                                 "providers" (vs/jt locking-chain)
+                                                 "exchange" (vs/jm "active" true)))]
+             (.join (calling false
+                             #(do (.lock held)
+                                  (try (client/direct sdk (vs/jm "path" "/thing"))
+                                       (finally (.unlock held))))))
+             (t/is-eq @took #{:lookup :refresh :request} "what got the lock that its call holds")
+             (credential-is (:auth (first (api-calls stub))) "ACCESS01" "the request"))))
 
     ;; ---- DECLARATIVE SPECS, IN BOTH SPELLINGS ----
     ;;

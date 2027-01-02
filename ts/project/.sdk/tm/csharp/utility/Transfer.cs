@@ -560,7 +560,7 @@ public static partial class SdkUtility
     {
         try
         {
-            Task.Run(body.ReadByte).WaitAsync(signal).GetAwaiter().GetResult();
+            OnThread(body.ReadByte).WaitAsync(signal).GetAwaiter().GetResult();
         }
         catch (OperationCanceledException) when (signal.IsCancellationRequested)
         {
@@ -620,7 +620,7 @@ public static partial class SdkUtility
         object? res;
         try
         {
-            var task = Task.Run(() => send(own, def));
+            var task = OnThread(() => send(own, def));
             Task.WaitAny(task, watch.Lapse);
             if (watch.Expired != null)
             {

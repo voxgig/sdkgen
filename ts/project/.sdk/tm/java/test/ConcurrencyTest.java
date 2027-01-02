@@ -3,7 +3,8 @@ package JAVAPACKAGE.sdktest;
 // Requests in flight at once on one client. Each resolves its operation
 // through the cache the client's root context shares with every request, and
 // registers and cleans secrets through the one registry the client holds.
-// Those that need an access token share one refresh of it.
+// Those that need an access token share one refresh of it. An application may
+// send them from the common pool, or hold every thread of that pool.
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -11,7 +12,9 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import java.io.IOException;
 import java.lang.reflect.Method;
+import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -20,16 +23,21 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 import java.util.function.Supplier;
+
+import com.sun.net.httpserver.HttpServer;
 
 import org.junit.jupiter.api.Test;
 
@@ -323,8 +331,13 @@ public class ConcurrencyTest {
   // Lists the entity the client's named accessor makes, and returns what the
   // list threw.
   static RuntimeException concurrentList(ProjectNameSDK client, String accessor) {
+    return concurrentList(client, accessor, null);
+  }
+
+  static RuntimeException concurrentList(ProjectNameSDK client, String accessor,
+      Map<String, Object> ctrl) {
     try {
-      entity(client, accessor).list(null, null);
+      entity(client, accessor).list(null, ctrl);
       return null;
     }
     catch (RuntimeException err) {
@@ -390,9 +403,6 @@ public class ConcurrencyTest {
         return "round " + round + " threw: " + thrown;
       }
     }
-    // A request its deadline cut short leaves the transport's answer running
-    // in the common pool, where a later deadline would wait behind it.
-    ForkJoinPool.commonPool().awaitQuiescence(30, TimeUnit.SECONDS);
     for (int i = 0; i < failed.length; i++) {
       if ("".equals(run.answer()) && null != failed[i]) {
         return "request " + i + " failed: " + failed[i];
@@ -597,6 +607,10 @@ public class ConcurrencyTest {
   // own and these options.
   static String heldLister(String... options) {
     assumeTrue(taken("extend"), "this SDK takes no extend option");
+    return lister(options);
+  }
+
+  static String lister(String... options) {
     for (String id : options) {
       assumeTrue(taken(id), "this SDK takes no " + id + " option");
     }
@@ -741,6 +755,212 @@ public class ConcurrencyTest {
     assertEquals(0, direct, "attempt(s) filed under _.direct");
   }
 
+  // More calls than the common pool has workers.
+  static final int CROWD = 4 * Math.max(2, Runtime.getRuntime().availableProcessors());
+
+  // A client of this transport, or of the SDK's own where fetch is null, under
+  // a deadline where ms is one.
+  static ProjectNameSDK crowdClient(String base,
+      BiFunction<String, Map<String, Object>, Map<String, Object>> fetch, int ms) {
+    Map<String, Object> features = bare();
+    features.put("retry", map("active", false));
+    features.put("timeout", 0 < ms ? map("active", true, "ms", ms) : map("active", false));
+    Map<String, Object> opts = map("auth", map("active", false), "base", base, "feature", features);
+    if (null != fetch) {
+      opts.put("system", map("fetch", fetch));
+    }
+    return new ProjectNameSDK(RunnerSupport.atPath(opts));
+  }
+
+  // How many of these lists have ended within 20 seconds, with this error's
+  // code, or well where that is null.
+  static long ended(List<CompletableFuture<RuntimeException>> lists, String code)
+      throws Exception {
+    long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+    long count = 0;
+    for (CompletableFuture<RuntimeException> list : lists) {
+      try {
+        RuntimeException err = list.get(Math.max(1, end - System.nanoTime()), TimeUnit.NANOSECONDS);
+        if (Objects.equals(code, err instanceof SdkError ? ((SdkError) err).code
+            : null == err ? null : String.valueOf(err))) {
+          count++;
+        }
+      }
+      catch (TimeoutException e) {
+        // Under way still.
+      }
+    }
+    return count;
+  }
+
+  // Calls from the common pool whose transport answers none: each ends at its
+  // own deadline, whatever else waits for a worker.
+  @Test
+  public void concurrentDeadlinesHoldInTheCommonPool() throws Exception {
+    String accessor = lister("feature.timeout.ms");
+    CountDownLatch released = new CountDownLatch(1);
+    ProjectNameSDK client = crowdClient("http://concurrency.test/api", (url, fetchdef) -> {
+      await(released);
+      return concurrentFetch("").apply(url, fetchdef);
+    }, 50);
+    List<CompletableFuture<RuntimeException>> lists = new ArrayList<>();
+    for (int i = 0; i < CROWD; i++) {
+      lists.add(CompletableFuture.supplyAsync(() -> concurrentList(client, accessor)));
+    }
+    long ended = ended(lists, "timeout");
+    released.countDown();
+
+    System.out.println("limits: " + ended + " of " + CROWD
+        + " calls from a shared pool ended at their deadline");
+    assertEquals(CROWD, ended, "calls ended at their deadline");
+  }
+
+  // Attempts answered once all of them are sent: no deadline passes while its
+  // attempt waits for a thread.
+  @Test
+  public void concurrentAttemptsAreSentAtOnce() throws Exception {
+    String accessor = lister("feature.timeout.ms");
+    CountDownLatch sent = new CountDownLatch(CROWD);
+    ProjectNameSDK client = crowdClient("http://concurrency.test/api", (url, fetchdef) -> {
+      sent.countDown();
+      await(sent);
+      return concurrentFetch("").apply(url, fetchdef);
+    }, 10000);
+    List<CompletableFuture<RuntimeException>> lists = new ArrayList<>();
+    for (int i = 0; i < CROWD; i++) {
+      lists.add(CompletableFuture.supplyAsync(() -> concurrentList(client, accessor),
+          (run) -> new Thread(run).start()));
+    }
+    long answered = ended(lists, null);
+    long waiting = sent.getCount();
+    for (long i = 0; i < waiting; i++) {
+      sent.countDown();
+    }
+
+    System.out.println("attempts: " + (CROWD - waiting) + " of " + CROWD + " sent at once");
+    assertEquals(0, waiting, "attempts that waited for a thread");
+    assertEquals(CROWD, answered, "calls answered");
+  }
+
+  // Calls from the common pool whose transport needs a worker of it too: a call
+  // that waits for its attempt leaves it one.
+  @Test
+  public void concurrentCallsLeaveTheCommonPoolAWorker() throws Exception {
+    String accessor = lister("feature.timeout.ms");
+    ProjectNameSDK client = crowdClient("http://concurrency.test/api", (url, fetchdef) ->
+        CompletableFuture.supplyAsync(() -> concurrentFetch("").apply(url, fetchdef)).join(), 5000);
+    List<CompletableFuture<RuntimeException>> lists = new ArrayList<>();
+    for (int i = 0; i < CROWD; i++) {
+      lists.add(CompletableFuture.supplyAsync(() -> concurrentList(client, accessor)));
+    }
+    long answered = ended(lists, null);
+
+    System.out.println("workers: " + answered + " of " + CROWD
+        + " calls from a shared pool answered by a transport that needs it");
+    assertEquals(CROWD, answered, "calls answered");
+  }
+
+  // A server that counts each request as it comes, and answers it with a list
+  // of one record once it may.
+  static HttpServer listener(CountDownLatch came, CountDownLatch released) throws IOException {
+    HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    server.setExecutor((run) -> new Thread(run).start());
+    server.createContext("/", (exchange) -> {
+      came.countDown();
+      await(released);
+      byte[] body = "[{\"id\":\"c1\"}]".getBytes(StandardCharsets.UTF_8);
+      exchange.getResponseHeaders().set("content-type", "application/json");
+      exchange.sendResponseHeaders(200, body.length);
+      exchange.getResponseBody().write(body);
+      exchange.close();
+    });
+    server.start();
+    return server;
+  }
+
+  // Work of the application's own, on so many workers of the common pool until
+  // they may go on.
+  static void hold(int workers, CountDownLatch free) {
+    CountDownLatch busy = new CountDownLatch(workers);
+    for (int i = 0; i < workers; i++) {
+      ForkJoinPool.commonPool().execute(() -> {
+        busy.countDown();
+        await(free);
+      });
+    }
+    await(busy);
+  }
+
+  // A call that carries a signal, by the SDK's own transport, while the
+  // application holds every worker of the common pool.
+  @Test
+  public void concurrentSignalNeedsNoWorkerOfTheCommonPool() throws Exception {
+    String accessor = lister();
+    HttpServer server = listener(new CountDownLatch(0), new CountDownLatch(0));
+    ProjectNameSDK client =
+        crowdClient("http://127.0.0.1:" + server.getAddress().getPort(), null, 0);
+    CountDownLatch free = new CountDownLatch(1);
+    long answered;
+    try {
+      hold(ForkJoinPool.getCommonPoolParallelism(), free);
+      Map<String, Object> ctrl = map("signal", new CompletableFuture<Object>());
+      answered = ended(List.of(CompletableFuture.supplyAsync(
+          () -> concurrentList(client, accessor, ctrl), (run) -> new Thread(run).start())), null);
+    }
+    finally {
+      free.countDown();
+      server.stop(0);
+    }
+
+    System.out.println("signal: " + answered + " of 1 calls answered while a shared pool was busy");
+    assertEquals(1, answered, "calls answered");
+  }
+
+  // A call on a worker that has queued others, cancelled once one of those is
+  // sent too: a wait that ran it on top would end only after it.
+  @Test
+  public void concurrentCancelEndsACallBeforeThoseItQueued() throws Exception {
+    String accessor = lister();
+    CountDownLatch came = new CountDownLatch(2);
+    CountDownLatch released = new CountDownLatch(1);
+    HttpServer server = listener(came, released);
+    ProjectNameSDK client =
+        crowdClient("http://127.0.0.1:" + server.getAddress().getPort(), null, 0);
+    List<CompletableFuture<RuntimeException>> queued = new ArrayList<>();
+    for (int i = 0; i < CROWD; i++) {
+      queued.add(new CompletableFuture<>());
+    }
+    CompletableFuture<Object> signal = new CompletableFuture<>();
+    CompletableFuture<RuntimeException> own = new CompletableFuture<>();
+    long cancelled;
+    long answered;
+    try {
+      hold(Math.max(0, ForkJoinPool.getCommonPoolParallelism() - 1), released);
+      ForkJoinPool.commonPool().execute(() -> {
+        for (CompletableFuture<RuntimeException> list : queued) {
+          CompletableFuture.runAsync(() -> list.complete(concurrentList(client, accessor)));
+        }
+        new Thread(() -> {
+          await(came);
+          signal.cancel(true);
+        }).start();
+        own.complete(concurrentList(client, accessor, map("signal", signal)));
+      });
+      cancelled = ended(List.of(own), "request_aborted");
+      released.countDown();
+      answered = ended(queued, null);
+    }
+    finally {
+      released.countDown();
+      server.stop(0);
+    }
+
+    System.out.println("cancel: " + cancelled + " of 1 calls ended at its cancel, and " + answered
+        + " of " + CROWD + " it had queued were answered");
+    assertEquals(1, cancelled, "calls ended at their cancel");
+    assertEquals(CROWD, answered, "queued calls answered");
+  }
+
   static void pause(long ms) {
     try {
       Thread.sleep(ms);
@@ -791,6 +1011,7 @@ public class ConcurrencyTest {
     final long gapms;
     volatile boolean failing;
     volatile int expires = 3600;
+    volatile Runnable refreshing = () -> {};
 
     TokenApi(int held, long gapms) {
       this.held = new CountDownLatch(held);
@@ -801,6 +1022,7 @@ public class ConcurrencyTest {
     public Map<String, Object> apply(String url, Map<String, Object> fetchdef) {
       if (url.endsWith("/auth/token")) {
         int n = refreshed.getAndIncrement();
+        refreshing.run();
         if (failing) {
           pause(300);
           return answer(503, map());
@@ -983,5 +1205,43 @@ public class ConcurrencyTest {
         + " requests past their token's life shared " + renewed + " refresh(s)");
     assertEquals(WIDTH, succeeded(failed), "requests succeeded: " + Arrays.toString(failed));
     assertEquals(1, renewed, "renewals");
+  }
+
+  // Requests that a worker of the common pool has queued when it refreshes: a
+  // transport that waits there for its answer runs them on top of the wait,
+  // and each needs the refresh.
+  @Test
+  public void concurrentQueuedRequestsShareOneRefresh() throws Exception {
+    String accessor = secretsAccessor("queued");
+    if (null == accessor) {
+      return;
+    }
+
+    TokenApi api = new TokenApi(0, 0);
+    CountDownLatch begun = new CountDownLatch(1);
+    api.refreshing = () -> {
+      begun.countDown();
+      CompletableFuture.runAsync(() -> pause(50), (run) -> new Thread(run).start()).join();
+    };
+    ProjectNameSDK client = secretsClient(api, null);
+    List<CompletableFuture<RuntimeException>> lists = new ArrayList<>();
+    for (int i = 0; i < CROWD; i++) {
+      lists.add(new CompletableFuture<>());
+    }
+    CompletableFuture.runAsync(() -> {
+      for (CompletableFuture<RuntimeException> list : lists.subList(1, CROWD)) {
+        CompletableFuture.runAsync(() -> {
+          await(begun);
+          list.complete(concurrentList(client, accessor));
+        });
+      }
+      lists.get(0).complete(concurrentList(client, accessor));
+    });
+    long succeeded = ended(lists, null);
+
+    System.out.println("queued: " + succeeded + " of " + CROWD
+        + " requests from a shared pool shared " + api.refreshed.get() + " refresh(s)");
+    assertEquals(CROWD, succeeded, "requests succeeded");
+    assertEquals(1, api.refreshed.get(), "refreshes");
   }
 }

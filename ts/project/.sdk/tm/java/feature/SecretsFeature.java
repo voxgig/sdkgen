@@ -27,6 +27,7 @@ import JAVAPACKAGE.utility.Media;
 import JAVAPACKAGE.utility.Option;
 import JAVAPACKAGE.utility.Origin;
 import JAVAPACKAGE.utility.PrepareHeaders;
+import JAVAPACKAGE.utility.Threads;
 import JAVAPACKAGE.utility.Transfer;
 import JAVAPACKAGE.utility.struct.Struct;
 import JAVAPACKAGE.feature.secrets.plugin.Definition;
@@ -181,7 +182,8 @@ public class SecretsFeature extends BaseFeature {
   private static final String CLIENT_SECRET = "client.secret";
 
   // One shared in-flight resolution: late arrivals await the latch and
-  // read the outcome.
+  // read the outcome. Like a refresh, it runs off a worker of a pool, where
+  // another call could run on top of it, and wait.
   private static final class SecretsCall {
     final CountDownLatch done = new CountDownLatch(1);
     RuntimeException err;
@@ -551,7 +553,7 @@ public class SecretsFeature extends BaseFeature {
     RuntimeException err = null;
     boolean hit = false;
     try {
-      hit = resolveonce();
+      hit = Threads.offPool(this::resolveonce);
     }
     catch (RuntimeException e) {
       err = e;
@@ -980,7 +982,10 @@ public class SecretsFeature extends BaseFeature {
     }
 
     try {
-      refreshonce(b);
+      Threads.offPool(() -> {
+        refreshonce(b);
+        return b;
+      });
     }
     catch (RuntimeException e) {
       b.err = e;
@@ -1259,7 +1264,7 @@ public class SecretsFeature extends BaseFeature {
 
   private static void awaitLatch(CountDownLatch latch) {
     try {
-      latch.await();
+      Threads.await(latch, Long.MAX_VALUE, null);
     }
     catch (InterruptedException e) {
       Thread.currentThread().interrupt();

@@ -23,23 +23,6 @@ object Fetcher {
   // key pools across calls. None follows a redirect: followRedirects does.
   private val clients = new ConcurrentHashMap[String, HttpClient]()
 
-  // What is under way, cancelled once the caller's signal is done.
-  def awaitUntil[T](pending: java.util.concurrent.CompletableFuture[T],
-      signal: java.util.concurrent.Future[_]): T = {
-    while (true) {
-      if (signal != null && signal.isDone) {
-        pending.cancel(true)
-        throw new java.util.concurrent.CancellationException("request aborted")
-      }
-      try return pending.get(10, java.util.concurrent.TimeUnit.MILLISECONDS)
-      catch {
-        case _: java.util.concurrent.TimeoutException =>
-        case e: java.util.concurrent.ExecutionException => throw (if (e.getCause != null) e.getCause else e)
-      }
-    }
-    null.asInstanceOf[T]
-  }
-
   private def clientFor(fetchdef: JMap[String, Object], trust: (String, String)): HttpClient = {
     val proxy = fetchdef.get("proxy") match { case p: String => p; case _ => "" }
     val (pin, ca) = if (trust == null) ("", "") else trust
@@ -430,9 +413,10 @@ object Fetcher {
     // maxBuffer and closes it; any other body is read as text, as ever.
     val raw = ctx != null && "raw" == Struct.getprop(Struct.getprop(ctx.point, "response"), "kind")
 
+    // Not sendAsync, whose answer needs a worker of the common pool.
     def send[T](handler: HttpResponse.BodyHandler[T]): HttpResponse[T] = fetchdef.get("signal") match {
       case signal: java.util.concurrent.Future[_] =>
-        awaitUntil(clientFor(fetchdef, trust).sendAsync(reqb.build(), handler), signal)
+        Threads.call(signal, () => clientFor(fetchdef, trust).send(reqb.build(), handler))
       case _ => clientFor(fetchdef, trust).send(reqb.build(), handler)
     }
 

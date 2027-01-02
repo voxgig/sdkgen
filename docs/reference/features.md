@@ -476,7 +476,7 @@ cancelled is never sent. What the signal is depends on the target:
 | `ts`, `js` | an `AbortSignal` | the request in flight, and every wait |
 | `go` | a `context.Context` | the request in flight (`http.NewRequestWithContext`), and every wait |
 | `csharp` | a `CancellationToken` | the request in flight, and every wait |
-| `java`, `kotlin`, `scala` | a `Future`, cancelled once it is done | the request in flight (the asynchronous send), and every wait |
+| `java`, `kotlin`, `scala` | a `Future`, cancelled once it is done | the request in flight, and every wait |
 | `swift` | a function answering `true` once cancelled; a `Task` bridges its own cancel to it with `withTaskCancellationHandler` | the request in flight, and every wait |
 | `py` | a `threading.Event`, or any object with `is_set()` | every wait, and a file transfer |
 | `rb`, `php`, `perl`, `lua`, `elixir`, `clojure` | a function of no arguments answering `true` once cancelled | every wait, and a file transfer |
@@ -2224,6 +2224,19 @@ the new refresh token is then lost. Set the limit with the [`timeout`](#timeout)
 feature instead, which lets a refresh finish. In Ruby, the refresh then runs on a
 thread of its own, so a `system.fetch` that carries it finds none of the calling
 thread's local values.
+
+In `java`, `kotlin`, `scala`, and `clojure`, a call runs a lookup of the chain,
+or a refresh, on its own thread, with two exceptions:
+
+- A call on a worker of a fork-join pool, such as the common pool behind
+  `supplyAsync` and parallel streams, starts a thread for it. There, a provider
+  of your own, or a `system.fetch` that carries the refresh, finds no
+  `ThreadLocal` value of the calling thread, and cannot take a lock that it
+  holds. It does find that thread's context class loader, its inheritable
+  thread-locals, and, in Clojure, its bindings. An interrupt of the calling
+  thread reaches it too.
+- With [`timeout`](#timeout) active, both run on the thread of the attempt. In
+  `java`, `kotlin`, and `scala`, that thread has nothing of the calling one's.
 
 By default the exchange follows no redirect. A `3xx` from the token
 endpoint is a failed exchange, reported as `secrets: token exchange failed:

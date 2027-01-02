@@ -383,6 +383,31 @@
 ;; A call's signal cancels it: a function of no arguments, true once cancelled.
 (defn cancelled? [signal] (and (fn? signal) (true? (signal))))
 
+;; A future whose thread ends with the program. One of the agents' pool would
+;; keep a program that has ended alive for a minute.
+(defn on-own-thread ^java.util.concurrent.Future [work]
+  (let [task (java.util.concurrent.FutureTask. ^Callable (bound-fn* work))]
+    (doto (Thread. task "sdk-call") (.setDaemon true) (.start))
+    task))
+
+;; A deref for which a worker of the common pool gets a stand-in: what it
+;; waits for can need a worker too.
+(defn wait-for [ref & limit]
+  (let [got (volatile! nil)
+        wait (fn [] (vreset! got (apply deref ref limit)) true)
+        ended? (if (instance? java.util.concurrent.Future ref)
+                 (fn [] (.isDone ^java.util.concurrent.Future ref))
+                 (fn [] (realized? ref)))]
+    (try
+      (java.util.concurrent.ForkJoinPool/managedBlock
+       (reify java.util.concurrent.ForkJoinPool$ManagedBlocker
+         (isReleasable [_] (and (ended?) (wait)))
+         (block [_] (wait))))
+      ;; The pool has none left to give.
+      (catch java.util.concurrent.RejectedExecutionException _ (wait))
+      (catch OutOfMemoryError _ (wait)))
+    @got))
+
 ;; ---------------------------------------------------------------------------
 ;; Context (atom-map).
 ;; ---------------------------------------------------------------------------
@@ -3691,9 +3716,9 @@
 ;; Reads a stream that should hold nothing, in a thread of its own, until the
 ;; caller's signal or `limit` milliseconds end the wait: nil, or why it ended.
 (defn read-out [ctx ^java.io.InputStream body signal limit]
-  (let [seen (future (try (.read body) nil (catch Throwable e (or (.getCause e) e))))]
+  (let [seen (on-own-thread (fn [] (try (.read body) nil (catch Throwable e (or (.getCause e) e)))))]
     (loop [waited 0]
-      (let [got (deref seen 20 ::wait)]
+      (let [got (wait-for seen 20 ::wait)]
         (cond
           (not= ::wait got) (when got (source-refusal ctx got))
           (cancelled? signal) (ctx-error ctx "request_aborted" "request aborted")
@@ -4172,21 +4197,20 @@
                  (make-error-obj "fetch_transport"
                                  (str (.getName (class e)) (when-let [m (.getMessage e)] (str ": " m)))))]))))
 
-;; A transfer's exchange, sent asynchronously so its clock can end it: the
-;; future is cancelled, which aborts the exchange, when a limit expires.
-(defn- timed-send [ctx ^HttpClient client req handler clock signal]
-  (let [fut (.sendAsync client req handler)]
-    (loop []
-      (let [resp (try (.get fut 50 java.util.concurrent.TimeUnit/MILLISECONDS)
-                      (catch java.util.concurrent.TimeoutException _ ::waiting)
-                      (catch java.util.concurrent.ExecutionException e (throw (or (.getCause e) e))))]
-        (if (= ::waiting resp)
+;; A transfer's exchange, sent on a thread of its own so its clock can end it:
+;; cancelled, which aborts the exchange, when a limit expires. An asynchronous
+;; send would need a worker of the common pool for its answer.
+(defn- timed-send [ctx ^HttpClient client ^HttpRequest req ^HttpResponse$BodyHandler handler clock signal]
+  (let [fut (on-own-thread (fn [] (.send client req handler)))]
+    (try
+      (loop []
+        (let [resp (wait-for fut 50 ::waiting)]
           (cond
-            (cancelled? signal) (do (.cancel fut true) (ctx-error ctx "request_aborted" "request aborted"))
-            :else (if-let [late (clock-expired ctx clock)]
-                    (do (.cancel fut true) late)
-                    (recur)))
-          (do (clock-moved clock) resp))))))
+            (not= ::waiting resp) (do (clock-moved clock) resp)
+            (cancelled? signal) (ctx-error ctx "request_aborted" "request aborted")
+            :else (or (clock-expired ctx clock) (recur)))))
+      (catch java.util.concurrent.ExecutionException e (throw (or (.getCause e) e)))
+      (finally (future-cancel fut)))))
 
 (def ^:private RESTRICTED-HEADERS #{"content-length" "host" "connection" "expect" "upgrade"})
 
@@ -4394,11 +4418,11 @@
       (let [lock (Object.)
             gone (atom false)
             landed (atom nil)
-            fut (future (let [r (sys-fetch fullurl fetchdef)]
-                          (when (locking lock (reset! landed r) @gone)
-                            (cancel-body (first r)))
-                          r))
-            got (try (if (pos? connect) (deref fut connect ::late) @fut)
+            fut (on-own-thread (fn [] (let [r (sys-fetch fullurl fetchdef)]
+                                        (when (locking lock (reset! landed r) @gone)
+                                          (cancel-body (first r)))
+                                        r)))
+            got (try (if (pos? connect) (wait-for fut connect ::late) (wait-for fut))
                      (catch java.util.concurrent.ExecutionException e (throw (or (.getCause e) e))))]
         (if (= ::late got)
           (do (future-cancel fut)

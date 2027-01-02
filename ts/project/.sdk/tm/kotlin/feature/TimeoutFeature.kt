@@ -2,8 +2,8 @@ package KOTLINPACKAGE.feature
 
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionException
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicLong
 
@@ -12,6 +12,7 @@ import KOTLINPACKAGE.core.FetcherFn
 import KOTLINPACKAGE.core.Helpers
 import KOTLINPACKAGE.core.SdkClient
 import KOTLINPACKAGE.utility.ResultBody
+import KOTLINPACKAGE.utility.Threads
 import KOTLINPACKAGE.utility.callLinks
 import KOTLINPACKAGE.utility.release
 
@@ -67,13 +68,13 @@ class TimeoutFeature : BaseFeature("timeout", "0.0.1", true) {
     val arrived = AtomicLong(Long.MAX_VALUE)
     val apart = Apart(ctx, fetchdef)
     val lapse = CompletableFuture<Void>()
-    val fut: CompletableFuture<Any?> = CompletableFuture.supplyAsync {
+    val fut: CompletableFuture<Any?> = CompletableFuture.supplyAsync({
       try {
         ResultBody.readAhead(apart.ctx, inner(apart.ctx, url, apart.fetchdef), lapse)
       } finally {
         arrived.set(now.asLong)
       }
-    }
+    }, Threads::start)
 
     try {
       val remaining = maxOf(0L, deadline - (now.asLong - start))
@@ -161,25 +162,17 @@ class TimeoutFeature : BaseFeature("timeout", "0.0.1", true) {
   // The response, or the caller's cancel, whichever comes first.
   private fun await(ctx: Context, fut: CompletableFuture<Any?>, lapse: CompletableFuture<Void>,
     ms: Long, signal: java.util.concurrent.Future<*>?): Any? {
-    if (signal == null) {
-      return fut.get(ms, TimeUnit.MILLISECONDS)
+    val landed = CountDownLatch(1)
+    fut.whenComplete { _, _ -> landed.countDown() }
+    Threads.await(landed, ms, signal)
+    if (true == signal?.isDone) {
+      abandon(fut, lapse)
+      throw ctx.makeError("request_aborted", "request aborted")
     }
-    val end = System.nanoTime() + ms * 1_000_000L
-    while (true) {
-      if (signal.isDone) {
-        abandon(fut, lapse)
-        throw ctx.makeError("request_aborted", "request aborted")
-      }
-      val left = (end - System.nanoTime()) / 1_000_000L
-      if (left <= 0) {
-        throw TimeoutException()
-      }
-      try {
-        return fut.get(minOf(left, 10L), TimeUnit.MILLISECONDS)
-      } catch (e: TimeoutException) {
-        // Neither yet: look at the signal again.
-      }
+    if (!fut.isDone) {
+      throw TimeoutException()
     }
+    return fut.get()
   }
 
   private fun unwrap(e: ExecutionException): Throwable {

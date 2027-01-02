@@ -722,6 +722,48 @@ public class FeatureTimeoutTest
         Assert.Equal(1, f.Count);
     }
 
+    // What runs beneath a deadline ends with it: its request, whose connection the
+    // far end then loses, and a retry, which would ask again for a call that has
+    // its answer.
+    [Fact]
+    public void ADeadlineEndsTheRequestAndTheRetryBeneathIt()
+    {
+        if (Fh.SkipWithout("timeout", "retry")) return;
+        var asked = 0;
+        using var gone = new ManualResetEventSlim();
+        var mute = new TcpListener(IPAddress.Loopback, 0);
+        mute.Start();
+        new Thread(() =>
+        {
+            try
+            {
+                while (true)
+                {
+                    using var conn = mute.AcceptSocket();
+                    Interlocked.Increment(ref asked);
+                    while (0 < conn.Receive(new byte[4096]))
+                    {
+                    }
+                    gone.Set();
+                }
+            }
+            catch (SocketException)
+            {
+                gone.Set();
+            }
+        }) { IsBackground = true }.Start();
+        var url = "http://" + mute.LocalEndpoint + "/mute";
+        var h = Fh.Make((ctx, _, def) => SdkUtility.DefaultHttpFetch(url, def, ctx),
+            (new RetryFeature(), new Dictionary<string, object?> { ["minDelay"] = 1, ["jitter"] = false }),
+            (new TimeoutFeature(), new Dictionary<string, object?> { ["ms"] = 300 }));
+        var res = h.Op(new FhOpSpec { Op = "load" });
+        Assert.Equal("timeout", Fh.ErrCode(res.Err));
+        Assert.True(gone.Wait(20000), "the far end still holds the connection");
+        Thread.Sleep(200);
+        Assert.Equal(1, asked);
+        mute.Stop();
+    }
+
     // An answer no one waits for any more is let go, now or when it lands: one
     // late by the clock, one after the deadline, one after the caller's cancel,
     // each from a transport that does not heed the cancel.
@@ -883,11 +925,6 @@ public class FeatureTimeoutTest
 public class FeatureTimeoutBodyTest
 {
     private static readonly string Fill = new('x', 20);
-
-    // A worker whose attempt the deadline gave up keeps its thread until the
-    // transport returns. The pool adds one at a time beyond its minimum, too
-    // slowly for the deadlines here.
-    static FeatureTimeoutBodyTest() => ThreadPool.SetMinThreads(64, 64);
 
     private static Dictionary<string, object?> Map(params (string Name, object? Value)[] entries) =>
         entries.ToDictionary(entry => entry.Name, entry => entry.Value);

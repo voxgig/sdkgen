@@ -936,13 +936,14 @@
                       lock (Object.)
                       gone (atom false)
                       landed (atom nil)
-                      fut (future (let [r (try (inner own url sent) (finally (reset! arrived (now))))]
+                      fut (core/on-own-thread
+                           (fn [] (let [r (try (inner own url sent) (finally (reset! arrived (now))))]
                                     (when (locking lock (reset! landed r) @gone)
                                       (core/cancel-body (first r)))
-                                    r))
+                                    r)))
                       remaining (max 0 (- ms (- (now) start)))
                       late? (fn [] (< ms (- @arrived start)))
-                      r (try (deref fut (long remaining) ::timeout)
+                      r (try (core/wait-for fut (long remaining) ::timeout)
                              (catch java.util.concurrent.ExecutionException e
                                (if (late?)
                                  ::timeout

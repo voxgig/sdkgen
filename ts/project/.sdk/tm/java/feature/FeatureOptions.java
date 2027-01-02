@@ -4,15 +4,13 @@ import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CancellationException;
-import java.util.concurrent.ExecutionException;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.function.IntConsumer;
 import java.util.function.LongSupplier;
 
 import JAVAPACKAGE.core.Context;
+import JAVAPACKAGE.utility.Threads;
 
 // Shared option readers for the feature implementations. Feature options
 // arrive as Map<String,Object> (from SDK options or test harnesses), so
@@ -152,10 +150,7 @@ final class FeatureOptions {
     }
     else {
       try {
-        signal.get(ms, TimeUnit.MILLISECONDS);
-      }
-      catch (TimeoutException | ExecutionException | CancellationException e) {
-        // Slept, or the signal is done: either way the check below answers.
+        Threads.await(new CountDownLatch(1), ms, signal);
       }
       catch (InterruptedException e) {
         Thread.currentThread().interrupt();

@@ -5,13 +5,11 @@ import java.io.InputStream
 import java.net.URI
 import java.net.URLDecoder
 import java.util.concurrent.CancellationException
-import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
-import kotlin.concurrent.thread
 
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.SdkError
@@ -382,16 +380,8 @@ object Transfer {
 
   /** Reads a body that should hold nothing, until the caller's signal is done. */
   fun readOut(ctx: Context?, body: InputStream, signal: Future<*>?) {
-    val seen = CompletableFuture<Int>()
-    thread(isDaemon = true) {
-      try {
-        seen.complete(body.read())
-      } catch (err: Throwable) {
-        seen.completeExceptionally(err)
-      }
-    }
     try {
-      awaitUntil(seen, signal)
+      Threads.call(signal) { body.read() }
     } catch (err: CancellationException) {
       throw ctx?.makeError("request_aborted", "request aborted") ?: err
     } catch (err: IOException) {
@@ -533,7 +523,11 @@ object Transfer {
       return send(fetchdef)
     }
     val clock = Clock(ctx, limits[0], limits[1], signal)
+    return Threads.offPool { timed(clock, fetchdef, send) }
+  }
 
+  private fun timed(clock: Clock, fetchdef: MutableMap<String, Any?>,
+    send: (MutableMap<String, Any?>) -> Any?): Any? {
     val def = TimedDef(fetchdef)
     val body = def["body"]
     if (body is InputStream) {

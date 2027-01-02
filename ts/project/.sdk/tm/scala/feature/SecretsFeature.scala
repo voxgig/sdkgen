@@ -3,14 +3,14 @@ package SCALAPACKAGE.feature
 import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.util.{Base64, LinkedHashMap, Locale, List => JList, Map => JMap}
-import java.util.concurrent.{CompletableFuture, CompletionException}
+import java.util.concurrent.{CompletableFuture, CompletionException, CountDownLatch}
 import java.util.function.{BiFunction, Supplier}
 
 import scala.collection.immutable.ListMap
 import scala.collection.mutable.ListBuffer
 
 import SCALAPACKAGE.core.{Config, Context, FetcherFn, Helpers, SdkClient}
-import SCALAPACKAGE.utility.{Fetcher, MakeUrl, OptionUtility, Origin, PrepareHeaders, Transfer}
+import SCALAPACKAGE.utility.{Fetcher, MakeUrl, OptionUtility, Origin, PrepareHeaders, Threads, Transfer}
 import SCALAPACKAGE.utility.OptionUtility.OPTION
 import SCALAPACKAGE.utility.struct.Struct
 
@@ -136,7 +136,8 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
   // Held only to read or write this state, never across the provider chain
   // or a token exchange. A resolution and a refresh are each shared: a
   // request that needs one while it runs waits for it and takes its result,
-  // its error included.
+  // its error included. Both run off a worker of a pool, where another call
+  // could run on top of them, and wait.
   private val lock = new Object()
   private var resolving: CompletableFuture[Unit] = null
   private var refreshing: CompletableFuture[String] = null
@@ -406,7 +407,7 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     }
     if (call == null) return
     if (mine) {
-      val result = try Right(resolveonce()) catch { case err: Throwable => Left(err) }
+      val result = try Right(Threads.offPool(() => resolveonce())) catch { case err: Throwable => Left(err) }
       lock.synchronized {
         if (this.docache && result.getOrElse(false)) this.settled = true
         this.resolving = null
@@ -707,7 +708,7 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
       }
     }
     if (mine) {
-      val result = try Right(refreshonce()) catch { case err: Throwable => Left(err) }
+      val result = try Right(Threads.offPool(() => refreshonce())) catch { case err: Throwable => Left(err) }
       lock.synchronized {
         this.refreshing = null
         this.last = shared
@@ -950,9 +951,20 @@ object SecretsFeature {
   private final case class Refreshed(token: String, renewat: Long, sent: String, next: String)
 
   // What a shared call ended with: its value, or its error thrown again.
-  private def outcome[T](call: CompletableFuture[T]): T =
-    try call.join()
-    catch { case err: CompletionException if err.getCause != null => throw err.getCause }
+  private def outcome[T](call: CompletableFuture[T]): T = {
+    val ended = new CountDownLatch(1)
+    call.whenComplete((_, _) => ended.countDown())
+    try {
+      Threads.await(ended, Long.MaxValue, null)
+      call.join()
+    }
+    catch {
+      case err: CompletionException if err.getCause != null => throw err.getCause
+      case _: InterruptedException =>
+        Thread.currentThread().interrupt()
+        throw new SekretoError("secrets: interrupted while resolving")
+    }
+  }
 
   private val GRANT_CLIENT = "client_credentials"
 

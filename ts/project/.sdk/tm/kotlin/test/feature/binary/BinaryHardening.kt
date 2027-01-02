@@ -22,6 +22,7 @@ import java.nio.file.attribute.BasicFileAttributes
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.ForkJoinPool
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -434,6 +435,38 @@ internal class BinaryHardening(private val t: BinaryTest) {
         }
         assertEquals(map("after the lapse", 1, "at the lapse", 1), shapes,
           "the answers were let go $shapes time(s)")
+      }
+
+      // A transport that waits there runs the worker's next task on top of the wait.
+      add("a limit that passes on a worker of the common pool interrupts its transfer alone") {
+        val free = CountDownLatch(1)
+        val other = CompletableFuture<String>()
+        val moved = CompletableFuture<String>()
+        val s = Scripted { _, _, _ -> CompletableFuture<Any?>().get() }
+        val sdk = at("http://api.test", map("connect", 50),
+          map("system", map("fetch", s.fetch), "feature", map("retry", map("active", false))))
+        try {
+          holdWorkers(maxOf(0, ForkJoinPool.getCommonPoolParallelism() - 1), free)
+          ForkJoinPool.commonPool().execute {
+            CompletableFuture.runAsync {
+              try {
+                Thread.sleep(500)
+                other.complete("ended")
+              } catch (err: InterruptedException) {
+                other.complete("interrupted")
+              }
+            }
+            try {
+              moved.complete(t.refused { t.H(sdk, read).bytes() }.code)
+            } catch (err: Throwable) {
+              moved.complete(err.toString())
+            }
+          }
+          assertEquals("ended", other.get(20, TimeUnit.SECONDS), "the worker's other task")
+          assertEquals("timeout", moved.get(20, TimeUnit.SECONDS), "the transfer")
+        } finally {
+          free.countDown()
+        }
       }
 
       if (t.has("stream")) {
