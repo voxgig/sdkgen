@@ -424,6 +424,16 @@ function ticking(source: any, moved: () => void, lapse: Promise<never>, stopped:
   done?: () => void, waiting?: (pending: boolean) => void): ReadableStream<Uint8Array> {
   let reader: any
   let iterator: any
+  // A race per read would keep each chunk on the lapse until the transfer ends.
+  let fail: (err: any) => void = () => undefined
+  lapse.catch((err) => fail(err))
+  const next = () => new Promise<any>((resolve, reject) => {
+    fail = reject
+    const read = 'function' === typeof source.getReader ?
+      (reader = reader ?? source.getReader()).read() :
+      (iterator = iterator ?? source[Symbol.asyncIterator]()).next()
+    Promise.resolve(read).then(resolve, reject)
+  })
   return new ReadableStream({
     async pull(controller) {
       try {
@@ -432,14 +442,9 @@ function ticking(source: any, moved: () => void, lapse: Promise<never>, stopped:
           throw stop
         }
         waiting?.(true)
-        const next = await Promise.race([
-          'function' === typeof source.getReader ?
-            (reader = reader ?? source.getReader()).read() :
-            (iterator = iterator ?? source[Symbol.asyncIterator]()).next(),
-          lapse,
-        ])
+        const { done: ended, value } = await next()
         waiting?.(false)
-        if (next.done) {
+        if (ended) {
           done?.()
           controller.close()
           return
@@ -447,8 +452,7 @@ function ticking(source: any, moved: () => void, lapse: Promise<never>, stopped:
         if (null == waiting) {
           moved()
         }
-        controller.enqueue('string' === typeof next.value ?
-          new TextEncoder().encode(next.value) : next.value)
+        controller.enqueue('string' === typeof value ? new TextEncoder().encode(value) : value)
       }
       catch (err) {
         done?.()

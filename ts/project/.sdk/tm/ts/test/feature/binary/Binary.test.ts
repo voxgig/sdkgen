@@ -4218,6 +4218,42 @@ describe('binary: transport', { skip: SKIP || lacking('transport', ANY) }, () =>
     client('http://api.test', opts, { ...sdkopts, system: { fetch } })
   const json = (body: string) => answer(200, { 'content-type': 'application/json' }, body)
 
+  // A file of 64 MB, and how much of its first 48 is still in memory when the
+  // last of those passes.
+  const PASSES = 64 << 20
+  const passing = async () => {
+    const V8 = await import('node:v8')
+    const Vm = await import('node:vm')
+    V8.setFlagsFromString('--expose-gc')
+    const collect: () => void = Vm.runInNewContext('gc')
+    // The second collection waits for what the first has freed.
+    const weigh = () => {
+      collect()
+      collect()
+      return process.memoryUsage().arrayBuffers
+    }
+    const before = weigh()
+    let count = 0
+    let held = Infinity
+    const pass = async () => {
+      if (48 === ++count) {
+        await sleep(0)
+        held = weigh() - before
+      }
+    }
+    return {
+      pass,
+      file: async function* () {
+        for (let i = 0; i < 64; i++) {
+          const chunk = new Uint8Array(1 << 20)
+          await pass()
+          yield chunk
+        }
+      },
+      letGo: () => ok(held < 16 << 20, held + ' bytes of 48 MB are still held'),
+    }
+  }
+
   // Runs a case with a listener for an exception no caller could catch; one
   // that fires ends the wait, as the call it came from may never settle.
   const contained = async (run: () => Promise<void>) => {
@@ -4294,6 +4330,17 @@ describe('binary: transport', { skip: SKIP || lacking('transport', ANY) }, () =>
     })
 
     if (has('stream')) {
+      add('a download lets go of each chunk that it has handed over', async () => {
+        const { pass, letGo } = await passing()
+        let left = 64
+        const body = new ReadableStream({
+          pull: (to) => { 0 < left-- ? to.enqueue(new Uint8Array(1 << 20)) : to.close() },
+        }, { highWaterMark: 0 })
+        const { h } = handle(via(async () => answer(200, typed({ 'content-length': String(PASSES) }), body)), read)
+        await h.pipe(new WritableStream({ write: pass }))
+        letGo()
+      })
+
       add('H30: the idle limit times the network, not a reader that waits', async () => {
         // Each reader waits once, half as long again as the limit; the three run
         // side by side.
@@ -4446,6 +4493,32 @@ describe('binary: transport', { skip: SKIP || lacking('transport', ANY) }, () =>
     })
   }
 
+  if (null != write && has('stream')) {
+    add('a stream sent as $body lets go of each chunk that it has sent', async () => {
+      const { file, letGo } = await passing()
+      let took = 0
+      const taker = createServer((req, res) => {
+        req.on('data', (data: Buffer) => { took += data.byteLength })
+        req.on('end', () => {
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end('{"id":"p1"}')
+        })
+      })
+      await new Promise<void>((resolve) => taker.listen(0, '127.0.0.1', resolve))
+      try {
+        const sdk = client('http://127.0.0.1:' + (taker.address() as AddressInfo).port)
+        await sdk[write.accessor]()[write.op]({ ...needs(write.point).data,
+          $body: sdk.binary.stream(file(), { size: PASSES }) })
+      }
+      finally {
+        taker.closeAllConnections?.()
+        taker.close()
+      }
+      strictEqual(took, PASSES)
+      letGo()
+    })
+  }
+
   if (null != own) {
     add('an upload answered before it was read whole ends with that answer', async () => {
       await contained(async () => {
@@ -4466,6 +4539,20 @@ describe('binary: transport', { skip: SKIP || lacking('transport', ANY) }, () =>
         }
       })
     })
+
+    if (has('stream')) {
+      add('an upload lets go of each chunk that it has sent', async () => {
+        const { file, letGo } = await passing()
+        let took = 0
+        const sdk = via(async (_url: string, def: any) => {
+          for await (const chunk of def.body) took += chunk.byteLength
+          return json('{"id":"p1"}')
+        })
+        await handle(sdk, own).h.put(sdk.binary.stream(file(), { size: PASSES }))
+        strictEqual(took, PASSES)
+        letGo()
+      })
+    }
 
     add('an upload from memory runs on past the connect limit while it moves', async () => {
       const bytes = WHOLE.subarray(0, 200000)

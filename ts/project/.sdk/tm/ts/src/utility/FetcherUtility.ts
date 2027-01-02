@@ -402,6 +402,33 @@ function nodeFetch(ctx: Context, first: string, trust?: { pin: string, ca: strin
 }
 
 
+// Node's fetch sends a copy of a request, made by the body's `tee()`, which
+// keeps each chunk sent for the original that nothing reads. This `tee()`
+// keeps none: the first of its branches to be read has the stream.
+function uncopied(body: any): void {
+  if ('function' !== typeof body?.tee) {
+    return
+  }
+  let reader: any
+  const branch = () => {
+    let own = false
+    return new ReadableStream({
+      async pull(controller) {
+        if (!own && null != reader) {
+          throw new TypeError('a body that is sent as it is read has one reader')
+        }
+        own = true
+        reader = reader ?? body.getReader()
+        const { done, value } = await reader.read()
+        done ? controller.close() : controller.enqueue(value)
+      },
+      cancel: (reason) => own ? reader.cancel(reason) : undefined,
+    }, { highWaterMark: 0 })
+  }
+  body.tee = () => [branch(), branch()]
+}
+
+
 // Make HTTP call using library. Replace this utility for mocking etc.
 async function fetcher(
   ctx: Context,
@@ -471,6 +498,9 @@ async function fetcher(
   // Every attempt and every hop: a file can have grown since the last one.
   const fetch = async (url: string, def: Record<string, any>) => {
     await checkEmpty(def)
+    if (node && PLATFORM_FETCH === sysfetch) {
+      uncopied(def.body)
+    }
     return sender(url, def)
   }
   const send = (def: Record<string, any>) => follows && readable ?
