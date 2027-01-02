@@ -8923,8 +8923,8 @@ These faults are gone as well:
   with the status of the redirect. One to a host that Java's HTTP client does
   not reach, for an underscore or a letter outside ASCII in its name, now
   fails with `binary_redirect_refused`.
-- In `java`, `kotlin`, and `scala`, a `GET` states no `Content-Length: 0`. It
-  did on Java 19 and later.
+- In `java`, `kotlin`, and `scala`, a `GET` states no `Content-Length: 0` on
+  Java 19 and later. The HTTP client of an older Java adds one by itself.
 - In `kotlin`, a `progress` callback that throws a checked exception, such as
   an `IOException`, does not end the transfer.
 - In `rb`, on a Ruby whose `uri` library is older than 0.13.2, a redirect or a
