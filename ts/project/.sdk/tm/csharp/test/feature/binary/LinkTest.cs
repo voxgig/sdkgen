@@ -1313,7 +1313,9 @@ public class LinkTest
         Assert.Equal((0, 0), s.Counts());
         if (Has("stream"))
         {
-            // A source that fails because it is given up on is no failure of its own.
+            // A source that fails because it is given up on is no failure of its own. A request
+            // given up on can be counted late, with the next one.
+            var sent = 0;
             foreach (var last in new object[] { "take", new IOException("take") })
             {
                 s.Plan();
@@ -1323,14 +1325,16 @@ public class LinkTest
                     return last;
                 }), "take");
                 Refused(() => h.Put(BinarySource.Stream(client, stream), null, s.Ctrl()), "request_aborted");
-                Assert.True(s.Counts().Item2 < 2, "it was sent again");
+                sent += s.Counts().Item2;
             }
+            Assert.True(sent < 3, "one of them was sent again");
         }
         var late = s.Client();
         var by = s.Plan().On(late);
         GivenUpAsItAnswers(s, late);
         Refused(() => by.Put(Content(), null, s.Ctrl()), "request_aborted");
-        Assert.Single(s.Took());
+        // A request of the streams above can be this late.
+        Assert.Single(s.Took(), (req) => Whole() == req.Sum);
     }
 
     private static void SendEnd(LinkSite s)
