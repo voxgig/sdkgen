@@ -1,4 +1,4 @@
-import { flowSteps, leftWrites, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact, fileContentDigest, hasLiveScenarios, entitySlots, routeCall, routeParams, routeDirectPath } from '@voxgig/sdkgen'
+import { flowSteps, leftWrites, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact, fileContentDigest, hasLiveScenarios, entitySlots, linkedSlotOptions, routeCall, routeParams, routeDirectPath } from '@voxgig/sdkgen'
 import { flowOwnIdParams, flowRemoveChecked } from '@voxgig/sdkgen'
 
 import {
@@ -281,7 +281,7 @@ fn ${evar}_entity_stream() {
     }
 
     if (dofile) {
-      Content(fileFlowTest(model, entity, fileflow, ENVVAR, method, evar, rustcrate))
+      Content(fileFlowTest(model, target, entity, fileflow, ENVVAR, method, evar, rustcrate))
     }
 
     if (dobasic) {
@@ -824,7 +824,7 @@ ${parentMatch(step, matchvar, entity, srcdatavar)}`)
 // and a read compares with what the flow wrote. A source is a typed argument
 // beside the data, so a field or body put passes it in the call's sources. A write
 // that is switched off is named.
-function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any, method: string,
+function fileFlowTest(model: any, target: any, entity: any, flow: any, ENVVAR: any, method: string,
   evar: string, rustcrate: string): string {
   const steps: any[] = (flowSteps(flow) as any[]).filter((step: any) => false !== step.a)
   const writes = steps.some((step: any) => 'create' === step.o ||
@@ -832,7 +832,7 @@ function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any, method: s
   const ops = [...new Set(steps.map((step: any) => step.o))]
   const created = steps.some((step: any) => 'create' === step.o)
   const only = (() => {
-    const slots = entitySlots(entity)
+    const slots = entitySlots(entity, linkedSlotOptions(model, target))
     return 1 === slots.length && '' === slots[0].name
   })()
   const handle = (file: any) => only ? 'binary()' : `binary(${JSON.stringify(file.action ?? '')})`

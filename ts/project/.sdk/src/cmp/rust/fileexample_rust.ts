@@ -48,10 +48,10 @@ function mapLiteral(items: Item[]): string {
 
 // The entity's files as this target's reference and README show them.
 function fileLang(model: any, ent: any, target: any): FileLang {
-  const { feature, plugins } = fileMethods(model, target)
+  const { feature, plugins, links, sessions } = fileMethods(model, target)
   const Name = model.const.Name
   const err = Name + 'Error'
-  const slots = entitySlots(ent)
+  const slots = entitySlots(ent, { links, sessions })
   const eVar = fileExampleVarName(ent.name, LANG, LOCALS)
   const method = rustMethodName(ent.name)
   const cls = entityClassName(ent, entityCollection(model))

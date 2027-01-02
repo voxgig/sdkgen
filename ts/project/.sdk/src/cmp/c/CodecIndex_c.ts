@@ -1,6 +1,6 @@
 import {
   cmp, File, Folder, Content,
-  codecsUsed,
+  codecsUsed, linkedSlotOptions,
 } from '@voxgig/sdkgen'
 
 
@@ -9,8 +9,9 @@ import {
 // tells a test which are present, since a trimmed one cannot be linked.
 const CodecIndex = cmp(function CodecIndex(_props: any) {
   const { model } = _props.ctx$
+  const { target } = _props
 
-  const used = codecsUsed(model)
+  const used = codecsUsed(model, linkedSlotOptions(model, target))
 
   const decls: string[] = []
   if (used.form) {

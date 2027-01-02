@@ -11,7 +11,7 @@ import {
   Content,
   File,
   cmp,
-  entitySlots,
+  entitySlots, linkedSlotOptions,
   opReachable,
   invalidRequest,
   entityRecordIdField,
@@ -35,6 +35,7 @@ import { cEntityName } from './Language_c'
 const TestEntity = cmp(function TestEntity(props: any) {
   const ctx$ = props.ctx$
   const model: Model = ctx$.model
+  const target = props.target
   const entity: ModelEntity = props.entity
 
   const ident = cIdent(model)
@@ -99,7 +100,7 @@ int main(void) {
 `)
     }
 
-    Content(failureTests(ident, evar, entity, hasList))
+    Content(failureTests(ident, evar, entity, entitySlots(entity, linkedSlotOptions(model, target)), hasList))
     Content(routeTest(Name, ident, evar, entity))
     Content(directRouteTest(Name, model, entity))
 
@@ -118,7 +119,7 @@ int main(void) {
 // A failed operation fails a stream as it fails the operation: a transport
 // failure, and a hook that rejects the call. The caller's ctrl stays its own,
 // and an invalid request fails with validate's own error. A C hook cannot throw.
-function failureTests(ident: string, evar: string, entity: ModelEntity, hasList: boolean): string {
+function failureTests(ident: string, evar: string, entity: ModelEntity, slots: any[], hasList: boolean): string {
   const feature = (name: string) =>
     `!v_is_noval(getp(getp(shared_config(), "feature"), "${name}"))`
   let out = ''
@@ -163,7 +164,7 @@ function failureTests(ident: string, evar: string, entity: ModelEntity, hasList:
   }
 
   const bad = invalidRequest(entity)
-  const loadAnswersBytes = entitySlots(entity).some((slot: any) => '' === slot.name && null != slot.read)
+  const loadAnswersBytes = slots.some((slot: any) => '' === slot.name && null != slot.read)
   if (null != bad && !('load' === bad.op && loadAnswersBytes)) {
     const pairs = Object.entries(bad.args)
     const args = pairs

@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, camelify,
   File, Content, Folder, Fragment,
-  entityClassName, entityCollection, entitySlots, entitySession,
+  entityClassName, entityCollection, entitySlots, linkedSlotOptions, entitySession,
 } from '@voxgig/sdkgen'
 
 import {
@@ -71,7 +71,7 @@ static Entity* ${evar}_${opname}_with(Entity* e, voxgig_value* reqarg, const Bin
               }, a), {}))
 
       // The entity's binary slots, by name; "" is its own bytes.
-      const slots = entitySlots(entity)
+      const slots = entitySlots(entity, linkedSlotOptions(model, target))
       const cstr = (v: any) => null == v ? 'NULL' : JSON.stringify(String(v))
       const binarySlot = ({ indent }: any) => Content({ indent }, 0 === slots.length ? `
 static const BinarySlotDef* ${evar}_binary_slots(Entity* e, size_t* n) {

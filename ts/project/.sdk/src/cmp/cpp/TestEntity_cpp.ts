@@ -1,4 +1,4 @@
-import { entitySlots, flowSteps, leftWrites, invalidRequest, opReachable, flowLoadRoute, flowLoadReadsRecord, fact,
+import { entitySlots, linkedSlotOptions, flowSteps, leftWrites, invalidRequest, opReachable, flowLoadRoute, flowLoadReadsRecord, fact,
   fileContentDigest, routeCall, routeParams, routeDirectPath } from '@voxgig/sdkgen'
 import { flowOwnIdParams, flowRemoveChecked } from '@voxgig/sdkgen'
 
@@ -231,7 +231,7 @@ static void ${evar}_entity_stream() {
     }
 
     const hasList = opReachable((entity.op as any)?.list, [])
-    const failure = failureTests(ProjectName, entity, evar, method, hasList)
+    const failure = failureTests(ProjectName, entity, entitySlots(entity, linkedSlotOptions(model, target)), evar, method, hasList)
     Content(failure.code)
     const route = routeTest(ProjectName, entity, evar, method)
     Content(route.code)
@@ -434,11 +434,11 @@ ${leftWrites(flow).map((text) => `  std::cout << ${q('file: ' + flow.name + ' ' 
 // Failure paths through the real entity code: a failed or denied operation
 // fails its stream, stream() leaves the caller's ctrl alone, a throwing hook
 // fires PreUnexpected (throw false too), and validate refuses a bad request.
-function failureTests(ProjectName: string, entity: ModelEntity, evar: string,
+function failureTests(ProjectName: string, entity: ModelEntity, slots: any[], evar: string,
   method: string, hasList: boolean): { code: string, tests: string[] } {
   const tests: string[] = []
   const found = invalidRequest(entity)
-  const loadAnswersBytes = entitySlots(entity).some((slot: any) => '' === slot.name && null != slot.read)
+  const loadAnswersBytes = slots.some((slot: any) => '' === slot.name && null != slot.read)
   const bad = null != found && 'load' === found.op && loadAnswersBytes ? null : found
   if (!hasList && null == bad) {
     return { code: '', tests }

@@ -3,7 +3,7 @@ import * as Path from 'node:path'
 
 import {
   cmp, camelify,
-  File, Content, Folder, Fragment, entityCollection, entitySlots, entitySession,
+  File, Content, Folder, Fragment, entityCollection, entitySlots, linkedSlotOptions, entitySession,
 } from '@voxgig/sdkgen'
 
 import {
@@ -69,7 +69,7 @@ const Entity = cmp(function Entity(props: any) {
               }, a), {}))
 
       // The entity's binary slots, by name; "" is its own bytes.
-      const slots = entitySlots(entity)
+      const slots = entitySlots(entity, linkedSlotOptions(model, target))
       const only = 1 === slots.length && '' === slots[0].name
       const named = slots.some((s: any) => '' !== s.name)
       const param = only ? '' : named && !slots.some((s: any) => '' === s.name) ?

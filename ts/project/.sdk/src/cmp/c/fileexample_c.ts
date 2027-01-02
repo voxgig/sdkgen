@@ -41,10 +41,10 @@ const INCLUDES = '#include <stdio.h>\n#include <stdlib.h>\n#include "core/api.h"
 
 // The entity's files as this target's reference and README show them.
 function fileLang(model: any, ent: any, target: any): FileLang {
-  const { feature, plugins } = fileMethods(model, target)
+  const { feature, plugins, links, sessions } = fileMethods(model, target)
   const Name = model.const.Name
   const ident = cIdent(model)
-  const slots = entitySlots(ent)
+  const slots = entitySlots(ent, { links, sessions })
   const fn = cEntityName(ent.name)
   const evar = fileExampleVarName(ent.name, LANG, LOCALS)
   const handle = (slot: string) => fn + '_binary(' + evar + ', ' +

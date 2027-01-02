@@ -1,6 +1,6 @@
 import {
   cmp, each, Folder, File, Content,
-  codecSuite, entityClassName, entityCollection, entitySlots, entitySession, targetFeatures,
+  codecSuite, entityClassName, entityCollection, entitySlots, linkedSlotOptions, entitySession, targetFeatures,
 } from '@voxgig/sdkgen'
 
 import { rustMethodName } from './utility_rust'
@@ -34,7 +34,7 @@ const TestCodec = cmp(function TestCodec(props: any) {
 
   const arms = entities.map((e: any) => {
     const cls = entityClassName(e, coll)
-    const slots = entitySlots(e)
+    const slots = entitySlots(e, linkedSlotOptions(model, target))
     const only = 1 === slots.length && '' === slots[0].name
     const bin = only ? 'e.binary()' : 'e.binary(slot)'
     const slotrows = slots.map((s: any) =>
@@ -97,9 +97,9 @@ ${adapter}
         }`
   })
 
-  const adapters = entities.filter((e: any) => 0 < entitySlots(e).length).map((e: any) => {
+  const adapters = entities.filter((e: any) => 0 < entitySlots(e, linkedSlotOptions(model, target)).length).map((e: any) => {
     const cls = entityClassName(e, coll)
-    const slots = entitySlots(e)
+    const slots = entitySlots(e, linkedSlotOptions(model, target))
     const only = 1 === slots.length && '' === slots[0].name
     const bin = only ? 'self.0.binary()' : 'self.0.binary(&self.1)'
     return `struct H${cls}(Rc<${rustcrate}::entity::${cls}>, String);

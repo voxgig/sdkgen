@@ -12,7 +12,7 @@ import {
   entityCollection,
   targetFeatures,
   fact,
-  entitySlots,
+  entitySlots, linkedSlotOptions,
 } from '@voxgig/sdkgen'
 
 import {
@@ -75,7 +75,7 @@ const TestClean = cmp(function TestClean(props: any) {
   // slot names no handle.
   const slots: Slot[] = []
   each(entities, (entity: ModelEntity) => {
-    const found = entitySlots(entity)
+    const found = entitySlots(entity, linkedSlotOptions(model, target))
     const only = 1 === found.length && '' === found[0].name
     for (const s of found) {
       for (const way of ['read', 'write']) {

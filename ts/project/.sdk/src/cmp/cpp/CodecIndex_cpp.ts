@@ -1,6 +1,6 @@
 import {
   cmp, File, Folder, Content,
-  codecsUsed,
+  codecsUsed, linkedSlotOptions,
 } from '@voxgig/sdkgen'
 
 import { ownNames } from './utility_cpp'
@@ -11,8 +11,9 @@ import { ownNames } from './utility_cpp'
 // tell a test which are present, since a trimmed one cannot be included.
 const CodecIndex = cmp(function CodecIndex(props: any) {
   const { model } = props.ctx$
+  const { target } = props
 
-  const used = codecsUsed(model)
+  const used = codecsUsed(model, linkedSlotOptions(model, target))
 
   const includes = ['form', 'multipart', 'raw', 'handle']
     .filter((name) => (used as any)[name])

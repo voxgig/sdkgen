@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, camelify,
   File, Content, Folder, Fragment,
-  entityClassName, entityCollection, entitySlots, entitySession,
+  entityClassName, entityCollection, entitySlots, linkedSlotOptions, entitySession,
 } from '@voxgig/sdkgen'
 
 import {
@@ -95,7 +95,7 @@ const Entity = cmp(function Entity(props: any) {
         }
       })
 
-      BinarySlots({ entity, cls })
+      BinarySlots({ target, entity, cls })
 
       SessionDriver({ entity, cls, session, Name: model.const.Name })
 
@@ -107,8 +107,9 @@ const Entity = cmp(function Entity(props: any) {
 
 // Rust has no optional argument: a lone unnamed slot takes none, else `binary("")`.
 const BinarySlots = cmp(function BinarySlots(props: any) {
-  const { entity, cls } = props
-  const slots = entitySlots(entity)
+  const { model } = props.ctx$
+  const { target, entity, cls } = props
+  const slots = entitySlots(entity, linkedSlotOptions(model, target))
   if (0 === slots.length) {
     return
   }

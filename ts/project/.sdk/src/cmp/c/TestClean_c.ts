@@ -12,7 +12,7 @@ import {
   entityCollection,
   targetFeatures,
   fact,
-  codecsUsed,
+  codecsUsed, linkedSlotOptions,
 } from '@voxgig/sdkgen'
 
 import {
@@ -74,7 +74,7 @@ const TestClean = cmp(function TestClean(props: any) {
 
   File({ name: 'clean_test.c' }, () => {
     Content(render({
-      Name, ident, auth, features, candidates, handled: codecsUsed(model).handle, skips: cleanSkips(model),
+      Name, ident, auth, features, candidates, handled: codecsUsed(model, linkedSlotOptions(model, target)).handle, skips: cleanSkips(model),
     }))
   })
 })

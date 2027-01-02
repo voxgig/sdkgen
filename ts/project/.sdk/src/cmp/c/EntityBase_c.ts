@@ -8,7 +8,7 @@ import {
   Fragment,
   cmp,
   each,
-  entitySlots,
+  entitySlots, linkedSlotOptions,
   entitySession,
 } from '@voxgig/sdkgen'
 
@@ -29,6 +29,7 @@ import { cEntityName } from './Language_c'
 // second (it includes sdk.h in turn).
 const EntityBase = cmp(async function EntityBase(props: any) {
   const { model, stdrep } = props.ctx$
+  const { target } = props
 
   const Name = model.const.Name
   const ident = cIdent(model)
@@ -69,7 +70,7 @@ Entity* ${evar}_entity_new(${Name}SDK* client, voxgig_value* entopts);
 Entity* ${ident}_${evar}(${Name}SDK* client, voxgig_value* entopts);
 voxgig_value* ${evar}_stream(Entity* e, const char* action, voxgig_value* args, voxgig_value* callopts, PNError** err);
 `)
-        if (0 < entitySlots(ent).length) {
+        if (0 < entitySlots(ent, linkedSlotOptions(model, target)).length) {
           Content(`BinaryHandle ${evar}_binary(Entity* e, const char* slot);
 `)
         }
