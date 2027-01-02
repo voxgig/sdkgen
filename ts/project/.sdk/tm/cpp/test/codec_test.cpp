@@ -515,6 +515,7 @@ void plainCase(const std::string& ename, const std::string& op, const Value& poi
 // ---- connect and idle limits, around a supplied fetch, on a virtual clock ----
 
 long long CLOCK = 0;
+int ASKED = 0;
 
 Value chunks(std::function<Value()> next) {
   return Value(vs::Injector([next](vs::Injection&, const Value& arg, const std::string&,
@@ -527,6 +528,7 @@ Value chunks(std::function<Value()> next) {
 Value limitFetch() {
   return Value(vs::Injector([](vs::Injection&, const Value& args, const std::string&,
                                const Value&) -> Value {
+    ASKED++;
     std::string url = as_str(vs::getelem(args, Value(int64_t(0))));
     Value def = vs::getelem(args, Value(int64_t(1)));
     auto ends = [&url](const std::string& p) {
@@ -575,14 +577,16 @@ Value limitFetch() {
 
 std::vector<std::shared_ptr<ProjectNameSDK>> LIMIT_CLIENTS;
 
-std::shared_ptr<ProjectNameSDK> limitClient(const Value& binary, const Value& timeout = Value::undef()) {
+std::shared_ptr<ProjectNameSDK> limitClient(const Value& binary, const Value& timeout = Value::undef(),
+                                            bool retried = false) {
   CLOCK = 0;
+  ASKED = 0;
   Value now = Value(vs::Injector([](vs::Injection&, const Value&, const std::string&,
                                     const Value&) -> Value { return Value(CLOCK); }));
   Value b = vmap({ { "now", now } });
   for (const auto& kv : *binary.as_map()) map_put(b, kv.first, kv.second);
   // With retry off: another attempt would find an upload's stream spent.
-  Value feature = vmap({ { "binary", b }, { "retry", vmap({ { "active", Value(false) } }) } });
+  Value feature = vmap({ { "binary", b }, { "retry", vmap({ { "active", Value(retried) } }) } });
   if (timeout.is_map()) {
     Value t = vmap({ { "now", now } });
     for (const auto& kv : *timeout.as_map()) map_put(t, kv.first, kv.second);
@@ -657,6 +661,11 @@ void limitCases() {
     report(x.err && "timeout" == x.err->code && x.err->timeout.is_undef() &&
       std::string::npos != x.err->msg.find("exceeded timeout"),
       "limits: a record request fails the feature's own timeout", why(x));
+    if ("retry" == makeFeature("retry")->getName()) {
+      x = exchange(limitClient(vmap({ { "connect", Value(60) } }), t, true), "/silent");
+      report(lapsed(x, "connect", 60) && 1 == ASKED, "limits: a lapse ends the retry beneath timeout",
+        why(x) + " after " + std::to_string(ASKED) + " requests");
+    }
   }
 }
 

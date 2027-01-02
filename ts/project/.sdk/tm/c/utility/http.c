@@ -309,12 +309,6 @@ typedef struct {
   int aborted;
 } HttpConn;
 
-static int64_t monotonic_ms(void) {
-  struct timespec ts;
-  clock_gettime(CLOCK_MONOTONIC, &ts);
-  return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
-}
-
 #define HTTP_UNBOUNDED ((int64_t)1 << 40)
 
 static int64_t remaining(HttpConn* c) {
@@ -1561,14 +1555,17 @@ voxgig_value* http_fetch_hop(Context* ctx, const char* first, const char* url,
   c->connect_ms = c->transfer ? transfer_limit(ctx, "connect") : 0;
   c->idle_ms = c->transfer ? transfer_limit(ctx, "idle") : 0;
   // The definition's limit, the timeout feature's or a token refresh's, bounds a
-  // record request.
-  int64_t deadline = HTTP_TIMEOUT_MS;
+  // record request: by what is left of it, where the definition says when it ends.
+  c->deadline = c->start + HTTP_TIMEOUT_MS;
   voxgig_value* bounded = getp(fetchdef, "timeout");
-  if (voxgig_is_number(bounded) && 0 < to_int(bounded) && to_int(bounded) <= deadline) {
-    deadline = to_int(bounded);
-    c->bound = deadline;
+  voxgig_value* ends = getp(fetchdef, "deadline");
+  if (voxgig_is_number(bounded) && 0 < to_int(bounded)) {
+    int64_t end = voxgig_is_number(ends) ? to_int(ends) : c->start + to_int(bounded);
+    if (end <= c->deadline) {
+      c->deadline = end;
+      c->bound = to_int(bounded);
+    }
   }
-  c->deadline = c->start + deadline;
   bad = dial(c, proxied ? proxy.host : u.host, proxied ? proxy.port : u.port, why, sizeof(why));
   if (NULL == bad && proxied && u.tls) bad = tunnel(c, &u, &proxy);
   if (NULL == bad && u.tls) {

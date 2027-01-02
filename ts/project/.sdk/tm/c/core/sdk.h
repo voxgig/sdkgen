@@ -141,6 +141,7 @@ bool v_text_eq(voxgig_value* a, voxgig_value* b);
 
 // Clock / sleep / rand (mirrors helpers.rs).
 int64_t now_ms(void);
+int64_t monotonic_ms(void);
 void sleep_ms(int64_t ms);
 int64_t rand_int(int64_t n);
 

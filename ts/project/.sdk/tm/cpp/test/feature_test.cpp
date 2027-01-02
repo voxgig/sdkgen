@@ -565,6 +565,33 @@ static void timeout_lateFailureTimesOut() {
   ASSERT_EQ(f->count, 1, "expected 1 timeout");
 }
 
+// The attempt goes on in its own thread: what it sends is counted after the
+// time that two more attempts would take.
+static void timeout_aDeadlineEndsTheRetryBeneathIt() {
+  if (!have({"timeout", "retry"})) return;
+  auto sent = std::make_shared<std::atomic<int>>(0);
+  auto ended = std::make_shared<std::atomic<int>>(0);
+  FetcherFn server = [sent, ended](CtxPtr ctx, const std::string&, const Value& fetchdef) -> Value {
+    ++*sent;
+    for (int i = 0; i < 30 && !fopt::fcancelled(fetchdef); i++) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    if (fopt::fcancelled(fetchdef)) ++*ended;
+    throw ctx->makeError("fetch_transport", "the request was ended");
+  };
+  auto f = std::make_shared<TimeoutFeature>();
+  auto h = fhMake(server, {FF(std::make_shared<RetryFeature>(), fhMap({{"minDelay", Value(1)}})),
+      FF(f, fhMap({{"ms", Value(30)}}))});
+  static std::vector<decltype(h)> keep;
+  keep.push_back(h);
+  FhOpResult res = h->op(fhOp("load"));
+  ASSERT_EQ(fhErrCode(res.err), std::string("timeout"), "expected timeout error");
+  ASSERT_EQ(f->count, 1, "expected 1 timeout");
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  ASSERT_EQ(sent->load(), 1, "expected 1 request");
+  ASSERT_EQ(ended->load(), 1, "expected the request ended by its signal");
+}
+
 static void timeout_fastRequestPasses() {
   if (!have({"timeout"})) return;
   auto h = fhMake(nullptr, {FF(std::make_shared<TimeoutFeature>(), fhMap({{"ms", Value(1000)}}))});
@@ -3065,6 +3092,7 @@ int main() {
   T_RUN(timeout_slowRequestTimesOut);
   T_RUN(timeout_lateResponseTimesOutHoweverLateTheCallerLooks);
   T_RUN(timeout_lateFailureTimesOut);
+  T_RUN(timeout_aDeadlineEndsTheRetryBeneathIt);
   T_RUN(timeout_fastRequestPasses);
   T_RUN(timeout_msZeroDisables);
   T_RUN(timeout_costNamesTheSourceOfAnAnsweredAttempt);

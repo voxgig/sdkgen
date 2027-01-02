@@ -1,5 +1,7 @@
 #include "transfer.hpp"
 
+#include <atomic>
+
 #include "option.hpp"
 #include "origin.hpp"
 #include "prepare_headers.hpp"
@@ -47,6 +49,10 @@ SdkErrorPtr transferTimeout(const CtxPtr& ctx, const std::string& kind, int64_t 
                        : "moved no byte within its idle timeout") +
     " of " + std::to_string(ms) + "ms");
   err->timeout = vmap({ { "kind", Value(kind) }, { "ms", Value(static_cast<long long>(ms)) } });
+  const auto lapsed = ctx->out.held.find("lapsed");
+  if (ctx->out.held.end() != lapsed) {
+    std::static_pointer_cast<std::atomic<bool>>(lapsed->second)->store(true);
+  }
   return err;
 }
 

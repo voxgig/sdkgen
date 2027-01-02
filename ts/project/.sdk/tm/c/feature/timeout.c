@@ -1,9 +1,10 @@
 // Per-request timeout (mirrors feature/timeout.rs). The active transport is
 // wrapped with a deadline of `ms` milliseconds (default 30000; <= 0
-// disables), passed to the default transport as fetchdef `timeout`. The
-// transport is synchronous, so the elapsed (injectable `now`) clock is also
-// checked around the inner call: when the call took longer than the
-// deadline its result is let go and a `timeout` error is returned instead.
+// disables), passed to the default transport as fetchdef `timeout`, with the
+// instant it ends at, by monotonic_ms(), as `deadline`. The transport is
+// synchronous, so the elapsed (injectable `now`) clock is also checked around
+// the inner call: when the call took longer than the deadline its result is
+// let go and a `timeout` error is returned instead.
 
 #include "scope.h"
 
@@ -32,6 +33,33 @@ typedef struct {
   TimeoutTrack* track;
 } TimeoutState;
 
+// What a deadline, or a limit of a file transfer, has ended stays ended: the
+// definition's signal is done from then on, and a retry beneath neither waits
+// nor sends again.
+typedef struct {
+  Context* ctx;
+  int64_t end; // 0: a file transfer, which has its limits alone
+  voxgig_value* signal;
+} Ending;
+
+static voxgig_value* ending(void* ud, voxgig_value* arg) {
+  (void)arg;
+  Ending* e = (Ending*)ud;
+  bool over = 0 < e->end ? e->end <= monotonic_ms()
+    : voxgig_is_bool(ctx_out_extra_get(e->ctx, "lapsed"));
+  return v_bool(over || signal_cancelled(e->signal));
+}
+
+static voxgig_value* ending_def(Context* ctx, voxgig_value* fetchdef, int64_t end) {
+  Ending* e = (Ending*)calloc(1, sizeof(Ending));
+  e->ctx = ctx;
+  e->end = end;
+  e->signal = getp(fetchdef, "signal");
+  voxgig_value* def = map_copied(fetchdef);
+  setp(def, "signal", v_closure(ending, e, free));
+  return def;
+}
+
 static voxgig_value* timeout_fetch(Fetcher* self, Context* ctx, const char* url,
                                    voxgig_value* fetchdef, PNError** err) {
   TimeoutState* st = (TimeoutState*)self->state;
@@ -40,20 +68,18 @@ static voxgig_value* timeout_fetch(Fetcher* self, Context* ctx, const char* url,
   // A file transfer is bounded by its connect and idle limits instead,
   // which the core fetcher applies.
   TransferView view;
-  int64_t ms = fopt_int(options, "ms", 30000);
-  if (ms <= 0 || transfer_view(ctx, fetchdef, &view)) {
-    return fetcher_call(st->inner, ctx, url, fetchdef, err);
+  if (transfer_view(ctx, fetchdef, &view)) {
+    ctx_out_extra_set(ctx, "lapsed", v_undef());
+    return fetcher_call(st->inner, ctx, url, ending_def(ctx, fetchdef, 0), err);
   }
+  int64_t ms = fopt_int(options, "ms", 30000);
+  if (ms <= 0) return fetcher_call(st->inner, ctx, url, fetchdef, err);
 
   // The deadline also bounds the default transport's own wait.
-  voxgig_value* def = voxgig_new_map();
-  if (voxgig_is_map(fetchdef)) {
-    voxgig_map* fm = voxgig_as_map(fetchdef);
-    for (size_t i = 0; i < fm->len; i++) {
-      setp(def, fm->entries[i].key, fm->entries[i].value);
-    }
-  }
+  int64_t end = monotonic_ms() + ms;
+  voxgig_value* def = ending_def(ctx, fetchdef, end);
   setp(def, "timeout", v_num((double)ms));
+  setp(def, "deadline", v_num((double)end));
 
   int64_t start = fopt_now_call(options);
   PNError* e = NULL;
@@ -62,7 +88,7 @@ static voxgig_value* timeout_fetch(Fetcher* self, Context* ctx, const char* url,
   // The default transport reports a lapse of this deadline, which the clock
   // here may not show yet, as a timeout carrying no transfer limit.
   bool lapsed = NULL != e && 0 == strcmp(e->code, "timeout") && NULL == e->timeout;
-  if (lapsed || fopt_now_call(options) - start > ms) {
+  if (lapsed || (NULL != e && end <= monotonic_ms()) || fopt_now_call(options) - start > ms) {
     answer_body_cancel(out);
     st->track->count += 1;
     st->track->ms = ms;

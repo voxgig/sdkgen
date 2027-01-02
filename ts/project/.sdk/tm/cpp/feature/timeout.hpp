@@ -105,14 +105,30 @@ private:
     }
   };
 
+  // What a deadline, or a limit of a file transfer, has ended stays ended: the
+  // definition's signal is done from then on, and a retry beneath neither
+  // waits nor sends again.
+  static Value ending(const Value& fetchdef, std::function<bool()> over) {
+    Value signal = getp(fetchdef, "signal");
+    Value def = fetchdef.is_map() ? Value(std::make_shared<vs::Map>(*fetchdef.as_map())) : vmap();
+    map_put(def, "signal", Value(vs::Injector([signal, over](vs::Injection&, const Value&,
+        const std::string&, const Value&) -> Value {
+      return Value(over() || signalCancelled(signal));
+    })));
+    return def;
+  }
+
   Value withTimeout(CtxPtr ctx, const std::string& url, const Value& fetchdef,
                     std::function<Value(CtxPtr, const std::string&, const Value&)> inner) {
     // A file transfer is bounded by its connect and idle limits instead,
     // which the core fetcher applies.
-    int deadline = fopt::foptInt(options, "ms", 30000);
-    if (deadline <= 0 || util::transferView(ctx, fetchdef).present) {
-      return inner(ctx, url, fetchdef);
+    if (util::transferView(ctx, fetchdef).present) {
+      auto lapsed = std::make_shared<std::atomic<bool>>(false);
+      ctx->out.held["lapsed"] = lapsed;
+      return inner(ctx, url, ending(fetchdef, [lapsed]() { return lapsed->load(); }));
     }
+    int deadline = fopt::foptInt(options, "ms", 30000);
+    if (deadline <= 0) return inner(ctx, url, fetchdef);
 
     // The deadline runs from here, not from the wait below: a caller paused
     // between the two would otherwise find a late response complete and take
@@ -122,12 +138,14 @@ private:
     // unobserved on its detached thread.
     fopt::NowFn now = fopt::foptNow(options);
     const long long start = now();
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(deadline);
+    auto past = [end]() { return end <= std::chrono::steady_clock::now(); };
     auto arrived = std::make_shared<std::atomic<long long>>(LLONG_MAX);
     auto prom = std::make_shared<std::promise<Value>>();
     auto late = std::make_shared<Late>();
     std::future<Value> fut = prom->get_future();
-    Apart apart(ctx, fetchdef);
-    std::thread([own = apart.ctx, url, sent = apart.fetchdef, inner, prom, now, arrived, late]() {
+    Apart apart(ctx, ending(fetchdef, past));
+    std::thread([own = apart.ctx, url, sent = apart.fetchdef, inner, prom, now, past, arrived, late]() {
       try {
         Value out = inner(own, url, sent);
         arrived->store(now());
@@ -135,7 +153,7 @@ private:
         if (late->gone) util::cancelBody(out);
         else prom->set_value(out);
       } catch (...) {
-        arrived->store(now());
+        if (!past()) arrived->store(now());
         try {
           prom->set_exception(std::current_exception());
         } catch (...) {

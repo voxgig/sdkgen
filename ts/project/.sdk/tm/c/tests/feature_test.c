@@ -672,6 +672,29 @@ static void test_timeout_leaves_transfer_lapse(void) {
   CHECK_INT_EQ(fh_track_int(f, "count"), 0, "timeout: a transfer's idle lapse is not recorded");
 }
 
+// Waits for its signal, and not for ever, and fails.
+static voxgig_value* rep_until_done(void* ud, int64_t n, voxgig_value* fd, Context* ctx,
+                                    PNError** e) {
+  (void)n;
+  *(int*)ud += 1;
+  int64_t began = monotonic_ms();
+  while (!signal_cancelled(getp(fd, "signal")) && monotonic_ms() - began < 5000) sleep_ms(5);
+  *e = context_make_error(ctx, "fetch_transport", "the request was ended");
+  return NULL;
+}
+
+static void test_timeout_a_deadline_ends_the_retry_beneath_it(void) {
+  if (!fh_present("timeout") || !fh_present("retry")) return;
+  int asked = 0;
+  Feature* f = feature_timeout_new();
+  FhFeat feats[] = {{feature_retry_new(), cmap(1, "minDelay", v_num(1))},
+                    {f, cmap(1, "ms", v_num(30))}};
+  FhHarness h = fh_make(fh_recorder(rep_until_done, &asked, NULL), feats, 2);
+  CHECK_STR_EQ(fh_err_code(fh_op(&h, op_load()).err), "timeout", "timeout over retry: its error");
+  CHECK_INT_EQ(asked, 1, "timeout over retry: one request");
+  CHECK_INT_EQ(fh_track_int(f, "count"), 1, "timeout over retry: one timeout recorded");
+}
+
 // =============================================================================
 // ratelimit
 // =============================================================================
@@ -3733,6 +3756,7 @@ int main(void) {
   RUN(test_timeout_inactive_does_not_wrap);
   RUN(test_timeout_records_reported_lapse);
   RUN(test_timeout_leaves_transfer_lapse);
+  RUN(test_timeout_a_deadline_ends_the_retry_beneath_it);
   // ratelimit
   RUN(test_ratelimit_throttles_once_burst_spent);
   RUN(test_ratelimit_burst_defaults_to_rate_and_refills);

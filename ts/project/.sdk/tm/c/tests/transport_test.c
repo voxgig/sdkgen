@@ -28,6 +28,7 @@ int main(void) {
 #include "../utility/tls/tls.h"
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <signal.h>
@@ -510,12 +511,12 @@ static void limit_answer(int c) {
   }
 }
 
-static void limit_serve(int fd) {
+static void limit_serve(int fd, int noted) {
   signal(SIGPIPE, SIG_IGN);
   signal(SIGCHLD, SIG_IGN);
   for (;;) {
     int c = accept(fd, NULL, NULL);
-    if (c < 0) continue;
+    if (c < 0 || 1 != write(noted, "c", 1)) continue;
     if (0 == fork()) {
       close(fd);
       alarm(10);
@@ -526,6 +527,13 @@ static void limit_serve(int fd) {
     }
     close(c);
   }
+}
+
+// How many connections the limits listener took since the last look.
+static int connections(int noted) {
+  char seen[256];
+  ssize_t n = read(noted, seen, sizeof(seen));
+  return n < 0 ? 0 : (int)n;
 }
 
 static Context* transfer_ctx(ProjectNameSDK* sdk, const char* direction) {
@@ -1159,11 +1167,14 @@ int main(void) {
   // ---- connect and idle limits (L1 to L7) --------------------------------
   int lport = 0;
   int lfd = listen_loopback(&lport);
+  int noted[2];
+  CHECK(0 == pipe(noted), "a pipe for the limits listener");
+  fcntl(noted[0], F_SETFL, O_NONBLOCK);
   fflush(NULL);
   pid_t limits = fork();
   if (0 == limits) {
     setpgid(0, 0);
-    limit_serve(lfd);
+    limit_serve(lfd, noted[1]);
     _exit(0);
   }
   close(lfd);
@@ -1234,6 +1245,24 @@ int main(void) {
     CHECK(NULL != err && 0 == strcmp(err->code, "timeout") && NULL == err->timeout &&
       NULL != strstr(err->msg, "exceeded timeout of 50ms"),
       "L7: the transport's lapse of the deadline is the feature's timeout");
+  }
+
+  if (fh_has_feature("timeout") && fh_has_feature("retry")) {
+    ProjectNameSDK* both = projectname_sdk_new(at_path(cmap(3, "base", v_str(lbase),
+      "auth", cmap(1, "active", v_bool(false)), "feature", cmap(3,
+      "binary", cmap(2, "connect", v_num(300), "idle", v_num(20000)),
+      "retry", cmap(1, "active", v_bool(true)),
+      "timeout", cmap(2, "active", v_bool(true), "ms", v_num(300))))), NULL);
+    voxgig_value* asks = cmap(2, "method", v_str("GET"), "headers", v_map());
+    snprintf(url, sizeof(url), "%s/silent", lbase);
+    connections(noted[0]);
+    fetch_on(both, url, asks, &err);
+    CHECK(NULL != err && 0 == strcmp(err->code, "timeout") && NULL == err->timeout,
+      "L8: the deadline ends a request and its retries");
+    CHECK_INT_EQ(connections(noted[0]), 1, "L8: one request within the deadline");
+    transfer_on(both, "read", url, asks, &err);
+    CHECK(lapsed(err, "connect", 300), "L8: a limit ends a file's request and its retries");
+    CHECK_INT_EQ(connections(noted[0]), 1, "L8: one request within the limit");
   }
   kill(-limits, SIGKILL);
   kill(limits, SIGKILL);

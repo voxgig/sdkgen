@@ -259,6 +259,7 @@ PNError* transfer_timeout_error(Context* ctx, const char* kind, int64_t ms) {
     (long long)ms);
   PNError* err = context_make_error(ctx, "timeout", msg);
   err->timeout = v_keep(cmap(2, "kind", v_str(kind), "ms", v_num((double)ms)));
+  if (NULL != ctx) ctx_out_extra_set(ctx, "lapsed", v_bool(true));
   return err;
 }
 
