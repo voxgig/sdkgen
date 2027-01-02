@@ -19,20 +19,20 @@ use crate::core::control::{
     Transfer, TransferInfo,
 };
 use crate::core::error::ProjectNameError;
-use crate::core::helpers::{get_str, getp, setp};
+use crate::core::helpers::{get_str, getp, now_ms, setp};
 use crate::core::response::{header_value, Response};
 use crate::core::types::{Feature, OpWith, OutVal};
-use crate::feature::support::fopt_bool;
+use crate::feature::support::{fopt_bool, fres_status};
 use crate::utility::binary::{
     aborted, cut_utf8, io_error, max_buffer, plugin_inactive, sdk_error, stream_failed, BinaryCall,
     BinaryExt, BinaryReadStream, BinarySource, SessionCall, Sink, SlotInfos,
 };
 use crate::utility::clean::clean_str;
-use crate::utility::media::{body_bytes, RAW_BODY};
+use crate::utility::media::{body_bytes, retry_after_ms, RAW_BODY};
 use crate::utility::option::{feature_path, path};
 use crate::utility::transfer::{
-    answered_file, body_failure, content_coding, content_range, header_integer, length_failure,
-    numeric_option, range_answered, HeaderInt, SAFE_MAX,
+    answered_file, body_failure, call_cancelled, content_coding, content_range, header_integer,
+    length_failure, numeric_option, range_answered, transfer_limits, HeaderInt, SAFE_MAX,
 };
 use crate::utility::voxgigstruct::Value;
 
@@ -41,6 +41,10 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 const DIGESTS: [&str; 2] = ["sha-512", "sha-256"];
 
 const DEFAULT_MAX_BYTES: u64 = 1073741824;
+
+const ATTEMPTS: u64 = 5;
+
+const POLL: Duration = Duration::from_millis(10);
 
 type Res<T> = Result<T, ProjectNameError>;
 
@@ -500,14 +504,8 @@ impl Feature for BinaryFeature {
             }
         }
         if "read" == t.direction {
-            if let Some(range) = &t.range {
-                set_header(&headers, "range", &range_header(range));
-            }
-            if let Some(v) = &t.if_range {
-                set_header(&headers, "if-range", v);
-            }
-            if self.core.identity() {
-                set_header(&headers, "accept-encoding", "identity");
+            for (name, value) in self.core.file_headers(&t) {
+                set_header(&headers, name, &value);
             }
         } else if let Some(digest) = &t.repr_digest {
             set_header(&headers, "repr-digest", digest);
@@ -520,7 +518,6 @@ impl Feature for BinaryFeature {
         }
     }
 
-    // What an upload's answer says of the stored version.
     fn pre_done(&mut self, ctx: &Rc<Context>) {
         session::done(ctx);
         let Some(transfer) = ctx.transfer() else {
@@ -535,17 +532,22 @@ impl Feature for BinaryFeature {
             Some(r) => (r.borrow().status, r.borrow().headers.clone()),
             None => (0, Value::Noval),
         };
-        let mut t = transfer.borrow_mut();
-        let etag = header_value(&headers, "etag");
-        let info = TransferInfo {
-            status,
-            size: Some(t.count),
-            etag: Some(etag).filter(|e| !e.is_empty()),
-            ..Default::default()
-        };
-        t.status = Some(status);
-        t.info = Some(info);
+        stored(&transfer, status, &headers);
     }
+}
+
+// What an upload's answer says of the stored version.
+fn stored(transfer: &Rc<RefCell<Transfer>>, status: i64, headers: &Value) {
+    let mut t = transfer.borrow_mut();
+    let etag = header_value(headers, "etag");
+    let info = TransferInfo {
+        status,
+        size: Some(t.count),
+        etag: Some(etag).filter(|e| !e.is_empty()),
+        ..Default::default()
+    };
+    t.status = Some(status);
+    t.info = Some(info);
 }
 
 // A body from memory went whole in one attempt; a streamed one counted itself.
@@ -626,8 +628,71 @@ impl BinaryCore {
         }
     }
 
-    fn transfer(&self, call: &BinaryCall, opts: &Value, ctrl: &BinaryCtrl) -> Rc<RefCell<Transfer>> {
-        let transfer = Rc::new(RefCell::new(Transfer::new(&call.slot, call.direction)));
+    // What a request for a file asks of it: a part, unchanged, uncoded.
+    fn file_headers(&self, t: &Transfer) -> Vec<(&'static str, String)> {
+        let mut out = Vec::new();
+        if let Some(range) = &t.range {
+            out.push(("range", range_header(range)));
+        }
+        if self.identity() {
+            out.push(("accept-encoding", "identity".to_string()));
+        }
+        if let Some(v) = &t.if_range {
+            out.push(("if-range", v.clone()));
+        }
+        out
+    }
+
+    // The API answers for a file that is still to be made with status 202 and a
+    // time to wait. A GET is then sent again, after `idle` at the latest, and in
+    // one call fewer times than `attempts`.
+    fn ready(
+        &self,
+        ctx: &Rc<Context>,
+        transfer: &Rc<RefCell<Transfer>>,
+        method: &str,
+        ask: &dyn Fn() -> Res<Value>,
+    ) -> Res<Value> {
+        let attempts = numeric_option(&getp(&self.options.borrow(), "attempts"), ATTEMPTS, 1);
+        loop {
+            let response = ask()?;
+            let asked = Some(202) == fres_status(&response) && method.eq_ignore_ascii_case("GET");
+            let wait = retry_after_ms(&header_value(&getp(&response, "headers"), "retry-after"), now_ms());
+            let waits = 1 + transfer.borrow().waits;
+            let Some(wait) = wait.filter(|_| asked && waits < attempts) else {
+                return Ok(response);
+            };
+            transfer.borrow_mut().waits = waits;
+            *ctx.stream_in.borrow_mut() = None;
+            self.pause(ctx, wait, &|| call_cancelled(ctx))?;
+        }
+    }
+
+    // Waits as long as an answer asks, after `idle` at the latest.
+    fn pause(&self, ctx: &Rc<Context>, wait: i64, stop: &dyn Fn() -> bool) -> Res<()> {
+        let (_, idle) = transfer_limits(ctx);
+        let wait = u64::try_from(wait).unwrap_or(0);
+        let end = Instant::now() + Duration::from_millis(if 0 < idle { wait.min(idle) } else { wait });
+        loop {
+            if stop() {
+                return Err(aborted());
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(());
+            }
+            std::thread::sleep(left.min(POLL));
+        }
+    }
+
+    fn transfer(
+        self: &Rc<Self>,
+        slot: &str,
+        direction: &str,
+        opts: &Value,
+        ctrl: &BinaryCtrl,
+    ) -> Rc<RefCell<Transfer>> {
+        let transfer = Rc::new(RefCell::new(Transfer::new(slot, direction)));
         {
             let mut t = transfer.borrow_mut();
             t.if_match = get_str(opts, "ifMatch");
@@ -636,6 +701,13 @@ impl BinaryCore {
             t.signal = Some(getp(&ctrl.ctrl, "signal"));
         }
         let weak: Weak<RefCell<Transfer>> = Rc::downgrade(&transfer);
+        if "read" == direction {
+            let (core, own) = (self.clone(), weak.clone());
+            transfer.borrow_mut().ready = Some(Rc::new(move |ctx, method, ask| match own.upgrade() {
+                Some(transfer) => core.ready(ctx, &transfer, method, ask),
+                None => ask(),
+            }));
+        }
         let progress = ctrl.progress.clone();
         let last: Cell<Option<Instant>> = Cell::new(None);
         transfer.borrow_mut().tick = Some(Rc::new(move |last_call: bool| {
@@ -683,7 +755,7 @@ impl BinaryCore {
     ) -> Res<Rc<RefCell<Transfer>>> {
         self.allowed(call)?;
         let range = if from.is_some() { None } else { parse_range(opts)? };
-        let transfer = self.transfer(call, opts, ctrl);
+        let transfer = self.transfer(&call.slot, call.direction, opts, ctrl);
         {
             let mut t = transfer.borrow_mut();
             t.range = range;
@@ -1281,7 +1353,7 @@ impl BinaryExt for BinaryCore {
 
     fn put(self: Rc<Self>, call: &BinaryCall, source: BinarySource, opts: &Value, ctrl: BinaryCtrl) -> Res<()> {
         self.allowed(call)?;
-        let transfer = self.transfer(call, opts, &ctrl);
+        let transfer = self.transfer(&call.slot, call.direction, opts, &ctrl);
         transfer.borrow_mut().total = source.known_size();
         if let Some(alg) = get_str(opts, "digest") {
             let rootctx = self.ctx_for(call)?;

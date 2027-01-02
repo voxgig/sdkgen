@@ -1,26 +1,25 @@
-// An upload session's driver: send() is a loop over the entity's own
-// operations, reading the offset and appending from it in chunks, each one
-// run of the pipeline; the dialect's plugin says what goes on the wire.
+// An upload session's driver: a loop that reads the offset and appends from
+// it in chunks, whichever way the session is reached. send() reaches it by the
+// entity's own operations, each one run of the pipeline.
 
 use std::cell::RefCell;
 use std::io::Read;
 use std::rc::Rc;
-use std::time::Instant;
 
 use ring::digest::{Context as Hash, SHA256};
 
-use super::{denied, whole, BinaryCore, SessionAnswer, SessionPlugin, PROGRESS_INTERVAL};
+use super::{denied, whole, BinaryCore, SessionAnswer, SessionPlugin};
 use crate::core::context::Context;
-use crate::core::control::{BinaryCtrl, Progress, SessionRun, SessionState, SessionToken, Transfer};
+use crate::core::control::{tick, BinaryCtrl, SessionCell, SessionRun, SessionState, SessionToken, Transfer};
 use crate::core::error::ProjectNameError;
-use crate::core::helpers::{getp, getpath, jo};
+use crate::core::helpers::{getp, getpath, jo, now_ms};
 use crate::core::response::header_value;
 use crate::core::types::OpWith;
 use crate::utility::binary::{
-    io_error, item_text, plugin_inactive, sdk_error, stream_failed, BinarySource, SessionCall, SourceContent,
+    aborted, io_error, item_text, plugin_inactive, sdk_error, stream_failed, BinarySource, SessionCall, SourceContent,
 };
 use crate::utility::clean::{base64_encode, clean_add};
-use crate::utility::media::RAW_BODY;
+use crate::utility::media::{retry_after_ms, RAW_BODY};
 use crate::utility::origin::{api_origin, server_url};
 use crate::utility::param::list_items;
 use crate::utility::transfer::{
@@ -37,28 +36,39 @@ const ATTEMPTS: u64 = 5;
 // The least a server may hold an append to while more than that is left.
 const APPEND_FLOOR: u64 = 1024;
 
+// The refusals that say how long to wait before another request.
+const WAITED: [i64; 2] = [429, 503];
+
 fn err(code: &str, msg: &str) -> ProjectNameError {
     ProjectNameError::new(code, msg)
 }
 
-fn gone(status: i64) -> ProjectNameError {
+// `sent` says that the file's last bytes went to the session before.
+fn gone(status: i64, sent: bool) -> ProjectNameError {
+    let arrived = if sent {
+        " The last bytes of the file had been sent to it, so the file may have arrived."
+    } else {
+        ""
+    };
     let mut e = err(
         "binary_session_expired",
-        &format!("The upload session is gone (HTTP {}): it expired or was abandoned; open a new one.", status),
+        &format!(
+            "The upload session is gone (HTTP {}): it expired or was abandoned; open a new one.{}",
+            status, arrived
+        ),
     );
     e.status = status;
     e
 }
 
-fn conflict(why: &str) -> ProjectNameError {
+pub(super) fn conflict(why: &str) -> ProjectNameError {
     let mut e = err("binary_session_conflict", &format!("The session {}.", why));
     e.status = 409;
     e
 }
 
-// A length or offset beyond the integer the transfer record counts in.
-fn unfit() -> ProjectNameError {
-    conflict("answered an offset or a length that does not fit a safe integer")
+pub(super) fn unfit() -> ProjectNameError {
+    conflict("answered no offset that can be read, or an offset or a length that does not fit a safe integer")
 }
 
 fn spent() -> ProjectNameError {
@@ -101,9 +111,52 @@ fn reachable(ctx: &Rc<Context>, own: bool, url: &str) -> bool {
         .map_or(false, |parts| hosts.contains(&parts.hostname) || hosts.contains(&parts.host))
 }
 
-fn cancelled(ctrl: &BinaryCtrl) -> bool {
-    ctrl.cancel.as_ref().map_or(false, |c| c.load(std::sync::atomic::Ordering::SeqCst))
-        || crate::core::helpers::cancelled(&getp(&ctrl.ctrl, "signal"))
+// What a read of a session says. An offset is `own` where the SDK counted it,
+// which says nothing of a lost answer.
+#[derive(Default)]
+pub(super) struct SessionRead {
+    pub offset: u64,
+    pub size: Option<u64>,
+    pub limit: Option<u64>,
+    pub complete: Option<bool>,
+    pub own: bool,
+}
+
+// What an append's answer says of the session: its refusal as `err`, and as
+// `after` the time that the refusal asks to wait.
+pub(super) struct SessionSaid {
+    pub offset: HeaderInt,
+    pub complete: Option<bool>,
+    pub err: Option<ProjectNameError>,
+    pub after: String,
+}
+
+// How the loop reaches a session.
+pub(super) trait SessionWay {
+    fn ctx(&self) -> Rc<Context>;
+    // The call that the loop runs for, as its messages name it.
+    fn call(&self) -> &'static str;
+    // Whether the dialect says when an upload is complete.
+    fn signals(&self) -> bool;
+    // Each append but the last is a multiple of `grain`, and none is over `most`.
+    fn grain(&self) -> u64 {
+        1
+    }
+    fn most(&self) -> Option<u64> {
+        None
+    }
+    // False where the dialect has no empty append.
+    fn empty(&self) -> bool {
+        true
+    }
+    // The size of each append but the last, where the way has a say in it.
+    fn cut(&self, _size: u64, _chunk: u64) -> Option<u64> {
+        None
+    }
+    fn offset(&self) -> Res<SessionRead>;
+    fn append(&self, cursor: &CursorRef, offset: u64, length: u64, last: bool) -> Res<SessionSaid>;
+    // Told of each offset that the loop goes on from.
+    fn keep(&self, _state: &SessionState) {}
 }
 
 // A running SHA-256 of a source's bytes from its start: `base` holds the
@@ -136,17 +189,21 @@ impl Prefix {
 // The bytes of a source from an offset, one attempt each. A source that can
 // be read again opens there afresh; a stream is read once, by every slice in
 // turn, and is spent the moment a slice it fed fails.
-struct Cursor {
-    source: BinarySource,
+pub(super) struct Cursor {
+    pub source: BinarySource,
     reader: Option<Box<dyn Read>>,
     at: u64,
     failed: bool,
     prefix: Option<Prefix>,
 }
 
-type CursorRef = Rc<RefCell<Cursor>>;
+pub(super) type CursorRef = Rc<RefCell<Cursor>>;
 
 impl Cursor {
+    fn new(source: BinarySource) -> Cursor {
+        Cursor { source, reader: None, at: 0, failed: false, prefix: None }
+    }
+
     fn replayable(&self) -> bool {
         self.source.replayable()
     }
@@ -158,6 +215,11 @@ impl Cursor {
         let Some(prefix) = self.prefix.as_mut() else {
             return Ok(false);
         };
+        if offset == prefix.at {
+            prefix.run = prefix.base.clone();
+            prefix.run_at = offset;
+            return Ok(true);
+        }
         if offset != prefix.run_at {
             if !replayable {
                 return Ok(false);
@@ -184,6 +246,14 @@ impl Cursor {
         Ok(true)
     }
 
+    // The digest of the bytes before an offset, for as long as one can be kept.
+    fn settled(&mut self, ctx: &Context, at: u64) -> Res<Option<String>> {
+        if !self.settle(ctx, at)? {
+            self.prefix = None;
+        }
+        Ok(self.prefix.as_ref().map(Prefix::digest))
+    }
+
     // No append reads a source that declares no bytes: what it gives is seen here.
     fn check_empty(&mut self, ctx: &Context) -> Res<()> {
         if Some(0) == self.source.known_size() {
@@ -204,6 +274,15 @@ impl Cursor {
             content.release();
         }
     }
+}
+
+pub(super) fn slice(cursor: &CursorRef, start: u64, length: u64) -> BinarySource {
+    let (name, ty) = {
+        let held = cursor.borrow();
+        (held.source.name.clone(), held.source.ty.clone())
+    };
+    let content = SliceContent { cursor: cursor.clone(), start, length };
+    BinarySource::from_content(Rc::new(content), name.as_deref(), ty.as_deref())
 }
 
 // One append's share of a source. It has no release of its own: the request
@@ -291,88 +370,183 @@ impl Read for SliceReader {
     }
 }
 
-struct Offset {
-    offset: u64,
-    size: Option<u64>,
-    limit: Option<u64>,
-    complete: Option<bool>,
+// A session reached by its entity's own operations, each request one run of the
+// pipeline; the dialect's plugin says what goes on the wire.
+struct EntityWay<'a> {
+    call: &'a SessionCall<'a>,
+    dialect: Rc<dyn SessionPlugin>,
+    ctrl: &'a BinaryCtrl,
 }
 
-fn transfer(dialect: &Rc<dyn SessionPlugin>, phase: &str, headers: Vec<(String, String)>, ctrl: &BinaryCtrl)
-    -> Rc<RefCell<Transfer>> {
-    let mut t = Transfer::new("", "write");
-    t.cancel = ctrl.cancel.clone();
-    t.signal = Some(getp(&ctrl.ctrl, "signal"));
-    // The feature's own transfer, which reports to no caller.
-    t.tick = Some(Rc::new(|_| {}));
-    t.session = Some(SessionRun {
-        dialect: dialect.dialect().to_string(),
-        phase: phase.to_string(),
-        headers,
-        answer: None,
-    });
-    Rc::new(RefCell::new(t))
+impl EntityWay<'_> {
+    fn transfer(&self, phase: &str, headers: Vec<(String, String)>) -> Rc<RefCell<Transfer>> {
+        let mut t = Transfer::new("", "write");
+        t.cancel = self.ctrl.cancel.clone();
+        t.signal = Some(getp(&self.ctrl.ctrl, "signal"));
+        // The feature's own transfer, which reports to no caller.
+        t.tick = Some(Rc::new(|_| {}));
+        t.session = Some(SessionRun {
+            dialect: self.dialect.dialect().to_string(),
+            phase: phase.to_string(),
+            headers,
+            answer: None,
+        });
+        Rc::new(RefCell::new(t))
+    }
+
+    fn run(&self, op: &str, sources: Vec<(String, BinarySource)>, t: &Rc<RefCell<Transfer>>) -> Res<()> {
+        let opwith = OpWith { sources, transfer: Some(t.clone()) };
+        (self.call.run)(op, Value::empty_map(), self.ctrl.ctrl.clone(), opwith)
+    }
 }
 
 fn answered(transfer: &Rc<RefCell<Transfer>>) -> SessionAnswer {
     transfer.borrow().session.as_ref().and_then(|s| s.answer.clone()).unwrap_or_default()
 }
 
-fn offset_read(call: &SessionCall, dialect: &Rc<dyn SessionPlugin>, ctrl: &BinaryCtrl) -> Res<Offset> {
-    let t = transfer(dialect, "offset", dialect.offset_headers(), ctrl);
-    let opwith = OpWith { sources: Vec::new(), transfer: Some(t.clone()) };
-    if let Err(e) = (call.run)(call.def.offset, Value::empty_map(), ctrl.ctrl.clone(), opwith) {
-        return Err(if 404 == e.status || 410 == e.status { gone(e.status) } else { e });
+impl SessionWay for EntityWay<'_> {
+    fn ctx(&self) -> Rc<Context> {
+        self.call.ctx.clone()
     }
-    let answer = answered(&t);
-    let record = (call.data)();
-    let (told, stated) = (dialect.offset_of(&answer), dialect.size_of(&answer));
-    if matches!(told, HeaderInt::Unfit) || matches!(stated, HeaderInt::Unfit) {
-        return Err(unfit());
+
+    fn call(&self) -> &'static str {
+        "send()"
     }
-    Ok(Offset {
-        offset: match told {
-            HeaderInt::Value(n) => n,
-            _ => whole(&getp(&record, "offset"), 0.0).unwrap_or(0),
-        },
-        size: match stated {
-            HeaderInt::Value(n) => Some(n),
-            _ => whole(&getp(&record, "size"), 0.0),
-        },
-        limit: dialect.limit_of(&answer),
-        complete: dialect.complete_of(&answer),
-    })
+
+    fn signals(&self) -> bool {
+        self.dialect.signals()
+    }
+
+    fn offset(&self) -> Res<SessionRead> {
+        let t = self.transfer("offset", self.dialect.offset_headers());
+        self.run(self.call.def.offset, Vec::new(), &t)?;
+        let answer = answered(&t);
+        let record = (self.call.data)();
+        let (told, stated) = (self.dialect.offset_of(&answer), self.dialect.size_of(&answer));
+        if matches!(told, HeaderInt::Unfit) || matches!(stated, HeaderInt::Unfit) {
+            return Err(unfit());
+        }
+        Ok(SessionRead {
+            offset: match told {
+                HeaderInt::Value(n) => n,
+                _ => whole(&getp(&record, "offset"), 0.0).unwrap_or(0),
+            },
+            size: match stated {
+                HeaderInt::Value(n) => Some(n),
+                _ => whole(&getp(&record, "size"), 0.0),
+            },
+            limit: self.dialect.limit_of(&answer),
+            complete: self.dialect.complete_of(&answer),
+            own: false,
+        })
+    }
+
+    fn append(&self, cursor: &CursorRef, offset: u64, length: u64, last: bool) -> Res<SessionSaid> {
+        let t = self.transfer("append", self.dialect.append_headers(offset, length, last));
+        t.borrow_mut().total = Some(length);
+        let body = vec![(RAW_BODY.to_string(), slice(cursor, offset, length))];
+        let err = self.run(self.call.def.append, body, &t).err();
+        let answer = answered(&t);
+        Ok(SessionSaid {
+            offset: self.dialect.offset_of(&answer),
+            complete: self.dialect.complete_of(&answer),
+            err,
+            after: answer.get("retry-after").cloned().unwrap_or_default(),
+        })
+    }
 }
 
-fn append(
+fn spoken(core: &Rc<BinaryCore>, dialect: &str, what: &str) -> Res<Rc<dyn SessionPlugin>> {
+    let name = plugin_name(dialect);
+    let plugin = match name {
+        Some("session-tus") => core.plugins.session_tus.clone(),
+        Some(_) => core.plugins.session_rufh.clone(),
+        None => None,
+    };
+    plugin.ok_or_else(|| plugin_inactive(what, name.unwrap_or("session")))
+}
+
+pub(super) fn send(
+    core: &Rc<BinaryCore>,
     call: &SessionCall,
-    t: &Rc<RefCell<Transfer>>,
-    cursor: &CursorRef,
-    offset: u64,
-    length: u64,
-    ctrl: &BinaryCtrl,
+    source: BinarySource,
+    opts: &Value,
+    ctrl: BinaryCtrl,
 ) -> Res<()> {
-    let ty = cursor.borrow().source.ty.clone();
-    let slice = SliceContent { cursor: cursor.clone(), start: offset, length };
-    let body = BinarySource::from_content(Rc::new(slice), None, ty.as_deref());
-    t.borrow_mut().total = Some(length);
-    let opwith = OpWith { sources: vec![(RAW_BODY.to_string(), body)], transfer: Some(t.clone()) };
-    (call.run)(call.def.append, Value::empty_map(), ctrl.ctrl.clone(), opwith)?;
+    let dialect = spoken(core, call.def.dialect, "send()")?;
+    if !core.allows("write") {
+        return Err(denied("write"));
+    }
+    origins(call)?;
+    let transfer = core.transfer("", "write", &Value::Noval, &ctrl);
+    let way = EntityWay { call, dialect, ctrl: &ctrl };
+    drive(core, &way, &call.state, source, &transfer, opts)?;
+    tick(&transfer, true);
     Ok(())
 }
 
-// Every offset the server states after the first read: within what was sent
-// and the size; one behind what it acknowledged is a rewind, which no later
-// success forgives.
-struct Judge {
-    size: u64,
-    attempts: u64,
-    sent: u64,
-    acked: u64,
-    rewinds: u64,
+// A session URL is a capability and no request follows it. One on another
+// origin refuses the session unless the hosts option names its host.
+fn origins(call: &SessionCall) -> Res<()> {
+    let state = call.state.borrow();
+    let Some(location) = &state.location else {
+        return Ok(());
+    };
+    let own = url_parts(location).map_or(false, |parts| Some(parts.origin()) == state.origin);
+    if reachable(&call.ctx, own, location) {
+        return Ok(());
+    }
+    Err(err(
+        "binary_redirect_refused",
+        "The upload session is on another origin, which no append reaches unless the binary \
+         feature's hosts option names it.",
+    ))
 }
 
-impl Judge {
+// Sends a source to a session, however it is reached, and lets the source go.
+// The transfer is the whole upload's: what it has moved is what was acknowledged.
+pub(super) fn drive(
+    core: &Rc<BinaryCore>,
+    way: &dyn SessionWay,
+    state: &SessionCell,
+    source: BinarySource,
+    transfer: &Rc<RefCell<Transfer>>,
+    opts: &Value,
+) -> Res<()> {
+    let cursor = Rc::new(RefCell::new(Cursor::new(source)));
+    let out = send_loop(core, way, state, &cursor, transfer, opts);
+    cursor.borrow_mut().release();
+    out
+}
+
+// Where an upload stands: what was sent, and what the server acknowledged.
+struct Course<'a> {
+    way: &'a dyn SessionWay,
+    ctx: Rc<Context>,
+    state: &'a SessionCell,
+    cursor: &'a CursorRef,
+    size: u64,
+    attempts: u64,
+    offset: u64,
+    acked: u64,
+    sent: u64,
+    rewinds: u64,
+    // Whether the session may hold the file's last bytes: they were sent to it.
+    tail: bool,
+    complete: bool,
+}
+
+impl Course<'_> {
+    fn read(&self) -> Res<SessionRead> {
+        self.way.offset().map_err(|e| match e.status {
+            404 | 410 => gone(e.status, self.tail),
+            _ => e,
+        })
+    }
+
+    // An offset the server states: whole, within what was sent and the size;
+    // one behind what it acknowledged is a rewind, which no later success
+    // forgives.
     fn stated(&mut self, told: u64) -> Res<u64> {
         if self.size < told || self.sent.max(self.acked) < told {
             return Err(conflict("answered an offset past the bytes sent or the size of the upload"));
@@ -390,100 +564,79 @@ impl Judge {
     }
 
     // The server's word completes an upload at its last byte, and refuses one before it.
-    fn completes(&self, at: u64, said: Option<bool>, signals: bool) -> Res<bool> {
-        if Some(true) == said && at < self.size {
+    fn judge(&mut self, said: Option<bool>) -> Res<()> {
+        if Some(true) == said && self.offset < self.size {
             return Err(conflict("marked the upload complete before its last byte"));
         }
-        Ok(at == self.size && (!signals || Some(true) == said))
+        self.complete = self.offset == self.size && (!self.way.signals() || Some(true) == said);
+        Ok(())
     }
-}
 
-pub(super) fn send(
-    core: &Rc<BinaryCore>,
-    call: &SessionCall,
-    source: BinarySource,
-    opts: &Value,
-    ctrl: BinaryCtrl,
-) -> Res<()> {
-    let name = plugin_name(call.def.dialect);
-    let dialect = match name {
-        Some("session-tus") => core.plugins.session_tus.clone(),
-        Some(_) => core.plugins.session_rufh.clone(),
-        None => None,
-    };
-    let Some(dialect) = dialect else {
-        return Err(plugin_inactive("send()", name.unwrap_or("session")));
-    };
-    if !core.allows("write") {
-        return Err(denied("write"));
-    }
-    {
-        let state = call.state.borrow();
-        if let Some(location) = &state.location {
-            let own = url_parts(location).map_or(false, |parts| Some(parts.origin()) == state.origin);
-            if !reachable(&call.ctx, own, location) {
-                return Err(err(
-                    "binary_redirect_refused",
-                    "The upload session is on another origin, which no append reaches unless the binary \
-                     feature's hosts option names it.",
-                ));
-            }
+    fn settle(&mut self, at: u64) -> Res<()> {
+        let digest = self.cursor.borrow_mut().settled(&self.ctx, at)?;
+        self.offset = at;
+        {
+            let mut state = self.state.borrow_mut();
+            state.offset = Some(at);
+            state.sha256 = digest;
         }
+        self.kept();
+        Ok(())
     }
-    let cursor = Rc::new(RefCell::new(Cursor { source, reader: None, at: 0, failed: false, prefix: None }));
-    let out = send_loop(core, call, &dialect, &cursor, opts, &ctrl);
-    cursor.borrow_mut().release();
-    out
+
+    fn kept(&self) {
+        let state = self.state.borrow().clone();
+        self.way.keep(&state);
+    }
+
+    fn reread(&mut self) -> Res<()> {
+        let again = self.read()?;
+        let at = self.stated(again.offset)?;
+        self.settle(at)?;
+        self.judge(again.complete)?;
+        self.tail = self.offset == self.size || (again.own && self.tail);
+        Ok(())
+    }
 }
 
 fn send_loop(
     core: &Rc<BinaryCore>,
-    call: &SessionCall,
-    dialect: &Rc<dyn SessionPlugin>,
+    way: &dyn SessionWay,
+    state: &SessionCell,
     cursor: &CursorRef,
+    transfer: &Rc<RefCell<Transfer>>,
     opts: &Value,
-    ctrl: &BinaryCtrl,
 ) -> Res<()> {
-    let ctx = &call.ctx;
-    if let Some(status) = call.state.borrow().refused {
+    let ctx = way.ctx();
+    let signals = way.signals();
+    if let Some(status) = state.borrow().refused {
         return Err(conflict(&format!("ended with HTTP {} and takes no more bytes: open a new one", status)));
     }
     let options = getp(&core.options.borrow(), "session");
     let attempts = numeric_option(&getp(&options, "attempts"), ATTEMPTS, 1);
     let mut chunk = numeric_option(&getp(opts, "chunk"), numeric_option(&getp(&options, "chunk"), CHUNK, 1), 1);
-    let signals = dialect.signals();
 
-    let progress = ctrl.progress.clone();
-    let last: RefCell<Option<Instant>> = RefCell::new(None);
-    let attempt = std::cell::Cell::new(1u32);
-    // A report never changes the send it reports on: a callback that panics
-    // is dropped here, outside any append.
-    let report = |offset: u64, size: u64, last_call: bool| {
-        let Some(progress) = &progress else {
-            return;
-        };
-        let now = Instant::now();
-        let due = last.borrow().map_or(true, |l| PROGRESS_INTERVAL <= now - l);
-        if last_call || due {
-            *last.borrow_mut() = Some(now);
-            let p = Progress {
-                slot: String::new(),
-                direction: "write".to_string(),
-                count: offset,
-                total: Some(size),
-                attempt: attempt.get(),
-                restarted: 1 < attempt.get(),
-            };
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| progress(&p)));
-        }
+    let (held, holds) = (state.borrow().size, state.borrow().offset);
+    let mut course = Course {
+        way,
+        ctx: ctx.clone(),
+        state,
+        cursor,
+        size: 0,
+        attempts,
+        offset: 0,
+        acked: 0,
+        sent: 0,
+        rewinds: 0,
+        tail: held.map_or(false, |size| 1 <= size) && held == holds,
+        complete: false,
     };
 
-    let first = offset_read(call, dialect, ctrl)?;
-    let state = call.state.clone();
+    let first = course.read()?;
     let known: Vec<u64> = [
         whole(&getp(opts, "size"), 0.0),
         cursor.borrow().source.known_size(),
-        state.borrow().size,
+        held,
         first.size,
     ]
     .into_iter()
@@ -492,7 +645,10 @@ fn send_loop(
     let Some(&size) = known.first() else {
         return Err(err(
             "binary_source_refused",
-            "send() needs the size of what it sends: give a source that knows it, or the size option.",
+            &format!(
+                "{} needs the size of what it sends: give a source that knows it, or the size option.",
+                way.call()
+            ),
         ));
     };
     if known.iter().any(|n| *n != size) {
@@ -514,79 +670,86 @@ fn send_loop(
         }
         chunk = chunk.min(limit);
     }
+    let grain = way.grain();
+    chunk = chunk.min(way.most().unwrap_or(chunk));
+    chunk = way.cut(size, chunk).unwrap_or_else(|| grain.max(chunk - chunk % grain));
     state.borrow_mut().size = Some(size);
 
-    verify(ctx, &state, cursor, first.offset)?;
-    cursor.borrow_mut().check_empty(ctx)?;
+    verify(&ctx, state, cursor, first.offset)?;
+    let empty = cursor.borrow_mut().check_empty(&ctx);
+    if transfer.borrow().cancelled() {
+        return Err(aborted());
+    }
+    empty?;
+    course.kept();
 
-    let mut offset = first.offset;
-    let mut judge = Judge { size, attempts, sent: offset, acked: offset, rewinds: 0 };
+    course.size = size;
+    course.offset = first.offset;
+    course.acked = first.offset;
+    course.sent = first.offset;
+    let mut attempt = 1u32;
     let mut failures = 0u64;
-    let mut complete = judge.completes(offset, first.complete, signals)?;
-
-    let settle = |at: u64| -> Res<()> {
-        let mut c = cursor.borrow_mut();
-        let digest = if c.settle(ctx, at)? { c.prefix.as_ref().map(|p| p.digest()) } else { None };
-        if digest.is_none() {
-            c.prefix = None;
-        }
-        let mut s = state.borrow_mut();
-        s.offset = Some(at);
-        s.sha256 = digest;
-        Ok(())
+    let mut refusal: Option<ProjectNameError> = None;
+    let counted = |offset: u64, attempt: u32| {
+        let mut t = transfer.borrow_mut();
+        t.count = offset;
+        t.total = Some(size);
+        t.attempt = attempt;
     };
+    course.judge(first.complete)?;
 
-    while !complete {
+    while !course.complete {
+        let offset = course.offset;
         let length = chunk.min(size - offset);
+        if 0 == length && !way.empty() {
+            return Err(refusal.unwrap_or_else(|| conflict("holds the whole file and has not completed it")));
+        }
         let end = offset + length;
-        let last_append = end == size;
-        judge.sent = judge.sent.max(end);
-
-        let t = transfer(dialect, "append", dialect.append_headers(offset, length, last_append), ctrl);
-        if let Err(e) = append(call, &t, cursor, offset, length, ctrl) {
-            if "request_aborted" == e.code || cancelled(ctrl) {
+        let last = end == size;
+        let before = course.tail;
+        course.tail = before || last;
+        course.sent = course.sent.max(end);
+        let said = way.append(cursor, offset, length, last)?;
+        let confirms = said.complete;
+        if let Some(e) = said.err {
+            if "request_aborted" == e.code || transfer.borrow().cancelled() {
                 return Err(e);
             }
             // The upload is whole, and what it was for refused it: no append changes that.
-            if 400 <= e.status && signals && Some(true) == dialect.complete_of(&answered(&t)) {
+            if 400 <= e.status && Some(true) == confirms {
                 state.borrow_mut().refused = Some(e.status);
                 return Err(e);
             }
             if 404 == e.status || 410 == e.status {
-                return Err(gone(e.status));
+                return Err(gone(e.status, before));
             }
             if !cursor.borrow().replayable() {
                 cursor.borrow_mut().failed = true;
                 return Err(if "binary_source_spent" == e.code { e } else { spent() });
             }
             failures += 1;
-            attempt.set(attempt.get() + 1);
+            attempt += 1;
             if attempts <= failures {
                 return Err(e);
             }
-            let read = offset_read(call, dialect, ctrl)?;
-            settle(judge.stated(read.offset)?)?;
-            offset = read.offset;
-            complete = judge.completes(offset, read.complete, signals)?;
+            wait(core, &ctx, e.status, &said.after, transfer);
+            refusal = Some(e).filter(|e| 400 <= e.status);
+            course.reread()?;
             continue;
         }
 
-        let answer = answered(&t);
-        let confirms = if signals { dialect.complete_of(&answer) } else { None };
-        let moved = match dialect.offset_of(&answer) {
+        let moved = match said.offset {
             HeaderInt::Unfit => return Err(unfit()),
             HeaderInt::Value(n) => n,
             // An answer that says only whether the upload is complete took the whole append.
-            HeaderInt::Absent if !last_append && confirms.is_some() => end,
+            HeaderInt::Absent if !last && confirms.is_some() => end,
             HeaderInt::Absent => {
-                if !(signals && last_append) {
+                if !(signals && last) {
                     return Err(conflict("answered an append without the offset it reached"));
                 }
                 if Some(true) != confirms {
-                    let read = offset_read(call, dialect, ctrl)?;
-                    settle(judge.stated(read.offset)?)?;
-                    offset = read.offset;
-                    if !judge.completes(offset, read.complete, signals)? {
+                    course.reread()?;
+                    if !course.complete {
                         return Err(conflict("did not confirm the upload complete"));
                     }
                     break;
@@ -594,27 +757,25 @@ fn send_loop(
                 size
             }
         };
-        let was = offset;
-        offset = judge.stated(moved)?;
-        settle(offset)?;
+        let at = course.stated(moved)?;
+        course.settle(at)?;
         if Some(true) == confirms {
-            complete = judge.completes(offset, confirms, signals)?;
+            course.judge(confirms)?;
         }
-        if last_append && offset == size {
-            if last_confirms(signals, confirms) {
-                complete = true;
+        if last && course.offset == size {
+            // An IETF answer without Upload-Complete is taken as complete, as
+            // the reference takes it (an open point).
+            if !signals || Some(false) != confirms {
+                course.complete = true;
             } else {
-                let read = offset_read(call, dialect, ctrl)?;
-                settle(judge.stated(read.offset)?)?;
-                offset = read.offset;
-                complete = judge.completes(offset, read.complete, signals)?;
-                if !complete {
+                course.reread()?;
+                if !course.complete {
                     return Err(conflict("did not confirm the upload complete"));
                 }
             }
-        } else if offset <= was {
+        } else if course.offset <= offset {
             failures += 1;
-            attempt.set(attempt.get() + 1);
+            attempt += 1;
             if attempts <= failures {
                 return Err(conflict("took no bytes of an append, more often than the attempts option allows"));
             }
@@ -622,23 +783,24 @@ fn send_loop(
         } else {
             failures = 0;
         }
-        report(offset, size, false);
+        counted(course.offset, attempt);
+        tick(transfer, false);
     }
-
-    report(offset, size, true);
+    counted(course.offset, attempt);
     Ok(())
 }
 
-// The last append's answer, at the whole size, completes the upload unless
-// the dialect says it does not: an IETF answer without Upload-Complete is
-// taken as complete, as the reference takes it (an open point).
-fn last_confirms(signals: bool, confirms: Option<bool>) -> bool {
-    !signals || Some(false) != confirms
+// The time that a refusal names passes before the session is asked again, by a
+// request that fails at once where the call was given up on.
+fn wait(core: &BinaryCore, ctx: &Rc<Context>, status: i64, after: &str, transfer: &Rc<RefCell<Transfer>>) {
+    if let (true, Some(ms)) = (WAITED.contains(&status), retry_after_ms(after, now_ms())) {
+        let _ = core.pause(ctx, ms, &|| transfer.borrow().cancelled());
+    }
 }
 
 // A source that can be read from its start must begin with the bytes the
 // session already holds, as far as a digest of them was kept.
-fn verify(ctx: &Rc<Context>, state: &Rc<RefCell<SessionState>>, cursor: &CursorRef, offset: u64) -> Res<()> {
+fn verify(ctx: &Rc<Context>, state: &SessionCell, cursor: &CursorRef, offset: u64) -> Res<()> {
     let mut c = cursor.borrow_mut();
     c.prefix = Some(Prefix::new());
     let (held, at) = {
@@ -646,17 +808,14 @@ fn verify(ctx: &Rc<Context>, state: &Rc<RefCell<SessionState>>, cursor: &CursorR
         (s.sha256.clone(), s.offset)
     };
     if let (Some(held), Some(at), true) = (held, at, c.replayable()) {
-        if !c.settle(ctx, at)? || Some(held) != c.prefix.as_ref().map(|p| p.digest()) {
+        if !c.settle(ctx, at)? || Some(held) != c.prefix.as_ref().map(Prefix::digest) {
             return Err(err(
                 "binary_resume_invalid",
                 &format!("The source is not the file the session holds: its first {} bytes differ.", at),
             ));
         }
     }
-    let digest = if c.settle(ctx, offset)? { c.prefix.as_ref().map(|p| p.digest()) } else { None };
-    if digest.is_none() {
-        c.prefix = None;
-    }
+    let digest = c.settled(ctx, offset)?;
     let mut s = state.borrow_mut();
     s.offset = Some(offset);
     s.sha256 = digest;

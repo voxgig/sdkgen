@@ -9,6 +9,7 @@ use crate::core::helpers::{get_str, getp, jo, setp};
 use crate::utility::clean::node_ptr;
 use crate::utility::media::{body_bytes, RAW_BODY};
 use crate::utility::option::{entry, option, path, walk};
+use crate::utility::transfer::{call_cancelled, transfer_of};
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
@@ -258,7 +259,7 @@ impl BodyPlan {
     // sources give is seen before they go.
     pub fn check_empty(self: &Rc<Self>, ctx: &Rc<Context>) -> Result<(), ProjectNameError> {
         if Some(0) == self.size() {
-            let mut body = PlanReader { plan: self.clone(), ctx: ctx.clone(), at: 0, cur: None, transfer: None };
+            let mut body = PlanReader { plan: self.clone(), ctx: ctx.clone(), at: 0, cur: None, source: false, transfer: None };
             body.read(&mut [0u8]).map_err(|e| sdk_error(&e).unwrap_or_else(|| stream_failed(&e)))?;
             self.seen.set(true);
         }
@@ -297,16 +298,17 @@ impl BodyPlan {
         }
     }
 
-    // One attempt's body, at constant memory.
+    // One attempt's body, at constant memory. It counts the bytes of its
+    // sources, not those of a form around them.
     pub fn open(self: &Rc<Self>, ctx: &Rc<Context>) -> PlanReader {
-        let transfer = ctx.transfer();
+        let transfer = transfer_of(ctx);
         if let Some(t) = &transfer {
             let mut t = t.borrow_mut();
             t.attempt += 1;
             t.count = 0;
         }
         let at = if self.seen.get() { self.parts.len() } else { 0 };
-        PlanReader { plan: self.clone(), ctx: ctx.clone(), at, cur: None, transfer }
+        PlanReader { plan: self.clone(), ctx: ctx.clone(), at, cur: None, source: false, transfer }
     }
 
     pub fn to_value(&self) -> Value {
@@ -326,6 +328,8 @@ pub struct PlanReader {
     ctx: Rc<Context>,
     at: usize,
     cur: Option<Box<dyn Read>>,
+    // Whether `cur` is a source's reader.
+    source: bool,
     transfer: Option<Rc<RefCell<Transfer>>>,
 }
 
@@ -339,10 +343,8 @@ impl PlanReader {
 impl Read for PlanReader {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         loop {
-            if let Some(t) = &self.transfer {
-                if t.borrow().cancelled() {
-                    return Err(self.fail(aborted()));
-                }
+            if self.transfer.is_some() && call_cancelled(&self.ctx) {
+                return Err(self.fail(aborted()));
             }
             if let Some(cur) = self.cur.as_mut() {
                 let n = match cur.read(buf) {
@@ -353,7 +355,7 @@ impl Read for PlanReader {
                     }
                 };
                 if 0 < n {
-                    if let Some(t) = &self.transfer {
+                    if let Some(t) = self.transfer.as_ref().filter(|_| self.source) {
                         t.borrow_mut().count += n as u64;
                         tick(t, false);
                     }
@@ -365,6 +367,7 @@ impl Read for PlanReader {
                 return Ok(0);
             };
             self.at += 1;
+            self.source = matches!(part, PlanPart::Source(_));
             self.cur = Some(match part {
                 PlanPart::Bytes(b) => Box::new(std::io::Cursor::new(b.clone())),
                 PlanPart::Source(s) => match s.open(&self.ctx) {

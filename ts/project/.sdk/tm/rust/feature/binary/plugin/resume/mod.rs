@@ -257,7 +257,13 @@ impl<'a> Run<'a> {
         setp(&def, "headers", headers);
         let url = get_str(&def, "url").unwrap_or_default();
         *self.ctx.stream_in.borrow_mut() = None;
-        let got = util.fetch(self.ctx, &url, &def);
+        let method = get_str(&def, "method").unwrap_or_default();
+        let ready = self.transfer.borrow().ready.clone();
+        let ask = || util.fetch(self.ctx, &url, &def);
+        let got = match ready {
+            Some(ready) => ready(self.ctx, &method, &ask),
+            None => ask(),
+        };
         let stream = self.ctx.stream_in.borrow_mut().take();
         match got? {
             v @ Value::Map(_) => {
