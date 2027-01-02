@@ -792,6 +792,13 @@ const OWN_WRITES: Case[] = [
     step('write', [send()]),
   ], { slot: { kind: 'load' } }),
 
+  write('a write by the link of a load is an update of its slot, and a rule of that holds it', [
+    failing('write', [], { code: 'rbac_denied', has: ['"file"'] }, { client: { feature: [binary(), rules(['link'])] } }),
+    step('write', [ask(), send()], { client: { feature: [binary(), rules(['file', 'link']),
+      { name: 'metrics', active: true }] }, out: { kept: { metrics: { ops: {
+      '#SLOTOP': { count: 1, ok: 1, via: { link: 1 } }, '#LINKOP': null } } } } }),
+  ], { slot: { kind: 'load' } }),
+
   write('a text is sent as its UTF-8 bytes', [
     step('write', [ask(), send(stored(), { body: 'h\u00e9llo' })], {
       source: 'h\u00e9llo', out: { info: { size: 6 } },
