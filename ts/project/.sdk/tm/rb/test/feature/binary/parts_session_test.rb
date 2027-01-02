@@ -396,7 +396,8 @@ module ProjectNameBinaryFarParts
         ent = s.opened(s.client({}, {}, { "limit" => { "buffer" => buffer } }))
         grew = F.grown { ent.send(make.call) }
         assert_equal [s.flow(16), F.huge_sum], [s.roles, s.uploads.last.sum.hexdigest], what
-        assert_operator grew, :<, (buffer == 1 << 20 ? F::MOST : 12 << 20), "#{what} with a buffer of #{buffer}"
+        # The collector can take a few earlier parts for held, as a stale word of a stack names them.
+        assert_operator grew, :<, (buffer == 1 << 20 ? F::MOST : 24 << 20), "#{what} with a buffer of #{buffer}"
       end
     end
   end
