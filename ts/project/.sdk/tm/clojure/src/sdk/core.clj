@@ -383,17 +383,29 @@
 ;; A call's signal cancels it: a function of no arguments, true once cancelled.
 (defn cancelled? [signal] (and (fn? signal) (true? (signal))))
 
+;; A future whose thread ends with the program. One of the agents' pool would
+;; keep a program that has ended alive for a minute.
+(defn on-own-thread ^java.util.concurrent.Future [work]
+  (let [task (java.util.concurrent.FutureTask. ^Callable (bound-fn* work))]
+    (doto (Thread. task "sdk-call") (.setDaemon true) (.start))
+    task))
+
 ;; A deref for which a worker of the common pool gets a stand-in: what it
 ;; waits for can need a worker too.
 (defn wait-for [ref & limit]
-  (let [got (volatile! nil)]
+  (let [got (volatile! nil)
+        wait (fn [] (vreset! got (apply deref ref limit)) true)
+        ended? (if (instance? java.util.concurrent.Future ref)
+                 (fn [] (.isDone ^java.util.concurrent.Future ref))
+                 (fn [] (realized? ref)))]
     (try
       (java.util.concurrent.ForkJoinPool/managedBlock
        (reify java.util.concurrent.ForkJoinPool$ManagedBlocker
-         (isReleasable [_] (and (realized? ref) (do (vreset! got @ref) true)))
-         (block [_] (vreset! got (apply deref ref limit)) true)))
+         (isReleasable [_] (and (ended?) (wait)))
+         (block [_] (wait))))
       ;; The pool has none left to give.
-      (catch java.util.concurrent.RejectedExecutionException _ (vreset! got (apply deref ref limit))))
+      (catch java.util.concurrent.RejectedExecutionException _ (wait))
+      (catch OutOfMemoryError _ (wait)))
     @got))
 
 ;; ---------------------------------------------------------------------------
@@ -3704,7 +3716,7 @@
 ;; Reads a stream that should hold nothing, in a thread of its own, until the
 ;; caller's signal or `limit` milliseconds end the wait: nil, or why it ended.
 (defn read-out [ctx ^java.io.InputStream body signal limit]
-  (let [seen (future (try (.read body) nil (catch Throwable e (or (.getCause e) e))))]
+  (let [seen (on-own-thread (fn [] (try (.read body) nil (catch Throwable e (or (.getCause e) e)))))]
     (loop [waited 0]
       (let [got (wait-for seen 20 ::wait)]
         (cond
@@ -4189,7 +4201,7 @@
 ;; cancelled, which aborts the exchange, when a limit expires. An asynchronous
 ;; send would need a worker of the common pool for its answer.
 (defn- timed-send [ctx ^HttpClient client ^HttpRequest req ^HttpResponse$BodyHandler handler clock signal]
-  (let [fut (future (.send client req handler))]
+  (let [fut (on-own-thread (fn [] (.send client req handler)))]
     (try
       (loop []
         (let [resp (wait-for fut 50 ::waiting)]
@@ -4406,10 +4418,10 @@
       (let [lock (Object.)
             gone (atom false)
             landed (atom nil)
-            fut (future (let [r (sys-fetch fullurl fetchdef)]
-                          (when (locking lock (reset! landed r) @gone)
-                            (cancel-body (first r)))
-                          r))
+            fut (on-own-thread (fn [] (let [r (sys-fetch fullurl fetchdef)]
+                                        (when (locking lock (reset! landed r) @gone)
+                                          (cancel-body (first r)))
+                                        r)))
             got (try (if (pos? connect) (wait-for fut connect ::late) (wait-for fut))
                      (catch java.util.concurrent.ExecutionException e (throw (or (.getCause e) e))))]
         (if (= ::late got)

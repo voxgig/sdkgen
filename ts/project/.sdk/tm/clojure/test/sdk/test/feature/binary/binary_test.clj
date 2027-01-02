@@ -1815,6 +1815,16 @@
                   c (via (fn [_ _] (swap! asked inc) [(json-answer 200 "{}") nil]))]
               (t/is-eq (:code (refused #(handle-put (h c w) (client/binary-stream c [(byte-array 3)] {:size 0})))) "binary_source_refused" "code")
               (t/is-eq @asked 0 "requests")))]
+         ;; A program ends with the last of its threads that is no daemon.
+         ["a transfer keeps no program alive"
+          (fn []
+            (let [daemons (atom #{})
+                  on (fn [what] (swap! daemons conj [what (.isDaemon (Thread/currentThread))]))
+                  in (proxy [java.io.InputStream] []
+                       (read ([] (on :read) -1) ([b] (on :read) -1) ([b off len] (on :read) -1)))
+                  c (via (fn [_ _] (on :sent) [(json-answer 200 "{}") nil]))]
+              (handle-put (h c w) (client/binary-stream c in {:size 0}))
+              (t/is-eq @daemons #{[:read true] [:sent true]} "the threads that ran it")))]
          ["a call given up on as its stream stalls ends at once"
           (fn []
             (let [[f calls] (scripted ok-json) c (via f)]

@@ -1192,6 +1192,15 @@
            (fn [] (let [h (make-harness [(fspec "timeout" "ms" 1000)])
                         explain (java.util.Collections/unmodifiableMap (vs/jm "mark" 1))]
                     (t/is-eq (get (h-op h :ctrl (vs/jm "explain" explain)) "ok") true "ok"))))
+    ;; A program ends with the last of its threads that is no daemon.
+    (check "timeout-an-attempt-keeps-no-program-alive" "timeout"
+           (fn [] (let [daemon (atom nil)
+                        server (fn [_fctx _u _fd]
+                                 (reset! daemon (.isDaemon (Thread/currentThread)))
+                                 [(make-response 200 (vs/jm "ok" true) nil) nil])
+                        h (make-harness [(fspec "timeout" "ms" 1000)] :server server)]
+                    (t/is-eq (get (h-op h) "ok") true "ok")
+                    (t/is-eq @daemon true "a daemon ran the attempt"))))
     (check "timeout-inactive-does-not-wrap" "timeout"
            (fn [] (let [h (make-harness [(fspec "timeout" "active" false)])]
                     (t/is-eq (get (h-op h) "ok") true "ok"))))

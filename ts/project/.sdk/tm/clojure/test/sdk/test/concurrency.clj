@@ -697,21 +697,24 @@
     (t/is-eq (mapv #(:refreshlimit @(secrets-of (secrets-client (token-api) nil %))) [500 45500 0 nil])
              [30000 45500 nil nil] "a refresh's limit by its calls'")))
 
-;; First requests at once whose attempts hold every thread of the agents' pool.
+;; First requests at once while the program holds every thread of the agents' pool.
 (defn- a-refresh-takes-no-pooled-thread []
   (when (limited-run? "pooled")
     (let [before clojure.lang.Agent/soloExecutor
           pool (Executors/newFixedThreadPool width)
+          free (CountDownLatch. 1)
           api (token-api)
           sdk (secrets-client api nil 3000)]
       (try
+        (dotimes [_ width] (.execute pool ^Runnable (fn [] (.await free))))
         (set-agent-send-off-executor! pool)
         (let [answers (secrets-requests sdk 0)]
           (t/is-true (every? succeeded? answers) (told answers))
           (t/is-eq @(:refreshed api) 1 "refreshes"))
         (finally
           (set-agent-send-off-executor! before)
-          (.shutdownNow pool))))))
+          (.countDown free)
+          (.shutdown pool))))))
 
 ;; A request that needs no refresh is answered while one runs.
 (defn- a-request-needing-no-refresh-waits-for-none []
