@@ -24,7 +24,7 @@ interface BinaryDelegate {
   class Call(
     val entity: SdkEntity?,
     val far: Far?,
-    val entctx: Context,
+    private val context: Context?,
     val slot: String,
     val op: String,
     val select: Map<String, Any?>,
@@ -32,6 +32,9 @@ interface BinaryDelegate {
     val filed: Filed? = null,
     val parts: Boolean = false,
   ) {
+    /** There wherever a feature is, which alone asks for it. */
+    val entctx: Context get() = this.context!!
+
     /** Whose bytes the call moves, and what is kept of them is kept for. */
     val owner: Any get() = this.far ?: this.entity!!
 

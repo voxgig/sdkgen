@@ -28,8 +28,8 @@ object HandleCodec {
    * and write them (null where the slot has none), the most bytes that write
    * takes, and, by direction, the links to them.
    */
-  class SlotDef(val action: String, val read: String?, val write: String?, val max: Long? = null,
-    val link: Map<String, LinkDef> = mapOf()) {
+  class SlotDef @JvmOverloads constructor(val action: String, val read: String?, val write: String?,
+    val max: Long? = null, val link: Map<String, LinkDef> = mapOf()) {
 
     fun op(way: String): String? = if ("read" == way) this.read else this.write
   }
@@ -40,7 +40,7 @@ object HandleCodec {
    */
   class BinaryHandle(
     private val entity: SdkEntity,
-    private val entctx: Context,
+    private val entctx: Context?,
     slots: Map<String, SlotDef>,
     slot: String?,
   ) {
@@ -130,7 +130,7 @@ object HandleCodec {
     }
 
     private fun feature(what: String?): BinaryDelegate? {
-      val feature = this.entctx.client?.binaryFeature
+      val feature = this.entctx?.client?.binaryFeature
       if (feature == null && what != null) throw inactive(what)
       return feature
     }
@@ -198,6 +198,7 @@ object HandleCodec {
       "The binary slot \"" + this.slot + "\" of entity \"" + this.entity.name + "\" cannot " +
         what + " without the binary feature; in core it answers bytes() and put().")
 
-    private fun error(code: String, msg: String): SdkError = this.entctx.makeError(code, msg)
+    private fun error(code: String, msg: String): SdkError =
+      this.entctx?.makeError(code, msg) ?: SdkError(code, msg, null)
   }
 }
