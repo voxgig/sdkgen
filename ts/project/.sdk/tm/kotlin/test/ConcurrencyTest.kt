@@ -3,17 +3,24 @@ package KOTLINPACKAGE.sdktest
 // Requests in flight at once on one client. Each resolves its operation
 // through the cache the client's root context shares with every request, and
 // registers and cleans secrets through the one registry the client holds.
-// Those that need an access token share one refresh of it.
+// Those that need an access token share one refresh of it. An application may
+// send them from the common pool, or hold every thread of that pool.
 
+import java.net.InetSocketAddress
 import java.util.Base64
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.Executor
 import java.util.concurrent.ForkJoinPool
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.function.BiFunction
 import java.util.function.Supplier
+
+import com.sun.net.httpserver.HttpServer
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -32,6 +39,19 @@ import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.core.Utility
 import KOTLINPACKAGE.feature.BaseFeature
 import KOTLINPACKAGE.utility.Option
+
+// Work of the application's own, on so many workers of the common pool until
+// they may go on.
+internal fun holdWorkers(workers: Int, free: CountDownLatch) {
+  val busy = CountDownLatch(workers)
+  repeat(workers) {
+    ForkJoinPool.commonPool().execute {
+      busy.countDown()
+      free.await()
+    }
+  }
+  busy.await()
+}
 
 class ConcurrencyTest {
 
@@ -275,9 +295,11 @@ class ConcurrencyTest {
 
   // Lists the entity the client's named accessor makes, and returns what the
   // list threw.
-  private fun concurrentList(client: ProjectNameSDK, accessor: String): RuntimeException? =
+  private fun concurrentList(
+    client: ProjectNameSDK, accessor: String, ctrl: MutableMap<String, Any?>? = null,
+  ): RuntimeException? =
     try {
-      entity(client, accessor).list(null, null)
+      entity(client, accessor).list(null, ctrl)
       null
     } catch (err: RuntimeException) {
       err
@@ -322,9 +344,6 @@ class ConcurrencyTest {
         return "round $round threw: $thrown"
       }
     }
-    // A request its deadline cut short leaves the transport's answer running
-    // in the common pool, where a later deadline would wait behind it.
-    ForkJoinPool.commonPool().awaitQuiescence(30, TimeUnit.SECONDS)
     failed.forEachIndexed { i, err ->
       if ("" == run.answer && null != err) {
         return "request $i failed: $err"
@@ -480,8 +499,10 @@ class ConcurrencyTest {
 
   // An entity accessor that lists, on an SDK that takes a feature of the test's
   // own and these options.
-  private fun heldLister(vararg options: String): String {
-    for (id in listOf("extend", *options)) {
+  private fun heldLister(vararg options: String): String = lister("extend", *options)
+
+  private fun lister(vararg options: String): String {
+    for (id in options) {
       val entry = Option.OPTION[id]
       assumeTrue(null != entry && null == entry.retired, "this SDK takes no $id option")
     }
@@ -614,6 +635,186 @@ class ConcurrencyTest {
     assertEquals(0, direct, "attempt(s) filed under _.direct")
   }
 
+  // More calls than the common pool has workers.
+  private val crowd = 4 * maxOf(2, Runtime.getRuntime().availableProcessors())
+
+  // Runs each on a thread of its own, off the common pool.
+  private val apart = Executor { run -> Thread(run).start() }
+
+  // A client of this transport, or of the SDK's own where fetch is null, under
+  // a deadline where ms is one.
+  private fun crowdClient(
+    base: String, ms: Int,
+    fetch: BiFunction<String, MutableMap<String, Any?>, MutableMap<String, Any?>>? = null,
+  ): ProjectNameSDK {
+    val features = bare()
+    features["retry"] = linkedMapOf<String, Any?>("active" to false)
+    features["timeout"] =
+      if (0 < ms) linkedMapOf<String, Any?>("active" to true, "ms" to ms)
+      else linkedMapOf<String, Any?>("active" to false)
+    val opts = linkedMapOf<String, Any?>(
+      "auth" to mapOf("active" to false), "base" to base, "feature" to features)
+    if (null != fetch) {
+      opts["system"] = linkedMapOf<String, Any?>("fetch" to fetch)
+    }
+    return ProjectNameSDK(RunnerSupport.atPath(opts))
+  }
+
+  // How many of these lists have ended within 20 seconds, with this error's
+  // code, or well where that is null.
+  private fun ended(lists: List<CompletableFuture<RuntimeException?>>, code: String?): Int {
+    val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+    return lists.count { list ->
+      try {
+        val err = list.get(maxOf(1L, end - System.nanoTime()), TimeUnit.NANOSECONDS)
+        code == if (err is SdkError) err.code else err?.toString()
+      } catch (e: TimeoutException) {
+        false
+      }
+    }
+  }
+
+  // Calls from the common pool whose transport answers none: each ends at its
+  // own deadline, whatever else waits for a worker.
+  @Test
+  fun concurrentDeadlinesHoldInTheCommonPool() {
+    val accessor = lister("feature.timeout.ms")
+    val released = CountDownLatch(1)
+    val client = crowdClient("http://concurrency.test/api", 50, BiFunction { url, fetchdef ->
+      released.await()
+      concurrentFetch("").apply(url, fetchdef)
+    })
+    val lists = List(crowd) {
+      CompletableFuture.supplyAsync<RuntimeException?> { concurrentList(client, accessor) }
+    }
+    val ended = ended(lists, "timeout")
+    released.countDown()
+
+    println("limits: $ended of $crowd calls from a shared pool ended at their deadline")
+    assertEquals(crowd, ended, "calls ended at their deadline")
+  }
+
+  // Attempts answered once all of them are sent: no deadline passes while its
+  // attempt waits for a thread.
+  @Test
+  fun concurrentAttemptsAreSentAtOnce() {
+    val accessor = lister("feature.timeout.ms")
+    val sent = CountDownLatch(crowd)
+    val client = crowdClient("http://concurrency.test/api", 10000, BiFunction { url, fetchdef ->
+      sent.countDown()
+      sent.await()
+      concurrentFetch("").apply(url, fetchdef)
+    })
+    val lists = List(crowd) {
+      CompletableFuture.supplyAsync<RuntimeException?>({ concurrentList(client, accessor) }, apart)
+    }
+    val answered = ended(lists, null)
+    val waiting = sent.count.toInt()
+    repeat(waiting) { sent.countDown() }
+
+    println("attempts: ${crowd - waiting} of $crowd sent at once")
+    assertEquals(0, waiting, "attempts that waited for a thread")
+    assertEquals(crowd, answered, "calls answered")
+  }
+
+  // Calls from the common pool whose transport needs a worker of it too: a call
+  // that waits for its attempt leaves it one.
+  @Test
+  fun concurrentCallsLeaveTheCommonPoolAWorker() {
+    val accessor = lister("feature.timeout.ms")
+    val client = crowdClient("http://concurrency.test/api", 5000, BiFunction { url, fetchdef ->
+      CompletableFuture.supplyAsync { concurrentFetch("").apply(url, fetchdef) }.join()
+    })
+    val lists = List(crowd) {
+      CompletableFuture.supplyAsync<RuntimeException?> { concurrentList(client, accessor) }
+    }
+    val answered = ended(lists, null)
+
+    println("workers: $answered of $crowd calls from a shared pool answered by a transport that needs it")
+    assertEquals(crowd, answered, "calls answered")
+  }
+
+  // A server that counts each request as it comes, and answers it with a list
+  // of one record once it may.
+  private fun listener(came: CountDownLatch, released: CountDownLatch): HttpServer {
+    val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    server.executor = apart
+    server.createContext("/") { exchange ->
+      came.countDown()
+      released.await()
+      val body = "[{\"id\":\"c1\"}]".toByteArray()
+      exchange.responseHeaders.set("content-type", "application/json")
+      exchange.sendResponseHeaders(200, body.size.toLong())
+      exchange.responseBody.write(body)
+      exchange.close()
+    }
+    server.start()
+    return server
+  }
+
+  // A call that carries a signal, by the SDK's own transport, while the
+  // application holds every worker of the common pool.
+  @Test
+  fun concurrentSignalNeedsNoWorkerOfTheCommonPool() {
+    val accessor = lister()
+    val server = listener(CountDownLatch(0), CountDownLatch(0))
+    val client = crowdClient("http://127.0.0.1:${server.address.port}", 0)
+    val free = CountDownLatch(1)
+    val answered: Int
+    try {
+      holdWorkers(ForkJoinPool.getCommonPoolParallelism(), free)
+      val ctrl = linkedMapOf<String, Any?>("signal" to CompletableFuture<Any?>())
+      answered = ended(listOf(CompletableFuture.supplyAsync<RuntimeException?>(
+        { concurrentList(client, accessor, ctrl) }, apart)), null)
+    } finally {
+      free.countDown()
+      server.stop(0)
+    }
+
+    println("signal: $answered of 1 calls answered while a shared pool was busy")
+    assertEquals(1, answered, "calls answered")
+  }
+
+  // A call on a worker that has queued others, cancelled once one of those is
+  // sent too: a wait that ran it on top would end only after it.
+  @Test
+  fun concurrentCancelEndsACallBeforeThoseItQueued() {
+    val accessor = lister()
+    val came = CountDownLatch(2)
+    val released = CountDownLatch(1)
+    val server = listener(came, released)
+    val client = crowdClient("http://127.0.0.1:${server.address.port}", 0)
+    val queued = List(crowd) { CompletableFuture<RuntimeException?>() }
+    val signal = CompletableFuture<Any?>()
+    val own = CompletableFuture<RuntimeException?>()
+    val cancelled: Int
+    val answered: Int
+    try {
+      holdWorkers(maxOf(0, ForkJoinPool.getCommonPoolParallelism() - 1), released)
+      ForkJoinPool.commonPool().execute {
+        for (list in queued) {
+          CompletableFuture.runAsync { list.complete(concurrentList(client, accessor)) }
+        }
+        Thread {
+          came.await()
+          signal.cancel(true)
+        }.start()
+        own.complete(concurrentList(client, accessor, linkedMapOf("signal" to signal)))
+      }
+      cancelled = ended(listOf(own), "request_aborted")
+      released.countDown()
+      answered = ended(queued, null)
+    } finally {
+      released.countDown()
+      server.stop(0)
+    }
+
+    println("cancel: $cancelled of 1 calls ended at its cancel, and $answered of $crowd " +
+      "it had queued were answered")
+    assertEquals(1, cancelled, "calls ended at their cancel")
+    assertEquals(crowd, answered, "queued calls answered")
+  }
+
   // Whether a request carries the token: in its URL, in a header, or as the
   // key half of a Basic pair.
   private fun carries(url: String, fetchdef: Map<String, Any?>, token: String): Boolean {
@@ -640,10 +841,12 @@ class ConcurrencyTest {
     val held = CountDownLatch(held)
     @Volatile var failing = false
     @Volatile var expires = 3600
+    @Volatile var refreshing = {}
 
     override fun apply(url: String, fetchdef: MutableMap<String, Any?>): MutableMap<String, Any?> {
       if (url.endsWith("/auth/token")) {
         val n = refreshed.getAndIncrement()
+        refreshing()
         if (failing) {
           Thread.sleep(300)
           return answer(503, linkedMapOf<String, Any?>())
@@ -803,5 +1006,37 @@ class ConcurrencyTest {
     println("renewal: $succeeded of $width requests past their token's life shared $renewed refresh(s)")
     assertEquals(width, succeeded, "requests succeeded: $failed")
     assertEquals(1, renewed, "renewals")
+  }
+
+  // Requests that a worker of the common pool has queued when it refreshes: a
+  // transport that waits there for its answer runs them on top of the wait,
+  // and each needs the refresh.
+  @Test
+  fun concurrentQueuedRequestsShareOneRefresh() {
+    val accessor = secretsAccessor("queued") ?: return
+
+    val api = TokenApi()
+    val begun = CountDownLatch(1)
+    api.refreshing = {
+      begun.countDown()
+      CompletableFuture.runAsync({ Thread.sleep(50) }, apart).join()
+    }
+    val client = secretsClient(api, null)
+    val lists = List(crowd) { CompletableFuture<RuntimeException?>() }
+    CompletableFuture.runAsync {
+      for (list in lists.drop(1)) {
+        CompletableFuture.runAsync {
+          begun.await()
+          list.complete(concurrentList(client, accessor))
+        }
+      }
+      lists[0].complete(concurrentList(client, accessor))
+    }
+    val succeeded = ended(lists, null)
+
+    println("queued: $succeeded of $crowd requests from a shared pool shared " +
+      "${api.refreshed.get()} refresh(s)")
+    assertEquals(crowd, succeeded, "requests succeeded")
+    assertEquals(1, api.refreshed.get(), "refreshes")
   }
 }

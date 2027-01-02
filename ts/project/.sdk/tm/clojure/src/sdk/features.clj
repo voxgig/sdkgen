@@ -942,7 +942,7 @@
                                     r))
                       remaining (max 0 (- ms (- (now) start)))
                       late? (fn [] (< ms (- @arrived start)))
-                      r (try (deref fut (long remaining) ::timeout)
+                      r (try (core/wait-for fut (long remaining) ::timeout)
                              (catch java.util.concurrent.ExecutionException e
                                (if (late?)
                                  ::timeout

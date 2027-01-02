@@ -44,6 +44,7 @@ import java.net.URLDecoder
 import java.util.Base64
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.function.BiFunction
 import java.util.function.Supplier
 
@@ -1048,6 +1049,68 @@ class SecretsTest {
 
     driveEntityOp(client, w)
     credentialIs(w.api()[0].auth, "RECOVERED01")
+  }
+
+  // A provider that hangs, as a child process can, ends with the call that
+  // asked it once that call's thread is interrupted. The next call asks again.
+  @Test
+  fun anInterruptEndsTheLookupOfItsCall() {
+    val asked = CountDownLatch(1)
+    val ended = AtomicBoolean()
+    val w = Wire()
+    val client = secretsClient(w, map(
+      "allow" to map("op" to listOf("direct")),
+      "feature" to chainOpts(TestProvider({ name ->
+        if (0L < asked.count) {
+          asked.countDown()
+          try {
+            Thread.sleep(20000)
+          } catch (e: InterruptedException) {
+            ended.set(true)
+            throw RuntimeException("vault unreachable")
+          }
+        }
+        if (KEY == name) "RECOVERED01" else null
+      }, "hanging:test")),
+    ))
+
+    val call = Thread { client.direct(map("path" to "/one")) }
+    call.start()
+    assertTrue(asked.await(10, TimeUnit.SECONDS), "the chain was not asked")
+    call.interrupt()
+    call.join(10000)
+    assertTrue(ended.get(), "the lookup outlived its call")
+    assertEquals(0, w.api().size, "the interrupted call must not reach the wire")
+
+    client.direct(map("path" to "/two"))
+    credentialIs(w.api()[0].auth, "RECOVERED01")
+  }
+
+  // A lookup runs on a thread that its call starts: a provider finds the class
+  // loader that a server set for the call, and its inheritable locals.
+  @Test
+  fun aProviderFindsTheClassLoaderOfItsCall() {
+    val local = InheritableThreadLocal<String>()
+    val loader = object : ClassLoader(javaClass.classLoader) {}
+    val found = AtomicBoolean()
+    val w = Wire()
+    val client = secretsClient(w, map(
+      "allow" to map("op" to listOf("direct")),
+      "feature" to chainOpts(TestProvider({ name ->
+        found.set(loader === Thread.currentThread().contextClassLoader)
+        if (KEY == name) "KEY-" + local.get() else null
+      }, "loading:test")),
+    ))
+
+    val call = Thread {
+      local.set("LOCAL01")
+      client.direct(map("path" to "/one"))
+    }
+    call.contextClassLoader = loader
+    call.start()
+    call.join(10000)
+    assertTrue(found.get(), "the provider found another class loader")
+    credentialIs(w.api()[0].auth, "KEY-LOCAL01")
   }
 
   @Test

@@ -119,7 +119,7 @@ public class FeatureCorpusTest {
       }
 
       // A delay answers that many ms later, or fails once the request's
-      // signal is done, as the SDK's own asynchronous send does.
+      // signal is done, as the SDK's own send does.
       if (spec.get("delay") instanceof Number) {
         long until = System.nanoTime() / 1_000_000 + ((Number) spec.get("delay")).longValue();
         Object signal = fetchdef.get("signal");

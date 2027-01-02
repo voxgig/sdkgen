@@ -41,6 +41,9 @@
 
 (def ^:private BASE "http://secrets.test/api")
 
+;; Whose credential a provider gives, as an application binds it for a call.
+(def ^:private ^:dynamic *holder* nil)
+
 ;; Where the API's scheme signs, each client is pinned to one placing a key.
 (defn- keyed-or [opts] (or (t/keyed opts) opts))
 
@@ -906,6 +909,27 @@
                       (str "the request that waited: " (brief (get @answers "/thing"))))
              (credential-is (:auth (call-at stub 0)) "WAITKEY01" "the request that waited")
              (t/is-eq @asked 2 "lookups"))))
+
+    ;; A lookup runs on a thread that its call starts: a provider finds the
+    ;; bindings of the call, and its class loader.
+    (chk "secrets-a-provider-finds-the-bindings-of-its-call"
+         (fn []
+           (let [loader (clojure.lang.DynamicClassLoader.)
+                 found (atom nil)
+                 bound (reify provider/Provider
+                         (lookup [_ n]
+                           (when (= n CREDID)
+                             (reset! found (.getContextClassLoader (Thread/currentThread)))
+                             (str "KEY-" *holder*)))
+                         (describe [_] "bound:test"))
+                 stub (counting-fetch)
+                 sdk (live-sdk stub :secrets (sekopts "providers" (vs/jt bound)))]
+             (doto (Thread. ^Runnable #(binding [*holder* "BOUND01"] (client/direct sdk (vs/jm "path" "/thing"))))
+               (.setContextClassLoader loader)
+               (.start)
+               (.join))
+             (credential-is (:auth (call-at stub 0)) "KEY-BOUND01" "the request")
+             (t/is-eq (identical? loader @found) true "the class loader of the call"))))
 
     ;; ---- DECLARATIVE SPECS, IN BOTH SPELLINGS ----
     ;;

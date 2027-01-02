@@ -11,7 +11,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
@@ -498,19 +497,8 @@ public final class Transfer {
 
   /** Reads a body that should hold nothing, until the caller's signal is done. */
   public static void readOut(Context ctx, InputStream body, Future<?> signal) {
-    CompletableFuture<Integer> seen = new CompletableFuture<>();
-    Thread reading = new Thread(() -> {
-      try {
-        seen.complete(body.read());
-      }
-      catch (Throwable err) {
-        seen.completeExceptionally(err);
-      }
-    });
-    reading.setDaemon(true);
-    reading.start();
     try {
-      Fetcher.awaitUntil(seen, signal);
+      Threads.call(body::read, signal);
     }
     catch (CancellationException err) {
       throw ctx == null ? err : ctx.makeError("request_aborted", "request aborted");
@@ -690,7 +678,11 @@ public final class Transfer {
       return send.apply(fetchdef);
     }
     Clock clock = new Clock(ctx, limits[0], limits[1], signal);
+    return Threads.offPool(() -> timed(clock, fetchdef, send));
+  }
 
+  private static Object timed(Clock clock, Map<String, Object> fetchdef,
+      Function<Map<String, Object>, Object> send) {
     TimedDef def = new TimedDef(fetchdef);
     Object body = def.get("body");
     if (body instanceof InputStream) {

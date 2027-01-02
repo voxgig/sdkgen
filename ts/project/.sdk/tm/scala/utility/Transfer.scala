@@ -4,7 +4,7 @@ import java.io.InputStream
 import java.net.{URI, URLDecoder}
 import java.nio.charset.StandardCharsets
 import java.util.{LinkedHashMap, List => JList, Map => JMap}
-import java.util.concurrent.{Callable, CancellationException, CompletableFuture, ExecutionException, Executors, Future, ThreadFactory, TimeUnit, TimeoutException}
+import java.util.concurrent.{Callable, CancellationException, ExecutionException, Executors, Future, ThreadFactory, TimeUnit, TimeoutException}
 import java.util.function.Supplier
 import SCALAPACKAGE.core._
 import SCALAPACKAGE.utility.struct.Struct
@@ -371,7 +371,7 @@ object Transfer {
 
   // Reads a body that should hold nothing, until the caller's signal is done.
   def readOut(ctx: Context, body: InputStream, signal: Future[_]): Unit =
-    try Fetcher.awaitUntil(CompletableFuture.supplyAsync(() => body.read(), pool), signal)
+    try Threads.call(signal, () => body.read())
     catch {
       case _: CancellationException => throw Control.abortedError(ctx)
       case err: Exception => throw BodyPlan.refusal(ctx, err)

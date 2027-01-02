@@ -1,11 +1,11 @@
 package SCALAPACKAGE.feature
 
 import java.util.{ArrayList, LinkedHashMap, Map => JMap}
-import java.util.concurrent.{CompletableFuture, CompletionException, TimeUnit, TimeoutException}
+import java.util.concurrent.{CompletableFuture, CompletionException, CountDownLatch, TimeoutException}
 import java.util.concurrent.atomic.AtomicLong
 import java.util.function.Supplier
 import SCALAPACKAGE.core.{Context, FetcherFn, Helpers, SdkClient}
-import SCALAPACKAGE.utility.{Clean, Fetcher, ResultBody, Transfer}
+import SCALAPACKAGE.utility.{Clean, Fetcher, ResultBody, Threads, Transfer}
 
 // Per-request timeout: races each attempt, its answer's body included,
 // against a deadline.
@@ -51,7 +51,7 @@ class TimeoutFeature extends BaseFeature("timeout", "0.0.1", true) {
       try ResultBody.readAhead(apart.ctx, inner(apart.ctx, url, apart.fetchdef), lapse)
       finally arrived.set(now.getAsLong)
     }
-    val fut = CompletableFuture.supplyAsync(sup)
+    val fut = CompletableFuture.supplyAsync(sup, (work: Runnable) => Threads.start(work))
 
     try {
       val remaining = Math.max(0L, deadline - (now.getAsLong - start))
@@ -129,19 +129,15 @@ class TimeoutFeature extends BaseFeature("timeout", "0.0.1", true) {
   // The response, or the caller's cancel, whichever comes first.
   private def await(ctx: Context, fut: CompletableFuture[Object], lapse: CompletableFuture[Void],
       ms: Long, signal: java.util.concurrent.Future[_]): Object = {
-    if (signal == null) return fut.get(ms, TimeUnit.MILLISECONDS)
-    val end = System.nanoTime() + ms * 1000000L
-    while (true) {
-      if (signal.isDone) {
-        abandon(fut, lapse)
-        throw ctx.makeError("request_aborted", "request aborted")
-      }
-      val left = (end - System.nanoTime()) / 1000000L
-      if (left <= 0) throw new TimeoutException()
-      try return fut.get(Math.min(left, 10L), TimeUnit.MILLISECONDS)
-      catch { case _: TimeoutException => }
+    val landed = new CountDownLatch(1)
+    fut.whenComplete((_, _) => landed.countDown())
+    Threads.await(landed, ms, signal)
+    if (signal != null && signal.isDone) {
+      abandon(fut, lapse)
+      throw ctx.makeError("request_aborted", "request aborted")
     }
-    null
+    if (!fut.isDone) throw new TimeoutException()
+    fut.get()
   }
 
   private def unwrap(e: java.util.concurrent.ExecutionException): Throwable = {

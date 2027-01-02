@@ -14,7 +14,8 @@
             [sdk.binary :as binary]
             [sdk.testutil :as t])
   (:import [com.sun.net.httpserver HttpServer HttpHandler HttpExchange]
-           [java.net InetSocketAddress]))
+           [java.net InetSocketAddress]
+           [java.util.concurrent CountDownLatch ForkJoinPool]))
 
 ;; The handle codec ships only with a model that declares a slot; an SDK whose
 ;; only file surface is an upload session has none, and its session block
@@ -1554,7 +1555,29 @@
                                                       (try (Thread/sleep 10) (catch InterruptedException _ nil)))))
                        "as the call gives up" (let-go #(try (Thread/sleep 5000) (catch InterruptedException _ nil)))}]
               (when-not (= {"after the lapse" 1 "as the call gives up" 1} got)
-                (t/fail! (str "the answers were let go " got " time(s)")))))]])
+                (t/fail! (str "the answers were let go " got " time(s)")))))]
+         ["a download is answered while the application holds every worker of the common pool"
+          (fn []
+            (let [server (HttpServer/create (InetSocketAddress. "127.0.0.1" 0) 0)
+                  workers (ForkJoinPool/getCommonPoolParallelism)
+                  busy (CountDownLatch. workers)
+                  free (CountDownLatch. 1)]
+              (.createContext server "/" (reify HttpHandler
+                                           (handle [_ ex]
+                                             (.add (.getResponseHeaders ^HttpExchange ex) "content-type" (str (:media r)))
+                                             (.sendResponseHeaders ^HttpExchange ex 200 (alength ^bytes HFILE))
+                                             (.write (.getResponseBody ^HttpExchange ex) ^bytes HFILE)
+                                             (.close ^HttpExchange ex))))
+              (.start server)
+              (dotimes [_ workers]
+                (.execute (ForkJoinPool/commonPool) ^Runnable (fn [] (.countDown busy) (.await free))))
+              (.await busy)
+              (try
+                (t/is-true (same? (handle-bytes (h (sdk (str "http://127.0.0.1:" (.getPort (.getAddress server)))
+                                                        [["connect" 2000]])))
+                                  HFILE)
+                           "the file")
+                (finally (.countDown free) (.stop server 0)))))]])
       (when (and r (has "stream"))
         [["H42: a stream() that was never read is let go by cancel()"
           (fn []

@@ -32,6 +32,8 @@
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.util.{ArrayList, Base64, LinkedHashMap, List => JList, Map => JMap}
+import java.util.concurrent.{CountDownLatch, TimeUnit}
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.function.{BiFunction, Supplier}
 
 import scala.collection.mutable.ListBuffer
@@ -691,6 +693,70 @@ object SecretsTestMain {
 
     check("recovery.drive", driveOneCall(client, w), "the second op never reached the transport")
     if (w.api().nonEmpty) credentialIs("recovery.fresh", w.authof(w.api().head), "RECOVERED01")
+  }
+
+  // A provider that hangs, as a child process can, ends with the call that
+  // asked it once that call's thread is interrupted. The next call asks again.
+  private def testInterruptEndsLookup(): Unit = {
+    val asked = new CountDownLatch(1)
+    val ended = new AtomicBoolean()
+    val prov = new CodeProvider(name => {
+      if (0L < asked.getCount) {
+        asked.countDown()
+        try Thread.sleep(20000)
+        catch {
+          case _: InterruptedException =>
+            ended.set(true)
+            throw new com.voxgig.sekreto.SekretoError("vault unreachable")
+        }
+      }
+      if (KEY == name) Some("RECOVERED01") else None
+    }, "hanging")
+
+    val w = new Wire()
+    val client = secretsClient(w,
+      "allow" -> jmap("op" -> jlist("direct")),
+      "feature" -> secretsOpts(jlist(prov)))
+
+    val call = new Thread(() => { client.direct(jmap("path" -> "/one")); () })
+    call.start()
+    check("interrupt.asked", asked.await(10, TimeUnit.SECONDS), "the chain was not asked")
+    call.interrupt()
+    call.join(10000)
+    check("interrupt.ended", ended.get(), "the lookup outlived its call")
+    eqi("interrupt.silent", 0, w.api().length)
+
+    client.direct(jmap("path" -> "/two"))
+    eqi("interrupt.again", 1, w.api().length)
+    if (w.api().nonEmpty) credentialIs("interrupt.fresh", w.authof(w.api().head), "RECOVERED01")
+  }
+
+  // A lookup runs on a thread that its call starts: a provider finds the class
+  // loader that a server set for the call, and its inheritable locals.
+  private def testProviderFindsClassLoader(): Unit = {
+    val local = new InheritableThreadLocal[String]()
+    val loader = new ClassLoader(getClass.getClassLoader) {}
+    val found = new AtomicBoolean()
+    val prov = new CodeProvider(name => {
+      found.set(loader eq Thread.currentThread().getContextClassLoader)
+      if (KEY == name) Some("KEY-" + local.get()) else None
+    }, "loading")
+
+    val w = new Wire()
+    val client = secretsClient(w,
+      "allow" -> jmap("op" -> jlist("direct")),
+      "feature" -> secretsOpts(jlist(prov)))
+
+    val call = new Thread(() => {
+      local.set("LOCAL01")
+      client.direct(jmap("path" -> "/one"))
+      ()
+    })
+    call.setContextClassLoader(loader)
+    call.start()
+    call.join(10000)
+    check("loader.found", found.get(), "the provider found another class loader")
+    if (w.api().nonEmpty) credentialIs("loader.local", w.authof(w.api().head), "KEY-LOCAL01")
   }
 
   // `cache: false` is documented as "every resolve asks the chain again", and
@@ -2649,6 +2715,8 @@ object SecretsTestMain {
       "failClosedRaw" -> testFailClosedRaw,
       "failClosedUnbuildableChain" -> testFailClosedUnbuildableChain,
       "transientRecovery" -> testTransientRecovery,
+      "interruptEndsLookup" -> testInterruptEndsLookup,
+      "providerFindsClassLoader" -> testProviderFindsClassLoader,
       "uncachedMissRetracts" -> testUncachedMissRetracts,
       "cachedMissIsReasked" -> testCachedMissIsReasked,
       "cachedHitIsKept" -> testCachedHitIsKept,

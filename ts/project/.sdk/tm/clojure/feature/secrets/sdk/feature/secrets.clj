@@ -188,10 +188,34 @@
        (catch Throwable e
          {:err e :again (or (instance? InterruptedException e) (.isInterrupted (Thread/currentThread)))})))
 
+;; Runs the work on a thread of its own. The agents' pool, whose threads the
+;; calls that wait for it may hold, can have none left.
+(defn- on-thread ^Thread [work]
+  (doto (Thread. ^Runnable (bound-fn [] (work)) "secrets")
+    (.setDaemon true)
+    (.start)))
+
+;; What the work gives, from a thread of its own, which an interrupt of this
+;; one is passed on to. On a worker of the common pool, another call could run
+;; on top of the work, and wait for it there.
+(defn- apart [work]
+  (let [ended (promise)
+        run (fn [] (deliver ended (try {:got (work)} (catch Throwable e {:err e}))))
+        thread (try (on-thread run)
+                    ;; No thread to be had.
+                    (catch OutOfMemoryError _ (run) nil))
+        {:keys [got err interrupted]}
+        (loop [interrupted false]
+          (if-let [end (try (core/wait-for ended) (catch InterruptedException _ nil))]
+            (assoc end :interrupted interrupted)
+            (do (some-> ^Thread thread .interrupt) (recur true))))]
+    (when interrupted (.interrupt (Thread/currentThread)))
+    (if err (throw err) got)))
+
 ;; What a shared call ended with. An interrupt ends the wait, as it ends a
 ;; request.
 (defn- outcome [call]
-  (try @call
+  (try (core/wait-for call)
        (catch InterruptedException _
          (.interrupt (Thread/currentThread))
          {:err (sekreto/sekretoerror "secrets: interrupted while resolving")})))
@@ -426,14 +450,6 @@
              :sent refresh :next next}))))))
 
 
-;; Runs the work on a thread of its own. The agents' pool, whose threads the
-;; calls that wait for it may hold, can have none left.
-(defn- on-thread ^Thread [work]
-  (doto (Thread. ^Runnable (bound-fn [] (work)) "secrets-refresh")
-    (.setDaemon true)
-    (.start)))
-
-
 ;; A supplied fetch may never answer, and every later call waits for this one.
 (defn- refresh-limited [fa]
   (let [limit (st fa :refreshlimit)
@@ -478,12 +494,12 @@
       (when starts
         ;; The timeout feature interrupts a call's thread, and an endpoint that
         ;; has taken a refresh token gives the next one only in the answer that
-        ;; call would not read: there the refresh has a thread of its own.
+        ;; call would not read: there the refresh goes on without it.
         (if (st fa :refreshlimit)
           (try (on-thread #(run refresh-limited))
                ;; No thread to be had.
                (catch Throwable e (run (fn [_] (throw e)))))
-          (run refresh-once)))
+          (run #(apart (fn [] (refresh-once %))))))
       (let [{:keys [token err again]} (outcome shared)]
         (cond
           (and again (not starts)) (recur fa seen)
@@ -580,7 +596,7 @@
             (swap! fa (fn [s] (if (or (:resolved s) (:resolving s)) s (assoc s :resolving mine))))
             starts (identical? mine shared)]
         (when starts
-          (let [got (attempt (fn [] {:hit (resolve-once fa)}))]
+          (let [got (attempt (fn [] {:hit (apart #(resolve-once fa))}))]
             (swap! fa (fn [s] (assoc s :resolving nil :resolved (boolean (and (:cache s) (:hit got))))))
             (deliver mine got)))
         (when-not resolved

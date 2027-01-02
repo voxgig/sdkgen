@@ -6,7 +6,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
@@ -18,6 +18,7 @@ import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.utility.Clean;
 import JAVAPACKAGE.utility.Fetcher;
 import JAVAPACKAGE.utility.ResultBody;
+import JAVAPACKAGE.utility.Threads;
 
 // Per-request timeout. Wraps the active transport and races each attempt, its
 // answer's body included, against a deadline; if the deadline wins, the
@@ -88,7 +89,7 @@ public class TimeoutFeature extends BaseFeature {
       finally {
         arrived.set(now.getAsLong());
       }
-    });
+    }, Threads::start);
 
     try {
       long remaining = Math.max(0L, deadline - (now.getAsLong() - start));
@@ -189,26 +190,17 @@ public class TimeoutFeature extends BaseFeature {
   private static Object await(Context ctx, CompletableFuture<Object> fut,
       CompletableFuture<Void> lapse, long ms, java.util.concurrent.Future<?> signal)
       throws InterruptedException, java.util.concurrent.ExecutionException, TimeoutException {
-    if (signal == null) {
-      return fut.get(ms, TimeUnit.MILLISECONDS);
+    CountDownLatch landed = new CountDownLatch(1);
+    fut.whenComplete((out, err) -> landed.countDown());
+    Threads.await(landed, ms, signal);
+    if (signal != null && signal.isDone()) {
+      abandon(fut, lapse);
+      throw ctx.makeError("request_aborted", "request aborted");
     }
-    long end = System.nanoTime() + ms * 1_000_000L;
-    while (true) {
-      if (signal.isDone()) {
-        abandon(fut, lapse);
-        throw ctx.makeError("request_aborted", "request aborted");
-      }
-      long left = (end - System.nanoTime()) / 1_000_000L;
-      if (left <= 0) {
-        throw new TimeoutException();
-      }
-      try {
-        return fut.get(Math.min(left, 10L), TimeUnit.MILLISECONDS);
-      }
-      catch (TimeoutException e) {
-        // Neither yet: look at the signal again.
-      }
+    if (!fut.isDone()) {
+      throw new TimeoutException();
     }
+    return fut.get();
   }
 
   private static RuntimeException unwrap(java.util.concurrent.ExecutionException e) {

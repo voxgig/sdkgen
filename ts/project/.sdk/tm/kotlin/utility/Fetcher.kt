@@ -40,24 +40,6 @@ import KOTLINPACKAGE.utility.struct.Struct
 // pools across calls. None follows a redirect: followRedirects does.
 private val clients = ConcurrentHashMap<String, HttpClient>()
 
-// What is under way, cancelled once the caller's signal is done.
-internal fun <T> awaitUntil(pending: java.util.concurrent.CompletableFuture<T>,
-  signal: java.util.concurrent.Future<*>?): T {
-  while (true) {
-    if (true == signal?.isDone) {
-      pending.cancel(true)
-      throw java.util.concurrent.CancellationException("request aborted")
-    }
-    try {
-      return pending.get(10, java.util.concurrent.TimeUnit.MILLISECONDS)
-    } catch (e: java.util.concurrent.TimeoutException) {
-      // Still in flight: look at the signal again.
-    } catch (e: java.util.concurrent.ExecutionException) {
-      throw e.cause ?: e
-    }
-  }
-}
-
 private fun clientFor(fetchdef: MutableMap<String, Any?>, trust: Pair<String, String>?): HttpClient {
   val praw = fetchdef["proxy"]
   val proxy = if (praw is String) praw else ""
@@ -487,8 +469,9 @@ private fun fetchOnce(
     val req = reqb.build()
     val client = clientFor(fetchdef, trust)
     val signal = fetchdef["signal"]
+    // Not sendAsync, whose answer needs a worker of the common pool.
     fun <T> sendWith(handler: HttpResponse.BodyHandler<T>): HttpResponse<T> =
-      if (signal is java.util.concurrent.Future<*>) awaitUntil(client.sendAsync(req, handler), signal)
+      if (signal is java.util.concurrent.Future<*>) Threads.call(signal) { client.send(req, handler) }
       else client.send(req, handler)
     resp = if (raw) sendWith(HttpResponse.BodyHandlers.ofInputStream())
       else sendWith(decodedText(ctx, opened))

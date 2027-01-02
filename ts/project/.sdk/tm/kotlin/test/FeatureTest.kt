@@ -658,7 +658,7 @@ class FeatureTest {
   fun timeout_aTransportWhoseAnswerReadsItsBodyLateIsHeldToTheDeadline() {
     assumeFeatures("timeout")
     for (kind in listOf(aJson, aFailure)) {
-      // Let go after the call: a worker that waits holds a thread of the common pool.
+      // Let go after the call: an attempt that waits holds a thread.
       val body = CompletableFuture<Any?>().completeOnTimeout(null, 3, TimeUnit.SECONDS)
       val late = Supplier<Any?> { body.join() }
       val result = kind.read(20, "http://h",

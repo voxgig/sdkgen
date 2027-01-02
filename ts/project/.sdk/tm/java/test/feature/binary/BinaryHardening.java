@@ -39,6 +39,7 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -593,6 +594,43 @@ final class BinaryHardening {
         assertEquals(map("after the lapse", 1, "at the lapse", 1), shapes,
             "the answers were let go " + shapes + " time(s)");
       });
+
+      // A transport that waits there runs the worker's next task on top of the wait.
+      add.apply("a limit that passes on a worker of the common pool interrupts its transfer alone",
+          () -> {
+            CountDownLatch free = new CountDownLatch(1);
+            CompletableFuture<String> other = new CompletableFuture<>();
+            CompletableFuture<String> moved = new CompletableFuture<>();
+            Scripted s = new Scripted((u, d, n) -> new CompletableFuture<Object>().get());
+            ProjectNameSDK sdk = at("http://api.test", map("connect", 50),
+                map("system", map("fetch", s.fetch), "feature", map("retry", map("active", false))));
+            try {
+              ConcurrencyTest.hold(Math.max(0, ForkJoinPool.getCommonPoolParallelism() - 1), free);
+              ForkJoinPool.commonPool().execute(() -> {
+                CompletableFuture.runAsync(() -> {
+                  try {
+                    Thread.sleep(500);
+                    other.complete("ended");
+                  }
+                  catch (InterruptedException err) {
+                    other.complete("interrupted");
+                  }
+                });
+                try {
+                  moved.complete(BinaryTest.refused(
+                      () -> new BinaryTest.H(sdk, read).bytes(null, null)).code);
+                }
+                catch (Throwable err) {
+                  moved.complete(String.valueOf(err));
+                }
+              });
+              assertEquals("ended", other.get(20, TimeUnit.SECONDS), "the worker's other task");
+              assertEquals("timeout", moved.get(20, TimeUnit.SECONDS), "the transfer");
+            }
+            finally {
+              free.countDown();
+            }
+          });
 
       if (BinaryTest.has("stream")) {
         add.apply("H42: a stream() that was never read is let go by cancel()", () -> {

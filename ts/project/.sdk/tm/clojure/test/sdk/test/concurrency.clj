@@ -3,7 +3,7 @@
 ;; context shares with every request, registers and cleans secrets through
 ;; the one registry the client holds, and updates the one record each of the
 ;; client's features keeps. Those that need an access token share one refresh
-;; of it.
+;; of it. An application may send them from the common pool.
 (ns sdk.test.concurrency
   (:require [sdk.core :as core]
             [sdk.client :as client]
@@ -12,7 +12,8 @@
             [voxgig.struct :as vs]
             [clojure.java.io :as io]
             [clojure.string :as str])
-  (:import [java.util.concurrent ConcurrentLinkedQueue CountDownLatch CyclicBarrier Executors TimeUnit]))
+  (:import [java.util.concurrent CompletableFuture ConcurrentLinkedQueue CountDownLatch CyclicBarrier
+            Executors TimeoutException TimeUnit]))
 
 (def ^:private rounds 200)
 (def ^:private width 8)
@@ -55,18 +56,21 @@
 (defn- bare []
   (vs/jm "cache" (vs/jm "active" false) "ratelimit" (vs/jm "active" false)))
 
-;; A live client whose transport answers at once.
-(defn- live-sdk []
-  (client/make-sdk
-   (t/at-path
-    (vs/jm "auth" (vs/jm "active" false)
-           "base" "http://concurrency.test/api"
-           "allow" (vs/jm "op" (vs/jt "direct"))
-           "feature" (bare)
-           "system" (vs/jm "fetch" (fn [_url _fetchdef]
-                                     [(vs/jm "status" 200 "statusText" "OK" "headers" (vs/jm)
-                                             "json" (fn [] (vs/jm "ok" true)))
-                                      nil]))))))
+;; A live client of this transport, or of one that answers at once.
+(defn- live-sdk
+  ([] (live-sdk (fn [_url _fetchdef]
+                  [(vs/jm "status" 200 "statusText" "OK" "headers" (vs/jm)
+                          "json" (fn [] (vs/jm "ok" true)))
+                   nil])
+                (bare)))
+  ([fetch features]
+   (client/make-sdk
+    (t/at-path
+     (vs/jm "auth" (vs/jm "active" false)
+            "base" "http://concurrency.test/api"
+            "allow" (vs/jm "op" (vs/jt "direct"))
+            "feature" features
+            "system" (vs/jm "fetch" fetch))))))
 
 (defn- added-secret [round n k] (str "ADDED-SECRET-" round "-" n "-" k))
 
@@ -434,6 +438,37 @@
                     " attempt(s) to their operation, " direct " to _.direct"))
       (t/is-eq [charged direct] [abandoned-rounds 0] "attempt(s) filed under their operation and _.direct"))))
 
+;; More calls than the common pool has workers.
+(def ^:private crowd (* 4 (max 2 (.availableProcessors (Runtime/getRuntime)))))
+
+;; Runs the work as a task of the common pool.
+(defn- pooled ^CompletableFuture [work]
+  (CompletableFuture/supplyAsync (reify java.util.function.Supplier (get [_] (work)))))
+
+;; What these gave within 20 seconds, nil for one under way still.
+(defn- given [futures]
+  (let [end (+ (System/currentTimeMillis) 20000)]
+    (mapv (fn [^CompletableFuture one]
+            (try (.get one (max 1 (- end (System/currentTimeMillis))) TimeUnit/MILLISECONDS)
+                 (catch TimeoutException _ nil)))
+          futures)))
+
+(defn- succeeded? [res] (true? (vs/getprop res "ok")))
+
+;; Calls from the common pool whose transport needs a worker of it too: a call
+;; that waits for its attempt leaves it one.
+(defn- calls-leave-the-common-pool-a-worker []
+  (if-let [lacking (first (remove #(let [entry (core/OPTION %)] (and (some? entry) (nil? (:retired entry))))
+                                  ["feature.timeout.active" "feature.timeout.ms"]))]
+    (println (str "workers: skipped, this SDK takes no " lacking " option"))
+    (let [sdk (live-sdk (fn [url fetchdef] (.join (pooled #((feature-fetch nil) url fetchdef))))
+                        (vs/setprop (bare) "timeout" (vs/jm "active" true "ms" 5000)))
+          answered (->> (repeatedly crowd #(pooled (fn [] (client/direct sdk (vs/jm "path" "p")))))
+                        doall given (filter succeeded?) count)]
+      (println (str "workers: " answered " of " crowd
+                    " calls from a shared pool answered by a transport that needs it"))
+      (t/is-eq answered crowd "calls answered"))))
+
 (def ^:private stale "STALE-TOKEN")
 
 ;; Whether a request carries the token: in its URL, in a header, or as the key
@@ -452,8 +487,10 @@
 ;; answers the next token, or 300 ms and a 503 while `failing` is set. A request
 ;; carrying `stale` is refused once `held` such requests have come, the nth of
 ;; them n times gapms later. Where it `rotates`, it takes each refresh token
-;; once, answering with the next, and the API refuses ACCESS0 too.
-(defn- token-api [& {:keys [held gapms release rotates] :or {held 0 gapms 0}}]
+;; once, answering with the next, and the API refuses ACCESS0 too. A refresh
+;; does `refreshing` first.
+(defn- token-api [& {:keys [held gapms release rotates refreshing]
+                     :or {held 0 gapms 0 refreshing (fn [] nil)}}]
   (let [[refreshed refused] (repeatedly #(atom 0))
         sent (atom [])
         [failing running] (repeatedly #(atom false))
@@ -473,6 +510,7 @@
                     (swap! sent conj token)
                     (reset! running true)
                     (.countDown entered)
+                    (refreshing)
                     (if (some? release)
                       (.await ^CountDownLatch release 5 TimeUnit/SECONDS)
                       (Thread/sleep (if fails 300 10)))
@@ -549,8 +587,6 @@
                           (aset answers n (client/direct sdk (vs/jm "path" (str "p" n))))))]
     (t/is-true (empty? thrown) (str "threw: " (pr-str thrown)))
     (vec answers)))
-
-(defn- succeeded? [res] (true? (vs/getprop res "ok")))
 
 ;; What each request answered: a result carries its client, which does not print.
 (defn- told [answers]
@@ -693,6 +729,28 @@
         (t/is-true (every? succeeded? answers) (told answers))
         (t/is-eq @(:refreshed api) 1 "refreshes")))))
 
+;; Requests that a worker of the common pool has queued when it refreshes: a
+;; transport that waits there for its answer runs them on top of the wait, and
+;; each needs the refresh.
+(defn- queued-requests-share-one-refresh []
+  (when (secrets-run? "queued")
+    (let [begun (CountDownLatch. 1)
+          api (token-api :refreshing (fn []
+                                       (.countDown begun)
+                                       (.join (.completeOnTimeout (CompletableFuture.) nil 50 TimeUnit/MILLISECONDS))))
+          sdk (secrets-client api nil)
+          answers (vec (repeatedly crowd #(CompletableFuture.)))
+          answer! (fn [n] (.complete ^CompletableFuture (answers n) (client/direct sdk (vs/jm "path" "p"))))
+          _ (pooled (fn []
+                      (doseq [n (range 1 crowd)]
+                        (pooled (fn [] (.await begun) (answer! n))))
+                      (answer! 0)))
+          succeeded (count (filter succeeded? (given answers)))]
+      (println (str "queued: " succeeded " of " crowd " requests from a shared pool shared "
+                    @(:refreshed api) " refresh(s)"))
+      (t/is-eq succeeded crowd "requests succeeded")
+      (t/is-eq @(:refreshed api) 1 "refreshes"))))
+
 (defn run [rec]
   (let [ran (atom 0)
         failed (atom 0)
@@ -714,6 +772,8 @@
                  abandoned-attempt-keeps-its-secrets-to-itself)
     (t/run-check counting "concurrency-abandoned-attempt-is-charged-to-its-operation"
                  abandoned-attempt-is-charged-to-its-operation)
+    (t/run-check counting "concurrency-calls-leave-the-common-pool-a-worker"
+                 calls-leave-the-common-pool-a-worker)
     (t/run-check counting "concurrency-first-requests-share-one-failed-refresh"
                  first-requests-share-one-failed-refresh)
     (t/run-check counting "concurrency-refused-requests-share-one-refresh"
@@ -736,4 +796,6 @@
     (when (io/resource "sdk/test/concurrency_testmode.clj")
       (t/run-check counting "concurrency-test-mode-requests"
                    #((requiring-resolve 'sdk.test.concurrency-testmode/test-mode-requests))))
+    (t/run-check counting "concurrency-queued-requests-share-one-refresh"
+                 queued-requests-share-one-refresh)
     (println (str "concurrency: " @ran " check(s), " @failed " failed"))))

@@ -4158,8 +4158,7 @@ object SdkTestMain {
 
   private def testTimeoutBodyLetGo(): Unit = if (SdkTestSupport.takesOption("feature.timeout.ms")) {
     for (kind <- Seq(A_JSON, A_FAILURE)) {
-      // Let go after the call: a worker that waits holds a thread of the common
-      // pool, and the attempt of the next check would find none.
+      // Let go after the call: an attempt that waits holds a thread.
       val body = new java.util.concurrent.CompletableFuture[Object]()
         .completeOnTimeout(null, 3L, java.util.concurrent.TimeUnit.SECONDS)
       val json: Supplier[Object] = () => body.join()

@@ -54,6 +54,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
@@ -908,6 +911,65 @@ public class SecretsFeatureTest {
 
     driveEntityOp(client, wire);
     credentialIs(wire.api().get(0).auth, "RECOVERED01");
+  }
+
+  // A provider that hangs, as a child process can, ends with the call that
+  // asked it once that call's thread is interrupted. The next call asks again.
+  @Test
+  public void active_anInterruptEndsTheLookupOfItsCall() throws InterruptedException {
+    CountDownLatch asked = new CountDownLatch(1);
+    AtomicBoolean ended = new AtomicBoolean();
+    Wire wire = new Wire();
+    ProjectNameSDK client = liveClient(wire, secretsOpts(
+        List.of(new TestProvider((name) -> {
+          if (0 < asked.getCount()) {
+            asked.countDown();
+            try {
+              Thread.sleep(20000);
+            }
+            catch (InterruptedException e) {
+              ended.set(true);
+              throw new IllegalStateException(BROKENMSG);
+            }
+          }
+          return CREDID.equals(name) ? "RECOVERED01" : null;
+        }))));
+
+    Thread call = new Thread(() -> client.direct(map("path", "/one")));
+    call.start();
+    assertTrue(asked.await(10, TimeUnit.SECONDS), "the chain was not asked");
+    call.interrupt();
+    call.join(10000);
+    assertTrue(ended.get(), "the lookup outlived its call");
+    assertEquals(0, wire.api().size(), "the interrupted call must not reach the wire");
+
+    client.direct(map("path", "/two"));
+    credentialIs(wire.api().get(0).auth, "RECOVERED01");
+  }
+
+  // A lookup runs on a thread that its call starts: a provider finds the class
+  // loader that a server set for the call, and its inheritable locals.
+  @Test
+  public void active_aProviderFindsTheClassLoaderOfItsCall() throws InterruptedException {
+    InheritableThreadLocal<String> local = new InheritableThreadLocal<>();
+    ClassLoader loader = new ClassLoader(getClass().getClassLoader()) {};
+    AtomicBoolean found = new AtomicBoolean();
+    Wire wire = new Wire();
+    ProjectNameSDK client = liveClient(wire, secretsOpts(
+        List.of(new TestProvider((name) -> {
+          found.set(loader == Thread.currentThread().getContextClassLoader());
+          return CREDID.equals(name) ? "KEY-" + local.get() : null;
+        }))));
+
+    Thread call = new Thread(() -> {
+      local.set("LOCAL01");
+      client.direct(map("path", "/one"));
+    });
+    call.setContextClassLoader(loader);
+    call.start();
+    call.join(10000);
+    assertTrue(found.get(), "the provider found another class loader");
+    credentialIs(wire.api().get(0).auth, "KEY-LOCAL01");
   }
 
   // `cache: false` is documented as "every resolve asks the chain again".
