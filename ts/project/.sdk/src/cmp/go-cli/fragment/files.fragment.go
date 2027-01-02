@@ -8,7 +8,8 @@ import (
 	"sort"
 	"strings"
 
-	eng "github.com/boru-lang/boru/eng/go"
+	core "github.com/boru-lang/boru/core/go"
+	host "github.com/boru-lang/boru/host/go"
 	sdk "GOMODULE"
 	"GOMODULE/feature/binary"
 	"GOMODULE/utility/codec"
@@ -74,10 +75,10 @@ type fileHandle interface {
 	Info() (map[string]any, error)
 }
 
-// registerFileWords binds the file words to a client of their own, built on
+// declareFileWords declares the file words on a client of their own, built on
 // first use with the binary feature active, so the other words run on a
 // client exactly as before.
-func registerFileWords(r *eng.Registry, opts map[string]any) {
+func declareFileWords(eng *host.Engine, opts map[string]any) error {
 	var client *sdk.ProjectNameSDK
 	var made error
 	files := func() (*sdk.ProjectNameSDK, error) {
@@ -91,23 +92,21 @@ func registerFileWords(r *eng.Registry, opts map[string]any) {
 		}
 		return client, made
 	}
+	spec := host.Args(core.TAny, core.TAtom).Quote(1).Returns(core.TAny)
 	for _, word := range []string{FILEWORDS} {
-		word := word
-		r.RegisterNativeFunc(eng.NativeFunc{
-			Name: word,
-			Signatures: []eng.Signature{{
-				Args:      []*eng.Type{eng.TAny, eng.TAtom},
-				QuoteArgs: map[int]bool{1: true},
-				Impl: eng.Go(func(args []eng.Value, _ map[string]eng.Value, _ []eng.Value, _ *eng.Registry) ([]eng.Value, error) {
-					out, err := runFile(files, word, args[0], args[1])
-					noteRefusal(err)
-					return out, err
-				}),
-				Returns:    []*eng.Type{eng.TAny},
-				BarrierPos: eng.BarrierAllForward,
-			}},
+		err := eng.Command(word, spec, func(c *host.Call) error {
+			moved, err := runFile(c.Context(), files, c.Name(), c.Arg(0), c.Arg(1))
+			if err != nil {
+				return err
+			}
+			c.Return(moved)
+			return nil
 		})
+		if err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 func slotText(slot string) string {
@@ -118,17 +117,19 @@ func slotText(slot string) string {
 }
 
 // runFile checks a file word's arguments against the model before any
-// request, then hands the path to the SDK's fs plugin.
-func runFile(files func() (*sdk.ProjectNameSDK, error), word string, query eng.Value,
-	entityAtom eng.Value) ([]eng.Value, error) {
-	name, err := eng.AsAtom(entityAtom)
+// request, then hands the path to the SDK's fs plugin. The engine names the
+// word in front of an error it returns, so an error here does not.
+func runFile(ctx context.Context, files func() (*sdk.ProjectNameSDK, error), word string, query core.Value,
+	entityAtom core.Value) (core.Value, error) {
+	none := core.Value{}
+	name, err := core.AsAtom(entityAtom)
 	if err != nil {
-		return nil, fmt.Errorf("%s: entity argument is not an atom: %w", word, err)
+		return none, fmt.Errorf("entity argument is not an atom: %w", err)
 	}
 	name = strings.ToLower(name)
 	arg, err := queryToMap(query)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", word, err)
+		return none, err
 	}
 
 	record := map[string]any{}
@@ -146,19 +147,19 @@ func runFile(files func() (*sdk.ProjectNameSDK, error), word string, query eng.V
 	}
 	for k := range keys {
 		if !allowed[k] {
-			return nil, fmt.Errorf("%s: unknown key %q (keys: %s)", word, k, strings.Join(fileKeys[word], ", "))
+			return none, fmt.Errorf("unknown key %q (keys: %s)", k, strings.Join(fileKeys[word], ", "))
 		}
 	}
 
 	slots, ok := fileSlots[name]
 	if !ok {
-		return nil, fmt.Errorf("%s: %s has no file slot", word, name)
+		return none, fmt.Errorf("%s has no file slot", name)
 	}
 	slot := ""
 	if given, has := keys["$action"]; has {
 		text, isText := given.(string)
 		if !isText {
-			return nil, fmt.Errorf("%s: $action names a slot, as text", word)
+			return none, fmt.Errorf("$action names a slot, as text")
 		}
 		slot = text
 	}
@@ -169,40 +170,39 @@ func runFile(files func() (*sdk.ProjectNameSDK, error), word string, query eng.V
 			names = append(names, slotText(s))
 		}
 		sort.Strings(names)
-		return nil, fmt.Errorf("%s: %s has no slot %s (its slots: %s)", word, name, slotText(slot),
+		return none, fmt.Errorf("%s has no slot %s (its slots: %s)", name, slotText(slot),
 			strings.Join(names, ", "))
 	}
 	if "put" == word && !def.write {
-		return nil, fmt.Errorf("put: %s's slot %s is not written by the API", name, slotText(slot))
+		return none, fmt.Errorf("%s's slot %s is not written by the API", name, slotText(slot))
 	}
 	if "put" != word && !def.read {
-		return nil, fmt.Errorf("%s: %s's slot %s is not read from the API", word, name, slotText(slot))
+		return none, fmt.Errorf("%s's slot %s is not read from the API", name, slotText(slot))
 	}
 	pathKey := filePathKey[word]
 	path, _ := keys[pathKey].(string)
 	if "" == path {
-		return nil, fmt.Errorf("%s: %s %s", word, pathKey, filePathText[pathKey])
+		return none, fmt.Errorf("%s %s", pathKey, filePathText[pathKey])
 	}
 	overwrite := false
 	if given, has := keys["$overwrite"]; has {
 		flag, isFlag := given.(bool)
 		if !isFlag {
-			return nil, fmt.Errorf("%s: $overwrite is true or false", word)
+			return none, fmt.Errorf("$overwrite is true or false")
 		}
 		overwrite = flag
 	}
 
 	client, err := files()
 	if err != nil {
-		return nil, err
+		return none, err
 	}
 	opts := def.options(record, "put" == word)
 	handle := fileHandleFor(client, name, slot, record)
 	if nil == handle {
-		return nil, fmt.Errorf("%s: %s has no file slot", word, name)
+		return none, fmt.Errorf("%s has no file slot", name)
 	}
 
-	ctx := context.Background()
 	written := path
 	switch word {
 	case "save":
@@ -234,13 +234,13 @@ func runFile(files func() (*sdk.ProjectNameSDK, error), word string, query eng.V
 		}
 	}
 	if err != nil {
-		return nil, err
+		return none, err
 	}
 	info, err := handle.Info()
 	if err != nil {
-		return nil, err
+		return none, err
 	}
-	return []eng.Value{eng.FromNative(describeFile(info, written))}, nil
+	return core.FromNative(describeFile(info, written)), nil
 }
 
 // What a completed transfer is reported as: never its bytes.

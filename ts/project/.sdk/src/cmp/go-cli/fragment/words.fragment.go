@@ -5,54 +5,51 @@ import (
 	"fmt"
 	"strings"
 
-	eng "github.com/boru-lang/boru/eng/go"
+	core "github.com/boru-lang/boru/core/go"
+	host "github.com/boru-lang/boru/host/go"
 	sdk "GOMODULE"
 )
 
-func registerSDKWords(r *eng.Registry, client *sdk.ProjectNameSDK) {
+// declareSDKWords declares a word per operation: `list book`, `load {id:1} book`.
+func declareSDKWords(eng *host.Engine, client *sdk.ProjectNameSDK) error {
+	spec := host.Args(core.TAny, core.TAtom).Quote(1).Optional(0).Returns(core.TAny)
 	for _, op := range []string{CLIWORDS} {
-		op := op
-		single := eng.Signature{
-			Args:      []*eng.Type{eng.TAtom},
-			QuoteArgs: map[int]bool{0: true},
-			Impl: eng.Go(func(args []eng.Value, _ map[string]eng.Value, _ []eng.Value, _ *eng.Registry) ([]eng.Value, error) {
-				return runOp(client, op, nil, args[0])
-			}),
-			Returns:    []*eng.Type{eng.TAny},
-			BarrierPos: eng.BarrierAllForward,
-		}
-		dual := eng.Signature{
-			Args:      []*eng.Type{eng.TAny, eng.TAtom},
-			QuoteArgs: map[int]bool{1: true},
-			Impl: eng.Go(func(args []eng.Value, _ map[string]eng.Value, _ []eng.Value, _ *eng.Registry) ([]eng.Value, error) {
-				q := args[0]
-				return runOp(client, op, &q, args[1])
-			}),
-			Returns:    []*eng.Type{eng.TAny},
-			BarrierPos: eng.BarrierAllForward,
-		}
-		r.RegisterNativeFunc(eng.NativeFunc{
-			Name:       op,
-			Signatures: []eng.Signature{single, dual},
+		err := eng.Command(op, spec, func(c *host.Call) error {
+			var query *core.Value
+			if c.Has(0) {
+				given := c.Arg(0)
+				query = &given
+			}
+			result, err := runOp(client, c.Name(), query, c.Arg(1))
+			if err != nil {
+				return err
+			}
+			c.Return(result)
+			return nil
 		})
+		if err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
-func runOp(client *sdk.ProjectNameSDK, op string, query *eng.Value, entityAtom eng.Value) ([]eng.Value, error) {
-	entityName, err := eng.AsAtom(entityAtom)
+// runOp's errors name no word: the engine puts the word in front of them.
+func runOp(client *sdk.ProjectNameSDK, op string, query *core.Value, entityAtom core.Value) (core.Value, error) {
+	entityName, err := core.AsAtom(entityAtom)
 	if err != nil {
-		return nil, fmt.Errorf("%s: entity argument is not an atom: %w", op, err)
+		return core.Value{}, fmt.Errorf("entity argument is not an atom: %w", err)
 	}
 	ent, err := entityFor(client, entityName)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", op, err)
+		return core.Value{}, err
 	}
 
 	var arg map[string]any
 	if query != nil {
 		arg, err = queryToMap(*query)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", op, err)
+			return core.Value{}, err
 		}
 	}
 
@@ -60,13 +57,12 @@ func runOp(client *sdk.ProjectNameSDK, op string, query *eng.Value, entityAtom e
 	switch op {
 	// #WordCases
 	default:
-		return nil, fmt.Errorf("unknown op %q", op)
+		return core.Value{}, fmt.Errorf("unknown op %q", op)
 	}
 	if err != nil {
-		noteRefusal(err)
-		return nil, err
+		return core.Value{}, err
 	}
-	return []eng.Value{eng.FromNative(extractData(result))}, nil
+	return core.FromNative(extractData(result)), nil
 }
 
 // entityFor dispatches on the lowercase entity name. The generator
@@ -80,20 +76,20 @@ func entityFor(client *sdk.ProjectNameSDK, name string) (sdk.ProjectNameEntityBa
 
 // queryToMap converts a boru Value (Map or Scalar) into the
 // `map[string]any` shape the SDK expects. Maps are unwrapped via
-// eng.ToNative. Scalars are wrapped as {"id": <value>} so the
+// core.ToNative. Scalars are wrapped as {"id": <value>} so the
 // shorthand `load 1 book` becomes `load {id:1} book`.
-func queryToMap(v eng.Value) (map[string]any, error) {
-	if v.Parent.ConformsTo(eng.TMap) {
-		m, ok := eng.ToNative(v).(map[string]any)
+func queryToMap(v core.Value) (map[string]any, error) {
+	if v.Parent().ConformsTo(core.TMap) {
+		m, ok := core.ToNative(v).(map[string]any)
 		if !ok {
 			return nil, fmt.Errorf("query map could not be unwrapped")
 		}
 		return m, nil
 	}
-	if v.Parent.ConformsTo(eng.TScalar) {
-		return map[string]any{"id": eng.ToNative(v)}, nil
+	if v.Parent().ConformsTo(core.TScalar) {
+		return map[string]any{"id": core.ToNative(v)}, nil
 	}
-	return nil, fmt.Errorf("query must be a Map or Scalar, got %s", v.Parent)
+	return nil, fmt.Errorf("query must be a Map or Scalar, got %s", v.Parent())
 }
 
 // extractData walks an SDK result and replaces any sdk.Entity wrapper

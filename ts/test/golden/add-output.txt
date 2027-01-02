@@ -871,10 +871,10 @@ model/sdk.aontu deb90c7d4659
 model/target/go-cli.aontu 6beed750d203
 model/target/target-index.aontu fbd86a3a35fb
 src/cmp/go-cli/Language_go-cli.ts 2e4066e58a75
-src/cmp/go-cli/Main_go-cli.ts 6abe7e0848f2
-src/cmp/go-cli/fragment/files.fragment.go 7720177e8f99
-src/cmp/go-cli/fragment/main.fragment.go 379eddf83fe5
-src/cmp/go-cli/fragment/words.fragment.go 4210ae7b606d
+src/cmp/go-cli/Main_go-cli.ts 4569373d3917
+src/cmp/go-cli/fragment/files.fragment.go 6cd4cd5f0f7a
+src/cmp/go-cli/fragment/main.fragment.go 160179b46474
+src/cmp/go-cli/fragment/words.fragment.go 13e3b03b6424
 tm/go-cli/src/feature/README.md 2c5a3094a7ed
 tm/go-cli/src/feature/base/.gitkeep e3b0c44298fc
 tm/go-cli/src/feature/test/.gitkeep e3b0c44298fc
