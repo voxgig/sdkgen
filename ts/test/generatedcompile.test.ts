@@ -62,7 +62,8 @@ import { LINK_CASES, LINK_SESSION_CASES } from './linkcases'
 import { PARTS_CASES } from './partscases'
 import { ALLOW_OUTCOMES, ALLOW_PROBES, allowOutcomes } from './allowprobes'
 import {
-  TLS_EOF_LUA_PROBE, TLS_EOF_SERVER, TLS_FILE_LUA_PROBE, TLS_FILE_SERVER, TLS_PROBE, TLS_SERVER,
+  TLS_EOF_LUA_PROBE, TLS_EOF_SERVER, TLS_FILE_C_PROBE, TLS_FILE_LUA_PROBE, TLS_FILE_SERVER, TLS_PROBE,
+  TLS_SERVER,
 } from './tlsprobes'
 import { TLS_CASES, TLS_PIN_PROBES, tlsOutcomes } from './tlspinprobes'
 import type { TlsCase } from './tlspinprobes'
@@ -3764,28 +3765,15 @@ int main(void) {
   })
 
 
-  // What the lua probe says of a server whose certificate it is told to trust, or why not.
-  async function luaOverTls(name: string, server: string, probe: string, extra?: string, features?: string[]):
-    Promise<{ skip?: string, out?: string }> {
-    const openssl = toolchain('openssl')
-    const lua = mediaLua()
-    if (null == openssl || null == lua) {
-      return { skip: 'needs openssl and a lua with the dkjson rock (openssl: ' + openssl + ', lua: ' + lua + ')' }
-    }
-    if (!probeOk(lua, ['-e', 'require "socket.http"; require "ssl.https"'])) {
-      return { skip: 'lua: luasocket and luasec are not both installed here' }
-    }
-
-    const sdkroot = Path.join(tmp, name)
-    await generateTo('lua', sdkroot, extra, features)
-    Fs.writeFileSync(Path.join(sdkroot, 'tls_probe.lua'), probe)
-
+  // What a program says of a server whose certificate its environment names, or why there is none.
+  async function overTls(openssl: string, name: string, server: string,
+    program: (env: NodeJS.ProcessEnv) => string): Promise<{ skip?: string, out?: string }> {
     const certs = Path.join(tmp, name + '-certs')
     Fs.mkdirSync(certs, { recursive: true })
     const made = run(openssl, ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
       '-subj', '/CN=localhost', '-addext', 'subjectAltName=IP:127.0.0.1',
       '-keyout', 'own.key', '-out', 'own.pem'], certs)
-    if (!made.ok) return { skip: 'lua: openssl cannot make a test certificate:\n' + tail(made.out, 5) }
+    if (!made.ok) return { skip: 'openssl cannot make a test certificate:\n' + tail(made.out, 5) }
 
     const file = Path.join(certs, 'server.cjs')
     Fs.writeFileSync(file, server)
@@ -3805,13 +3793,65 @@ int main(void) {
           }
         })
       })
-      return { out: run(lua, ['tls_probe.lua'], sdkroot, {
+      return { out: program({
         ...process.env, TLS_BASE: 'https://127.0.0.1:' + port, DEMO_CA_BUNDLE: Path.join(certs, 'own.pem'),
-      }).out }
+      }) }
     }
     finally {
       proc.kill('SIGKILL')
     }
+  }
+
+
+  const tlsFileLines = (out: string) =>
+    out.split(/\r?\n/).filter((line) => line.startsWith('tls-file: ')).map((line) => line.trim())
+
+
+  // A download's body is read after the function that opened its connection has returned.
+  test('c: a file download over TLS outlives a pause, and is held to its limits', async (t) => {
+    const make = toolchain('make')
+    const cc = cCompiler()
+    const openssl = toolchain('openssl')
+    if (null == make || null == cc || null == openssl) {
+      return t.skip('needs make, openssl and a C compiler (make: ' + make + ', openssl: ' + openssl +
+        ', cc: ' + cc + ')')
+    }
+    if (!cHasHeaders(cc, ['openssl/ssl.h'])) {
+      return t.skip('c: a compiler is here but the OpenSSL development headers are not')
+    }
+
+    const sdkroot = Path.join(tmp, 'c-tls-file', 'c')
+    await generateTo('c', sdkroot, laneModel('c'), ['test', 'binary'])
+    Fs.writeFileSync(Path.join(sdkroot, 'tests', 'tls_file.c'), TLS_FILE_C_PROBE)
+    const built = run(make, ['CC=' + cc, 'TLS=openssl', 'tests/tls_file.out'], sdkroot)
+    ok(built.ok, 'c: the TLS file probe does not build:\n' + tail(built.out))
+
+    const { skip, out } = await overTls(openssl, 'c-tls-file', TLS_FILE_SERVER,
+      (env) => run(Path.join(sdkroot, 'tests', 'tls_file.out'), [], sdkroot, env).out)
+    if (null != skip) return t.skip('c: ' + skip)
+    deepStrictEqual(tlsFileLines(out!), [
+      'tls-file: paused ok 100000',
+      'tls-file: stalled timeout idle 400',
+      'tls-file: unanswered timeout connect 400',
+    ], tail(out!))
+  })
+
+
+  async function luaOverTls(name: string, server: string, probe: string, extra?: string, features?: string[]):
+    Promise<{ skip?: string, out?: string }> {
+    const openssl = toolchain('openssl')
+    const lua = mediaLua()
+    if (null == openssl || null == lua) {
+      return { skip: 'needs openssl and a lua with the dkjson rock (openssl: ' + openssl + ', lua: ' + lua + ')' }
+    }
+    if (!probeOk(lua, ['-e', 'require "socket.http"; require "ssl.https"'])) {
+      return { skip: 'lua: luasocket and luasec are not both installed here' }
+    }
+
+    const sdkroot = Path.join(tmp, name)
+    await generateTo('lua', sdkroot, extra, features)
+    Fs.writeFileSync(Path.join(sdkroot, 'tls_probe.lua'), probe)
+    return overTls(openssl, name, server, (env) => run(lua, ['tls_probe.lua'], sdkroot, env).out)
   }
 
 
@@ -3832,7 +3872,7 @@ int main(void) {
     const { skip, out } = await luaOverTls('lua-tls-file', TLS_FILE_SERVER, TLS_FILE_LUA_PROBE,
       laneModel('lua'), ['test', 'binary'])
     if (null != skip) return t.skip(skip)
-    deepStrictEqual(out!.split(/\r?\n/).filter((line) => line.startsWith('tls-file: ')).map((line) => line.trim()), [
+    deepStrictEqual(tlsFileLines(out!), [
       'tls-file: paused ok 100000',
       'tls-file: stalled timeout idle 400',
       'tls-file: unanswered timeout connect 400',

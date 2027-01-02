@@ -8977,6 +8977,15 @@ These faults of the time limits are gone as well:
 - In `java` and `kotlin`, with `retry` and `timeout` both on, a file transfer
   ends at its limit where the server falls silent. The call never returned.
 
+### Expect a `c` SDK to download a file over `https` whole
+
+The SDK's own transport went on reading a file after the memory that described
+its connection had been given back. A download over `https` then failed with
+`binary_truncated` after its first 16 or 32 KB, and read memory that was no
+longer its own. Every `c` SDK made with 4.62.0 or later has this fault. Until
+you generate yours again, a `system.fetch` of your own goes around it.
+Downloads over plain `http`, uploads, and calls that move no file are right.
+
 ### Expect a stream that breaks or does not fit its `size` to leave no file
 
 An upload from a stream could leave a part of a file, or an empty one, on a
