@@ -86,6 +86,18 @@ private class SharedDelegate: NSObject, URLSessionDataDelegate {
   ) {
     completionHandler(nil)
   }
+
+  #if canImport(FoundationNetworking)
+  // Linux asks for a login once the refusal is in whole, and a task that gets
+  // none may never end. The refusal is the answer.
+  func urlSession(
+    _ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+  ) {
+    exchange(task)?.completed(task.response, nil)
+    completionHandler(.cancelAuthenticationChallenge, nil)
+  }
+  #endif
 }
 
 private let manualRedirectSession = URLSession(
@@ -960,6 +972,10 @@ extension Response {
 
     func completed(_ response: URLResponse?, _ error: Error?) {
       lock.lock()
+      if finished {
+        lock.unlock()
+        return
+      }
       answer = answer ?? response
       finished = true
       failure = error
@@ -993,6 +1009,16 @@ extension Response {
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
       completed(task.response, error)
     }
+
+    #if canImport(FoundationNetworking)
+    func urlSession(
+      _ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+      completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+      completed(task.response, nil)
+      completionHandler(.cancelAuthenticationChallenge, nil)
+    }
+    #endif
 
     // Every 3xx comes back as the answer, as for every other request.
     func urlSession(

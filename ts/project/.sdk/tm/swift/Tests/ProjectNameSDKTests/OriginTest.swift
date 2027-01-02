@@ -523,6 +523,15 @@ final class OriginTest: XCTestCase {
     XCTAssertEqual(["/locked -", "/hop-locked -", "/locked -"], seen)
   }
 
+  func testARefusalThatAsksForALoginIsTheAnswer() throws {
+    let client = try self.client([("base", .string(OriginTest.declared))])
+    for n in 1...3 {
+      let res = client.direct(vm(("path", .string("locked"))))
+      XCTAssertEqual(401, status(.map(res)), "\(n): \(message(res))")
+    }
+    XCTAssertEqual(["/locked"], Array(Set(OriginTest.other.seen.map { $0.path })))
+  }
+
   func testAStreamBodyReachesAnotherOriginWithItsBytes() throws {
     let ctx = contextOf(try client([authOff()]))
     var chunks = [Data("STREAMED-".utf8), Data("BYTES".utf8)]
