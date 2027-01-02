@@ -14312,6 +14312,17 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
 // A credential the client places, which the secrets feature refreshes.
 const PLACED_AUTH_MODEL = 'main: kit: config: auth: active: true\n'
 
+// What the JVM suites print of calls that the application runs in its shared
+// pool, where a worker that waits is one that no answer can be had from.
+const POOL_LINES = [
+  /\blimits: ([1-9]\d*) of \1 calls from a shared pool ended at their deadline\s*$/m,
+  /\battempts: ([1-9]\d*) of \1 sent at once\s*$/m,
+  /\bworkers: ([1-9]\d*) of \1 calls from a shared pool answered by a transport that needs it\s*$/m,
+  /\bsignal: 1 of 1 calls answered while a shared pool was busy\s*$/m,
+  /\bcancel: 1 of 1 calls ended at its cancel, and ([1-9]\d*) of \1 it had queued were answered\s*$/m,
+  /\bqueued: ([1-9]\d*) of \1 requests from a shared pool shared 1 refresh\(s\)\s*$/m,
+]
+
 // Requests at once that need a token share one refresh: the first requests,
 // requests refused for their token, requests made while one is refreshed, and
 // requests past the token's life.
@@ -14416,8 +14427,14 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentAbandonedAttemptIsChargedToItsOperation\b/m,
       /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentAbandonedAttemptKeepsItsSecretsToItself\b/m,
       /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentAbandonedTransferKeepsItsSecretsToItself\b/m,
-      /^\s*Total tests: 14\b/m,
+      /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentDeadlinesHold\b/m,
+      /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentAttemptsAreSentAtOnce\b/m,
+      /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentTransfersAreSentAtOnce\b/m,
+      /^\s*Total tests: 17\b/m,
       /^\s*features: ran ([1-9]\d*) of \1\s*$/m,
+      /^\s*limits: ([1-9]\d*) of \1 calls ended at their deadline\s*$/m,
+      /^\s*attempts: ([1-9]\d*) of \1 sent at once\s*$/m,
+      /^\s*transfers: ([1-9]\d*) of \1 sent at once\s*$/m,
       ...REFRESH_LINES,
       ABANDONED_WRITES,
       ABANDONED_COST,
@@ -14467,9 +14484,10 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     every: true,
     extra: PLACED_AUTH_MODEL,
     ran: [
-      /Tests run: 13, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: .* in [\w.]*\.ConcurrencyTest$/m,
+      /Tests run: 19, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: .* in [\w.]*\.ConcurrencyTest$/m,
       /^features: ran ([1-9]\d*) of \1$/m,
       ...REFRESH_LINES,
+      ...POOL_LINES,
       ABANDONED_WRITES,
       ABANDONED_COST,
     ],
@@ -14488,9 +14506,10 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     every: true,
     extra: PLACED_AUTH_MODEL,
     ran: [
-      /<testsuite name="[^"]*ConcurrencyTest" tests="13" skipped="0" failures="0" errors="0"/,
+      /<testsuite name="[^"]*ConcurrencyTest" tests="19" skipped="0" failures="0" errors="0"/,
       /^\s*features: ran ([1-9]\d*) of \1$/m,
       ...REFRESH_LINES,
+      ...POOL_LINES,
       ABANDONED_WRITES,
       ABANDONED_COST,
     ],
@@ -14516,9 +14535,10 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     // The concurrency checks, and the shared config check that ends every
     // report.
     ran: [
-      /CONCURRENCY PASS 17 {2}FAIL 0/,
+      /CONCURRENCY PASS 23 {2}FAIL 0/,
       /^features: ran ([1-9]\d*) of \1$/m,
       ...REFRESH_LINES,
+      ...POOL_LINES,
       /^waiting: 1 of 1 requests needing no refresh answered while one ran$/m,
       ABANDONED_WRITES,
       ABANDONED_COST,
@@ -14594,9 +14614,11 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     every: true,
     extra: PLACED_AUTH_MODEL,
     ran: [
-      /^concurrency: 17 check\(s\), 0 failed$/m,
+      /^concurrency: 19 check\(s\), 0 failed$/m,
       /^features: ran ([1-9]\d*) of \1$/m,
       ...REFRESH_LINES,
+      /^workers: ([1-9]\d*) of \1 calls from a shared pool answered by a transport that needs it$/m,
+      /^queued: ([1-9]\d*) of \1 requests from a shared pool shared 1 refresh\(s\)$/m,
       /^waiting: 1 of 1 requests needing no refresh answered while one ran$/m,
       ...STOPPED_LINES,
       ABANDONED_WRITES,
@@ -14663,10 +14685,12 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /Test Case '[^']*testConcurrentFeaturesCountEachRequestOnce[^']*' passed/,
       /Test Case '[^']*testConcurrentTestModeRequestsSucceed[^']*' passed/,
       /^features: ran ([1-9]\d*) of \1$/m,
+      /^attempts: ([1-9]\d*) of \1 sent at once$/m,
+      /^callbacks: ([1-9]\d*) of \1 calls from the global queue answered$/m,
       ...REFRESH_LINES,
       ABANDONED_WRITES,
       ABANDONED_COST,
-      /Executed 12 tests, with 0 failures/,
+      /Executed 14 tests, with 0 failures/,
     ],
   },
   OCAML_CONCURRENCY_LANE,

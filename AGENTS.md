@@ -1672,6 +1672,25 @@ emitted broken source reached the fleet unchallenged.
   prints `timeout: N abandoned attempt(s), 0 write(s) seen by the caller` and
   `cost: N timed out request(s) charged N attempt(s) to their operation, 0 to
   _.direct`, which its lane requires.
+- **An SDK hands no work that a call waits for to a pool its program shares.**
+  On the JVM, in .NET and in Swift a program has one pool of about as many
+  threads as the machine has cores, and its calls can hold every one while they
+  wait for an SDK. An attempt handed to that pool started past its own deadline
+  (#1103, #1105), and with `secrets` such calls hung for good (#1104): a worker
+  of the JVM's common pool that waits for a `CompletableFuture` runs other tasks
+  of its queue on top of the wait, and one can be a call that needs what lies
+  beneath. `sendAsync` is no way out, since its answer completes in that pool.
+  So work runs on a thread of the SDK's own, by way of `Threads` in java, kotlin,
+  scala and csharp, `apart` in clojure, and a `Thread` and the sessions' own
+  callback queue in swift. A wait on the JVM goes through `managedBlock`
+  (`Threads.await`, clojure's `wait-for`), so that the pool adds a worker for it.
+  `Threads.apart` gives a lookup or a refresh a thread that takes the caller's
+  class loader and inheritable locals, and passes its interrupt on; the cached
+  threads of `Threads.start` serve other calls next, so they take nothing.
+  `test/sharedpool.test.ts` fails on a call that uses such a pool, and each
+  concurrency suite makes more calls at once than one has threads: the lanes
+  require what it prints (`POOL_LINES`). In swift the vendored store client still
+  gets its answers through that pool (#1107).
 - **A package installs every module its SDK holds, and only a lane that installs
   it can tell.** LuaRocks takes the modules a rockspec lists and MakeMaker the
   files `Makefile.PL` names, so a module neither names is missing from an
