@@ -8958,6 +8958,34 @@ These faults of the time limits are gone as well:
   had the whole deadline. In `lua`, a call over `https` could raise an error of
   the HTTP library. In `py`, a further attempt could start.
 
+### Expect a `c` SDK to download a file whole
+
+Two faults cut a download short, in every `c` SDK made with 4.62.0 or later.
+The call failed with `binary_truncated`:
+
+- Over `https`, a file ended after its first 16 or 32 KB. The SDK's own
+  transport went on reading after the memory that described its connection had
+  been given back, and read memory that was no longer its own.
+- A file of 336 MB or more ended after its first 32 MiB, over `http` as well.
+  A bound that is meant for an answer read into memory took the place of the
+  file's length.
+
+Until you generate your SDK again, a `system.fetch` of your own goes around
+both. Uploads, and calls that move no file, are right.
+
+### Expect a `ts` or `js` SDK to move a file without holding it
+
+A `ts` or `js` SDK made with 4.62.0 or later keeps in memory each part of a
+file that it has moved, until the transfer ends. A `save()`, a `pipe()`, or a
+`put()` takes as much memory as the file has bytes. Now a part is let go once
+it has been handed over or sent, and a file of 5 GB moves within 200 MB. Until
+you generate your SDK again, `connect: 0` and `idle: 0` in the options of the
+`binary` feature go around the fault, at the price of both limits.
+
+The same holds under Node.js for a source from `client.binary.path()` or
+`client.binary.stream()` that an operation sends as its own `$body`. There,
+Node's `fetch` keeps what it has sent, whatever the two limits are.
+
 ### Expect a stream that breaks or does not fit its `size` to leave no file
 
 An upload from a stream could leave a part of a file, or an empty one, on a

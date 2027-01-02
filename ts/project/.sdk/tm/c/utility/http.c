@@ -14,6 +14,7 @@
 
 #include "tls/tls.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -655,7 +656,7 @@ static long long content_length(const char* s) {
     if (!ascii_digit((unsigned char)*s)) return -1;
     long long v = 0;
     for (; ascii_digit((unsigned char)*s); s++) {
-      if (v > (long long)HTTP_MAX_BYTES) return (long long)HTTP_MAX_BYTES + 1;
+      if (v > (LLONG_MAX - 9) / 10) return LLONG_MAX;
       v = v * 10 + (*s - '0');
     }
     while (' ' == *s || '\t' == *s) s++;
@@ -1549,49 +1550,49 @@ voxgig_value* http_fetch_hop(Context* ctx, const char* first, const char* url,
     return NULL;
   }
 
-  HttpConn c;
+  // On the heap: TLS reads through it until a body handed back has ended.
+  HttpStream* st = (HttpStream*)calloc(1, sizeof(HttpStream));
+  HttpConn* c = &st->c;
   char why[512];
-  memset(&c, 0, sizeof(c));
-  c.fd = -1;
-  c.tls = NULL;
-  c.start = monotonic_ms();
-  c.ctx = ctx;
+  c->fd = -1;
+  c->start = monotonic_ms();
+  c->ctx = ctx;
   TransferView view;
-  c.transfer = transfer_view(ctx, fetchdef, &view);
-  c.connect_ms = c.transfer ? transfer_limit(ctx, "connect") : 0;
-  c.idle_ms = c.transfer ? transfer_limit(ctx, "idle") : 0;
+  c->transfer = transfer_view(ctx, fetchdef, &view);
+  c->connect_ms = c->transfer ? transfer_limit(ctx, "connect") : 0;
+  c->idle_ms = c->transfer ? transfer_limit(ctx, "idle") : 0;
   // The definition's limit, the timeout feature's or a token refresh's, bounds a
   // record request.
   int64_t deadline = HTTP_TIMEOUT_MS;
   voxgig_value* bounded = getp(fetchdef, "timeout");
   if (voxgig_is_number(bounded) && 0 < to_int(bounded) && to_int(bounded) <= deadline) {
     deadline = to_int(bounded);
-    c.bound = deadline;
+    c->bound = deadline;
   }
-  c.deadline = c.start + deadline;
-  bad = dial(&c, proxied ? proxy.host : u.host, proxied ? proxy.port : u.port, why, sizeof(why));
-  if (NULL == bad && proxied && u.tls) bad = tunnel(&c, &u, &proxy);
+  c->deadline = c->start + deadline;
+  bad = dial(c, proxied ? proxy.host : u.host, proxied ? proxy.port : u.port, why, sizeof(why));
+  if (NULL == bad && proxied && u.tls) bad = tunnel(c, &u, &proxy);
   if (NULL == bad && u.tls) {
     HttpTlsIo io;
-    io.io = &c;
+    io.io = c;
     io.send = sock_send;
     io.recv = sock_recv;
     // Verified before it returns: a refused certificate is refused before
     // any byte of the request is written.
     char* refused = http_tls_open(io, u.host, pinned ? pin : NULL,
-      NULL != bundle && '\0' != bundle[0] ? bundle : NULL, ca, &c.tls);
+      NULL != bundle && '\0' != bundle[0] ? bundle : NULL, ca, &c->tls);
     if (NULL != refused) {
       tls_refused(why, sizeof(why), u.host, refused);
       free(refused);
       bad = why;
     }
   }
-  if (NULL == bad) bad = send_all(&c, req.data, req.len);
+  if (NULL == bad) bad = send_all(c, req.data, req.len);
   free(req.data);
   voxgig_value* reqbody = getp(fetchdef, "body");
   if (NULL == bad && voxgig_is_func(reqbody)) {
     const char* declared = response_header(getp(fetchdef, "headers"), "content-length");
-    bad = send_body(&c, reqbody, '\0' == declared[0] || content_length(declared) < 0);
+    bad = send_body(c, reqbody, '\0' == declared[0] || content_length(declared) < 0);
   }
 
   HttpResp r;
@@ -1599,12 +1600,10 @@ voxgig_value* http_fetch_hop(Context* ctx, const char* first, const char* url,
   r.cap = NULL != ctx && binary_raw_response(ctx->point) ? binary_max_buffer(ctx) : SIZE_MAX;
   // A download is read as it arrives, by the feature or the core read, and
   // never decoded.
-  r.defer = c.transfer && (0 == strcmp(view.direction, "read") ||
+  r.defer = c->transfer && (0 == strcmp(view.direction, "read") ||
     (NULL != view.record && NULL != view.record->receive)) && !ieq(method, "HEAD");
-  if (NULL == bad) bad = read_response(&c, &r, ieq(method, "HEAD"));
+  if (NULL == bad) bad = read_response(c, &r, ieq(method, "HEAD"));
   if (NULL == bad && r.deferred) {
-    HttpStream* st = (HttpStream*)calloc(1, sizeof(HttpStream));
-    st->c = c;
     buf_add(&st->raw, r.raw.data + r.from, r.raw.len - r.from);
     st->mode = r.stream_mode;
     st->left = r.stream_left;
@@ -1617,21 +1616,23 @@ voxgig_value* http_fetch_hop(Context* ctx, const char* first, const char* url,
       "json", json_thunk(voxgig_new_undef()),
       "stream", v_closure(stream_next, st, stream_free));
   }
-  if (NULL != c.tls) http_tls_close(c.tls);
-  if (0 <= c.fd) close(c.fd);
+  if (NULL != c->tls) http_tls_close(c->tls);
+  if (0 <= c->fd) close(c->fd);
   // A body stopped at its bound is refused, whatever its coding.
   if (NULL == bad && !r.over) bad = decode_body(&r);
   if (NULL != bad) {
-    *err = c.aborted ? context_make_error(ctx, "request_aborted", "request aborted")
-      : NULL != c.lapsed
-      ? transfer_timeout_error(ctx, c.lapsed, 0 == strcmp(c.lapsed, "idle") ? c.idle_ms : c.connect_ms)
-      : c.expired && 0 < c.bound
-      ? request_timeout_error(ctx, c.bound)
+    *err = c->aborted ? context_make_error(ctx, "request_aborted", "request aborted")
+      : NULL != c->lapsed
+      ? transfer_timeout_error(ctx, c->lapsed, 0 == strcmp(c->lapsed, "idle") ? c->idle_ms : c->connect_ms)
+      : c->expired && 0 < c->bound
+      ? request_timeout_error(ctx, c->bound)
       : transport_error(ctx, url, "the request failed", bad);
+    free(st);
     free(r.raw.data);
     free(r.body.data);
     return NULL;
   }
+  free(st);
 
   const char* text = NULL == r.body.data ? "" : r.body.data;
   size_t len = r.body.len;

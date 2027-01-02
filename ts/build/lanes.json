@@ -20,6 +20,7 @@
       "a credential carried as a cookie": 12,
       "a credential carried in the query": 13,
       "a credential named by the API, not `authorization`": 19,
+      "a file download over TLS outlives a pause, and is held to its limits": 14,
       "a followed next URL goes out as the server wrote it": 13,
       "a header credential": 12,
       "a header named cookie, which is not a cookie credential": 16,

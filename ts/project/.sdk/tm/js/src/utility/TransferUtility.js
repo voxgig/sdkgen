@@ -622,6 +622,17 @@ function ticking(source, moved, lapse, stopped, done, waiting) {
   let reader
   /** @type {any} */
   let iterator
+  // A race per read would keep each chunk on the lapse until the transfer ends.
+  /** @type {(err: any) => void} */
+  let fail = () => undefined
+  lapse.catch((err) => fail(err))
+  const next = () => new Promise((resolve, reject) => {
+    fail = reject
+    const read = 'function' === typeof source.getReader ?
+      (reader = reader ?? source.getReader()).read() :
+      (iterator = iterator ?? source[Symbol.asyncIterator]()).next()
+    Promise.resolve(read).then(resolve, reject)
+  })
   return new ReadableStream({
     async pull(controller) {
       try {
@@ -630,14 +641,9 @@ function ticking(source, moved, lapse, stopped, done, waiting) {
           throw stop
         }
         waiting?.(true)
-        const next = await Promise.race([
-          'function' === typeof source.getReader ?
-            (reader = reader ?? source.getReader()).read() :
-            (iterator = iterator ?? source[Symbol.asyncIterator]()).next(),
-          lapse,
-        ])
+        const { done: ended, value } = await next()
         waiting?.(false)
-        if (next.done) {
+        if (ended) {
           done?.()
           controller.close()
           return
@@ -645,8 +651,7 @@ function ticking(source, moved, lapse, stopped, done, waiting) {
         if (null == waiting) {
           moved()
         }
-        controller.enqueue('string' === typeof next.value ?
-          new TextEncoder().encode(next.value) : next.value)
+        controller.enqueue('string' === typeof value ? new TextEncoder().encode(value) : value)
       }
       catch (err) {
         done?.()

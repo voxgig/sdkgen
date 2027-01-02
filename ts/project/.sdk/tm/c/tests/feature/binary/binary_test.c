@@ -115,6 +115,7 @@ BinaryResumeToken* binary_handle_token(BinaryHandle* h, PNError** err) {
 #define SIZE 70000
 #define ETAG "\"v1\""
 #define BURST 200000
+#define LONG_FILE 336000000
 
 typedef struct {
   char* data;
@@ -660,7 +661,7 @@ done:;
   }
   char field[160];
   if (0 != strcmp(FAULT, "nodigest") && 0 != strcmp(FAULT, "sha512") && 0 != strcmp(FAULT, "cut") &&
-      0 != strcmp(FAULT, "burst")) {
+      0 != strcmp(FAULT, "burst") && 0 != strcmp(FAULT, "long")) {
     if (0 == strcmp(FAULT, "corrupt")) digest_field(0, (const uint8_t*)"x", 1, field);
     else digest_field(0, file, SIZE, field);
     adds(&heads, "repr-digest: ");
@@ -722,6 +723,14 @@ done:;
     adds(&res, line);
     static uint8_t burst[BURST];
     add(&res, burst, sizeof(burst));
+  } else if (0 == strcmp(FAULT, "long")) {
+    snprintf(line, sizeof(line), "HTTP/1.1 200 OK\r\n%scontent-length: %d\r\n"
+      "connection: close\r\n\r\n", heads.data, LONG_FILE);
+    write_all(c, line, strlen(line));
+    static uint8_t zeros[65536];
+    for (int left = LONG_FILE; 0 < left; left -= (int)sizeof(zeros)) {
+      write_all(c, zeros, left < (int)sizeof(zeros) ? (size_t)left : sizeof(zeros));
+    }
   } else {
     snprintf(line, sizeof(line), "HTTP/1.1 200 OK\r\n%scontent-length: %d\r\nconnection: close\r\n\r\n",
       heads.data, SIZE);
@@ -3574,6 +3583,27 @@ static bool h23_cut_save(void) {
   rmtree(dir);
   EXPECT_CODE(err, "binary_truncated");
   EXPECT(0 == left, "something was left behind");
+  return true;
+}
+
+static int count_all(void* user, const uint8_t* chunk, size_t len) {
+  (void)chunk;
+  *(int*)user += (int)len;
+  return 0;
+}
+
+// Far longer than an answer that is read into memory may be.
+static bool long_file(void) {
+  if (!has("stream")) return true;
+  start("long", NULL);
+  ProjectNameSDK* sdk = client(NULL, NULL);
+  BinaryHandle h = read_handle(sdk);
+  PNError* err = NULL;
+  int n = 0;
+  binary_handle_pipe(&h, count_all, &n, NULL, NULL, &err);
+  stop();
+  EXPECT(NULL == err, NULL == err ? "" : err->msg);
+  EXPECT(LONG_FILE == n, "the file did not arrive whole");
   return true;
 }
 
@@ -8105,6 +8135,7 @@ int main(void) {
     if (has("stream")) {
       wire("H23: a body closed early under a slow reader fails the call, never the process", h23_cut);
       wire("H30: the idle limit times the network, not a reader that waits", h30_idle_reader);
+      wire("a file of 336 MB arrives whole", long_file);
     }
     if (has("fs")) wire("H23: a body closed early fails a save and leaves nothing behind", h23_cut_save);
     if (has("fs") && has("resume")) {
