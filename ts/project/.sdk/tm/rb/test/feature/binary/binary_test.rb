@@ -3152,7 +3152,8 @@ class ProjectNameBinaryTransportTest < Minitest::Test
               while (line = s.gets("\r\n")) && line != "\r\n"
                 head << line
               end
-              serve.call(s, head, @asked)
+              # A client that gave up before its request was whole has asked nothing.
+              serve.call(s, head, @asked) unless line.nil?
             rescue StandardError
               nil
             ensure
