@@ -35,7 +35,7 @@ internal sealed class BinarySessionState
 
     // The size of each part but the last, and what the completion lists of each.
     public long? Part;
-    public List<Dictionary<string, object?>>? Parts;
+    public List<object?>? Parts;
 
     // What Send() resolved to, once the upload is complete.
     public ProjectNameEntityBase? Answer;
@@ -325,6 +325,15 @@ internal sealed class BinarySessions
     private static CancellationToken SignalOf(Dictionary<string, object?>? ctrl) =>
         ctrl?.GetValueOrDefault("signal") as CancellationToken? ?? CancellationToken.None;
 
+    // An offset and the digest of the bytes before it, which belong together.
+    private static (long? Offset, string? Sha256) Told(BinarySessionState state)
+    {
+        lock (state)
+        {
+            return (state.Offset, state.Sha256);
+        }
+    }
+
     public Dictionary<string, object?> Token(ProjectNameEntityBase entity, BinarySessionDef def)
     {
         var state = StateOf(entity, def, "Token()");
@@ -353,15 +362,16 @@ internal sealed class BinarySessions
                 match[kv.Key] = kv.Value;
             }
         }
+        var size = state.Size ?? WholeOf(record.GetValueOrDefault("size"));
+        var (offset, sha256) = Told(state);
         var token = new Dictionary<string, object?>
         {
             ["binary$"] = TokenKind,
             ["entity"] = entity.GetName(),
             ["dialect"] = def.Dialect,
             ["match"] = match,
-            ["offset"] = state.Offset is { } at && 0 <= at ? at : 0L,
+            ["offset"] = offset ?? 0L,
         };
-        var size = state.Size ?? WholeOf(record.GetValueOrDefault("size"));
         if (size != null)
         {
             token["size"] = size;
@@ -370,9 +380,9 @@ internal sealed class BinarySessions
         {
             token["url"] = state.Location;
         }
-        if (state.Sha256 != null && state.Offset != null)
+        if (sha256 != null && offset != null)
         {
-            token["sha256"] = state.Sha256;
+            token["sha256"] = sha256;
         }
         if (state.Refused != null)
         {
@@ -627,8 +637,11 @@ internal sealed class BinarySessions
         {
             var digest = cursor.Settled(ctx, at);
             offset = at;
-            state.Offset = at;
-            state.Sha256 = digest;
+            lock (state)
+            {
+                state.Offset = at;
+                state.Sha256 = digest;
+            }
             way.Keep(state);
         }
         void Reread()
@@ -807,8 +820,11 @@ internal sealed class BinarySessions
             }
         }
         var digest = cursor.Settled(ctx, offset);
-        state.Offset = offset;
-        state.Sha256 = digest;
+        lock (state)
+        {
+            state.Offset = offset;
+            state.Sha256 = digest;
+        }
     }
 
     // A session URL is a capability and no request follows it. One on another
@@ -945,6 +961,7 @@ internal sealed class BinarySessions
         Dictionary<string, object?> ctrl) => op switch
     {
         "load" => entity.Load(args, ctrl),
+        "list" => entity.List(args, ctrl),
         "create" => entity.Create(args, ctrl),
         "update" => entity.Update(args, ctrl),
         "patch" => entity.Patch(args, ctrl),
@@ -1238,7 +1255,7 @@ internal sealed class SliceSource : BinarySourceBase
     private readonly long _length;
 
     public SliceSource(SourceCursor cursor, long start, long length)
-        : base("bytes", null, cursor.Source.Type)
+        : base("bytes", cursor.Source.Name, cursor.Source.Type)
     {
         _cursor = cursor;
         _start = start;

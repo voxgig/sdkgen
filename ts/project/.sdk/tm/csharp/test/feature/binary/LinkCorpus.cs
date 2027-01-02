@@ -211,9 +211,7 @@ public class LinkCorpus
                     {
                         args["$action"] = action;
                     }
-                    var answer = typeof(ProjectNameEntityBase).GetMethod(char.ToUpperInvariant(_ref.Op[0]) + _ref.Op[1..],
-                        new[] { typeof(Dictionary<string, object?>), typeof(Dictionary<string, object?>) })!
-                        .Invoke(Ent, new object?[] { args, ctrl });
+                    var answer = Operate(_ref.Op, args, ctrl);
                     Ent = (ProjectNameEntityBase)(answer is List<object?> list ? list[0] : answer)!;
                     return null;
             }

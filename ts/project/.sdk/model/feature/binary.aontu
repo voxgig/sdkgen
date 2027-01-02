@@ -323,6 +323,7 @@ main: kit: feature: binary: {
       def: rb: { ProjectNameBinarySessionPartsPlugin: 'feature/binary/plugin/session-parts/parts_plugin.rb' }
       def: perl: { binarySessionParts: 'feature/binary/plugin/session-parts/parts_plugin.pm' }
       def: lua: { binarySessionParts: 'feature/binary/plugin/session-parts/parts_plugin.lua' }
+      def: csharp: { 'BinarySessionPartsPlugin.Instance': 'feature/binary/plugin/session-parts/PartsPlugin.cs' }
     }
   }
 

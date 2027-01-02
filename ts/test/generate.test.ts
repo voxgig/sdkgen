@@ -698,7 +698,7 @@ describe('generate', () => {
       ok(1 < calls.length, target + ': no page creates a film')
       return [...new Set(calls.map((call) => (call.match(/\b(studio_id|genre|title|year|bundle_id|film_id|parts)\b/g) ?? []).join()))]
     }
-    for (const target of ['ts', 'js', 'go', 'py']) {
+    for (const target of ['ts', 'js', 'go', 'py', 'csharp']) {
       deepStrictEqual(await created(target), ['studio_id,genre,title,year'], target)
     }
     deepStrictEqual(await created('ts', '\nmain: kit: entity: bundle: session: active: false'), ['bundle_id,film_id,parts'])
@@ -796,6 +796,7 @@ describe('generate', () => {
           .exec(out[`py/demo_sdk/entity/${name.toLowerCase()}_entity.py`])?.[1],
         php: (out, name) => /^    public function send\([^)]*\): (\w+)$/m
           .exec(out[`php/entity/${name.toLowerCase()}_entity.php`])?.[1],
+        csharp: (out, name) => /^    public (\w+) Send\(/m.exec(out[`csharp/entity/${name}Entity.cs`])?.[1],
       }
       const out = await generate(Object.keys(typed), undefined, model, undefined, features)
       for (const [target, answer] of Object.entries(typed)) {
@@ -904,11 +905,11 @@ describe('generate', () => {
     const encodes = async (target: string, model: string) => {
       const codecs = Object.entries(await generate([target], undefined, model))
         .filter(([path]) => path.includes('/utility/codec/'))
-      return [codecs.some(([path, text]) => /\/(index|__init__)\.\w+$/i.test(path) &&
-        /\bmultipart['"]?(:| =>?) *\W*(multipart\.)?(encode_?multipart|\w*MultipartCodec\b.*encode)/i.test(text)),
+      return [codecs.some(([path, text]) => /\/(codec)?(index|__init__)\.\w+$/i.test(path) &&
+        /\bmultipart['"]?\W.*(encode_?multipart|\w*MultipartCodec\b.*encode)/i.test(text)),
         codecs.some(([path]) => /\/multipart(_?codec)?\./i.test(path))]
     }
-    for (const target of ['ts', 'js', 'go', 'py', 'php', 'rb', 'perl', 'lua']) {
+    for (const target of ['ts', 'js', 'go', 'py', 'php', 'rb', 'perl', 'lua', 'csharp']) {
       deepStrictEqual([await encodes(target, INDIRECT_MODEL), await encodes(target, formless)],
         [[true, true], [false, false]], target)
     }

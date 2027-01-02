@@ -29,15 +29,17 @@ internal static class LinkSupport
     private static IEnumerable<Dictionary<string, object?>> Links(Dictionary<string, object?> point) =>
         ListOf(point.GetValueOrDefault("links")).Cast<Dictionary<string, object?>>();
 
+    // A client that no test makes a request with.
+    internal static ProjectNameSDK Probe() => new(TestRunner.Filled(
+        TestRunner.AtPath(Map(("base", "http://127.0.0.1:1"), ("auth", Map(("active", false)))))));
+
     // The slots, as the generator makes them: each link a point states, by its slot
     // and direction, an action's first, then a plain load's, then a plain create's.
     // One that opens an upload session of `sessions` comes after any to the file.
     internal static List<LinkSlot> LinkSlots(params string[] sessions)
     {
-        var probe = new ProjectNameSDK(TestRunner.Filled(
-            TestRunner.AtPath(Map(("base", "http://127.0.0.1:1"), ("auth", Map(("active", false)))))));
         var slots = new List<LinkSlot>();
-        foreach (var (entity, accessor) in BinaryTest.Accessors(probe).OrderBy(one => one.Key, StringComparer.Ordinal))
+        foreach (var (entity, accessor) in BinaryTest.Accessors(Probe()).OrderBy(one => one.Key, StringComparer.Ordinal))
         {
             var found = from op in Ops
                         from point in BinaryTest.EntityPoints(entity, op)
@@ -68,25 +70,27 @@ internal static class LinkSupport
                 ref_.Slot == (BinaryTest.ActionOf(point) ?? ""))).ToList();
     }
 
+    // Puts a value in the model, and answers what takes it out again.
+    internal static Action Put(Dictionary<string, object?> node, string name, object? value)
+    {
+        var held = node.TryGetValue(name, out var before);
+        node[name] = value;
+        return () =>
+        {
+            node.Remove(name);
+            if (held)
+            {
+                node[name] = before;
+            }
+        };
+    }
+
     // Runs with the slot's links stated as `facts`, in place of the model's.
     internal static T Stating<T>(LinkSlot ref_, List<object?> facts, Func<T> run)
     {
-        static Action Put(Dictionary<string, object?> node, List<object?> links)
-        {
-            var held = node.TryGetValue("links", out var before);
-            node["links"] = links;
-            return () =>
-            {
-                node.Remove("links");
-                if (held)
-                {
-                    node["links"] = before;
-                }
-            };
-        }
         var entity = MapOf(MapOf(CorpusSupport.Config, "entity"), ref_.Entity);
         var paths = ListOf(entity.GetValueOrDefault("links")).Concat(facts.Select(fact => Member(fact, "url"))).ToList();
-        var back = new[] { Put(ref_.Point, facts), Put(entity, paths) };
+        var back = new[] { Put(ref_.Point, "links", facts), Put(entity, "links", paths) };
         try
         {
             return run();

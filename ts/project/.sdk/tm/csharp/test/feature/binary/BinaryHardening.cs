@@ -2069,7 +2069,7 @@ public partial class BinaryTest
         private readonly List<TcpClient> _held = new();
         public readonly string Base;
 
-        public Odd(Func<string, byte[]> says)
+        public Odd(Func<string, byte[]> says, Func<string, bool> ends)
         {
             _listener.Start();
             Base = "http://127.0.0.1:" + ((IPEndPoint)_listener.LocalEndpoint).Port;
@@ -2088,7 +2088,12 @@ public partial class BinaryTest
                         {
                             var head = new byte[65536];
                             var n = conn.GetStream().Read(head, 0, head.Length);
-                            conn.GetStream().Write(says(Encoding.Latin1.GetString(head, 0, n).Split(' ')[1]));
+                            var path = Encoding.Latin1.GetString(head, 0, n).Split(' ')[1];
+                            conn.GetStream().Write(says(path));
+                            if (ends(path))
+                            {
+                                conn.Client.Shutdown(SocketShutdown.Send);
+                            }
                         });
                     }
                     catch (Exception)
@@ -2306,19 +2311,28 @@ public partial class BinaryTest
                 using var odd = new Odd(path => path.Split('/')[1] switch
                 {
                     "open" => Say("403 Forbidden", "application/json", why),
+                    "cut" => Say("403 Forbidden", "application/json\r\ncontent-length: 99", why),
                     "coded" => Say("403 Forbidden", Coded(zipped.ToArray()), zipped.ToArray()),
                     "false" => Say("403 Forbidden", Coded(why), why),
                     "moved" => Say("302 Found", "application/json\r\nlocation: /file", why),
                     _ => Say("200 OK", media + "\r\ncontent-length: 4", Encoding.ASCII.GetBytes("FILE")),
-                });
+                }, path => path.StartsWith("/cut", StringComparison.Ordinal));
                 byte[] Reads(string path, int limit) =>
                     HandleOf(Live(odd.Base + path, Map(("connect", limit), ("idle", limit))), read).H.Bytes();
-                foreach (var (path, body) in new[] { ("/open", "{\"why\":\"held\"}"), ("/coded", "{\"why\":\"held\"}"), ("/false", "null") })
+                void Refuses(string what, string body, Func<byte[]> reads)
                 {
-                    var err = RefusedAs("request_status", () => Reads(path, 1000));
+                    var err = RefusedAs("request_status", () => reads());
                     var said = Text((err.ResultVal as Dictionary<string, object?>)?.GetValueOrDefault("body"));
-                    Check(403 == err.Status && body == said, path + ": " + err.Status + " " + said);
+                    Check(403 == err.Status && body == said, what + ": " + err.Status + " " + said);
                 }
+                var held = Encoding.ASCII.GetString(why);
+                foreach (var (path, body) in new[] { ("/open", held), ("/cut", held), ("/coded", held), ("/false", "null") })
+                {
+                    Refuses(path, body, () => Reads(path, 1000));
+                }
+                var broken = new Script((_, _, _) =>
+                    Answer(403, new() { ["content-type"] = "application/json" }, new Failing(why)));
+                Refuses("a supplied fetch", held, () => HandleOf(Via(broken), read).H.Bytes());
                 var began = System.Diagnostics.Stopwatch.StartNew();
                 Check("FILE" == Encoding.ASCII.GetString(Reads("/moved", 20000)), "the redirect");
                 Check(began.ElapsedMilliseconds < 10000, "followed after " + began.ElapsedMilliseconds + " ms");

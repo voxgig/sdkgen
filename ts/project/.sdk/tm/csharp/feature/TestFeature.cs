@@ -50,7 +50,7 @@ public class TestFeature : BaseFeature, IBinaryMock
 
     // By URL. Null where the session was ended.
     private readonly Dictionary<string, HeldUpload?> _uploads = new();
-    private readonly Dictionary<string, List<Dictionary<string, object?>>?> _parts = new();
+    private readonly Dictionary<string, List<Dictionary<string, object?>?>?> _parts = new();
     private readonly string _secret = MintId();
     private Dictionary<string, object?> _records = new();
 
@@ -809,7 +809,7 @@ public class TestFeature : BaseFeature, IBinaryMock
         return records;
     }
 
-    Dictionary<string, List<Dictionary<string, object?>>?> IBinaryMock.Parts => _parts;
+    Dictionary<string, List<Dictionary<string, object?>?>?> IBinaryMock.Parts => _parts;
 
     void IBinaryMock.Store(string entity, object? id, string slot, byte[] data) =>
         Keep(SlotKey(entity, id, slot), new StoredSlot { Data = data, Untyped = true });

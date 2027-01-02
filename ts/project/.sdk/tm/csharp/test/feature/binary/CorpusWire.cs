@@ -169,8 +169,10 @@ internal abstract class CorpusWire
         else if (0 < body.Length)
         {
             var text = Encoding.UTF8.GetString(body);
+            var read = SdkUtility.JsonOrNull(text);
             made["body"] = text;
-            made["json"] = (Func<object?>)(() => SdkUtility.ReadJson(text));
+            made["json"] = (Func<object?>)(() => read);
+            made["unreadable"] = read == null;
         }
         return made;
     }

@@ -45,7 +45,8 @@ public partial class BinaryTest
     }
 
     // The session entities: an entity whose instance is an upload session,
-    // with the dialect its token names and the path its create posts to.
+    // with the dialect its token names and the path its create posts to. An
+    // upload in parts has a suite of its own.
     private static List<SessionRef> Sessions()
     {
         var out_ = new List<SessionRef>();
@@ -72,7 +73,7 @@ public partial class BinaryTest
             var create = (((entities.GetValueOrDefault(ename) as Dictionary<string, object?>)?.GetValueOrDefault("op")
                 as Dictionary<string, object?>)?.GetValueOrDefault("create") as Dictionary<string, object?>)?
                 .GetValueOrDefault("points") as List<object?>;
-            if (create?.FirstOrDefault() is not Dictionary<string, object?> point || "" == dialect)
+            if (create?.FirstOrDefault() is not Dictionary<string, object?> point || dialect is "" or "parts")
             {
                 continue;
             }
@@ -500,7 +501,7 @@ public partial class BinaryTest
         public Dictionary<string, object?> Done(bool done) =>
             "ietf" == _ref.Dialect ? Map(("upload-complete", done ? "?1" : "?0")) : new Dictionary<string, object?>();
 
-        private Dictionary<string, object?> Say(Said said)
+        public Dictionary<string, object?> Say(Said said)
         {
             var headers = Map(("content-type", "application/json"));
             if ("tus" == _ref.Dialect)
@@ -649,6 +650,44 @@ public partial class BinaryTest
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
         public override void SetLength(long value) => throw new NotSupportedException();
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    // A file whose first reader waits for the second, as the reader of a transport
+    // that goes on with a request after its answer may.
+    private sealed class Overlapped : BinarySourceBase
+    {
+        public readonly byte[] Content;
+        public readonly ManualResetEventSlim Inside = new();
+        public Thread? Late;
+        private readonly ManualResetEventSlim _second = new();
+        private int _opened;
+
+        public Overlapped(byte[] content) : base("bytes", null, null)
+        {
+            Content = content;
+        }
+
+        public override long? Size => Content.Length;
+
+        public override bool Replayable => true;
+
+        public override IEnumerable<byte[]> Open(Context ctx) => OpenAt(ctx, 0);
+
+        public override IEnumerable<byte[]> OpenAt(Context ctx, long offset)
+        {
+            switch (Interlocked.Increment(ref _opened))
+            {
+                case 1:
+                    Inside.Set();
+                    _second.Wait(10000);
+                    break;
+                case 2:
+                    _second.Set();
+                    Late!.Join(200);
+                    break;
+            }
+            yield return Content.AsSpan((int)offset).ToArray();
+        }
     }
 
     private static IEnumerable<byte[]> Pieces(byte[] content, int size)
@@ -1012,6 +1051,38 @@ public partial class BinaryTest
             var (_, ent) = ScriptedOpen(ref_, s, Chunked(1000));
             Sess(ent).Send(SessionContent(16));
             Check(s.Bytes.SequenceEqual(SessionContent(16)), "the stored bytes differ");
+        });
+
+        Add("bytes that a transport reads after its answer leave the digest of the session as it is", ref_ =>
+        {
+            var s = new Scripted(ref_);
+            var source = new Overlapped(SessionContent(18));
+            Dictionary<string, object?> Fetch(string url, Dictionary<string, object?> def)
+            {
+                if ("PATCH" != def.GetValueOrDefault("method") as string || source.Late != null)
+                {
+                    return s.Fetch(url, def);
+                }
+                source.Late = new Thread(() =>
+                {
+                    try
+                    {
+                        BodyOf(def.GetValueOrDefault("body"));
+                    }
+                    catch (Exception)
+                    {
+                    }
+                });
+                source.Late.Start();
+                Check(source.Inside.Wait(10000), "the body was not read");
+                s.Bytes = source.Content.AsSpan(0, 300).ToArray();
+                return s.Say(new Said(500));
+            }
+            var ent = Opened(SessionClient("http://api.test", Chunked(1000), Map(("system", Map(("fetch",
+                (Func<string, Dictionary<string, object?>, Dictionary<string, object?>>)Fetch))))), ref_);
+            Sess(ent).Send(source);
+            Check(Same(s.Bytes, source.Content), "the stored bytes differ");
+            Check(Sha256Of(source.Content).Equals(Sess(ent).Token()["sha256"]), Text(Sess(ent).Token()));
         });
 
         Add("H32: an append the server takes no bytes of is a failure", ref_ =>

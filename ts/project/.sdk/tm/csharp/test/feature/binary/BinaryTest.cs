@@ -1330,7 +1330,7 @@ public partial class BinaryTest
     }
 
     // A test client whose slot holds the seeded bytes, served as the point declares.
-    private static ProjectNameSDK Offline(Slot slot, string? digest = null)
+    private static ProjectNameSDK Offline(Slot slot, string? digest = null, Dictionary<string, object?>? faults = null)
     {
         var media = ((slot.Point.GetValueOrDefault("response") ?? slot.Point.GetValueOrDefault("body"))
             as Dictionary<string, object?>)?.GetValueOrDefault("media") as string ?? "application/octet-stream";
@@ -1339,10 +1339,16 @@ public partial class BinaryTest
         {
             seed["digest"] = digest;
         }
-        return ProjectNameSDK.TestSDK(Map(
+        var options = Map(
             ("entity", Map((slot.Entity, Map(("p1", Params(slot.Point)))))),
-            ("binary", Map((slot.Entity, Map(("p1", Map(("" == slot.Name ? "$body" : slot.Name, seed)))))))),
-            TestRunner.AtPath(Map(("feature", Map(("binary", Map(("active", true))))))));
+            ("binary", Map((slot.Entity, Map(("p1", Map(("" == slot.Name ? "$body" : slot.Name, seed))))))));
+        var binary = Map(("active", true));
+        if (faults != null)
+        {
+            options["net"] = Map(("body", faults));
+            binary["attempts"] = 1;
+        }
+        return ProjectNameSDK.TestSDK(options, TestRunner.AtPath(Map(("feature", Map(("binary", binary))))));
     }
 
     // What a call answers on a thread of its own, within 20 seconds.
@@ -1486,6 +1492,15 @@ public partial class BinaryTest
                     "if-none-match");
                 h.Put(BinarySource.Bytes(content), Map(("ifMatch", before)));
                 Check(!Equals(before, h.Info()!["etag"]), "the stored version did not change");
+                Check(h.Bytes().SequenceEqual(content), "read back");
+            });
+
+            Add(slot, "a fault inside a body strikes the next read, not the answer to a put()", () =>
+            {
+                var sdk = Offline(reading, null, Map(("cut", Map(("after", 3)))));
+                var (_, h) = HandleOf(sdk, slot, both);
+                h.Put(BinarySource.Bytes(content));
+                RefusedAs("binary_truncated", () => h.Bytes());
                 Check(h.Bytes().SequenceEqual(content), "read back");
             });
 

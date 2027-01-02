@@ -338,6 +338,8 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
 
     internal IBinaryPartsPlugin? PartsPlugin => _parts;
 
+    internal IBinaryIndirectPlugin? IndirectPlugin => _indirect;
+
     internal IBinaryStreamPlugin? StreamPlugin => _stream;
 
     internal IBinaryDigestPlugin? DigestPlugin => _digest;

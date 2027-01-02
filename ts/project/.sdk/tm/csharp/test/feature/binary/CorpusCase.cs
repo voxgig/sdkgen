@@ -214,7 +214,7 @@ internal static class CorpusCase
         err.Message + "\n" + err + "\n" + (err is ProjectNameError sdk ? Text(sdk.ToRecord()) : "");
 
     // Whether two values are the same as data, whatever the kind of their numbers.
-    private static bool Same(object? got, object? want)
+    internal static bool Same(object? got, object? want)
     {
         if (StructRunner.IsNumericValue(got) && StructRunner.IsNumericValue(want))
         {
@@ -271,8 +271,8 @@ internal static class CorpusCase
     private static string AsWritten(object? word)
     {
         var said = word!.ToString()!.Replace("client.binary.", "BinarySource.");
-        return !said.EndsWith("()", StringComparison.Ordinal) || said.Contains(' ') ? said
-            : Regex.Replace(said, "[a-z]\\w*\\(\\)\\z", name => char.ToUpperInvariant(name.Value[0]) + name.Value.Substring(1));
+        return said.Contains(' ') ? said : Regex.Replace(said, "[a-z]\\w*\\(\\)?\\z",
+            name => char.ToUpperInvariant(name.Value[0]) + name.Value.Substring(1));
     }
 
     // The answer of an endpoint that has this for its record, where the model takes it from.

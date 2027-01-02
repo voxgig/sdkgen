@@ -9,7 +9,7 @@ internal interface IBinaryMock
     Dictionary<string, object?> Records(string entity);
 
     // The parts of each upload, by a key of the far end's own: null once it has ended.
-    Dictionary<string, List<Dictionary<string, object?>>?> Parts { get; }
+    Dictionary<string, List<Dictionary<string, object?>?>?> Parts { get; }
 
     Dictionary<string, object?> Respond(Context ctx, int status, object? data, Dictionary<string, object?>? extra);
 

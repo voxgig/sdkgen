@@ -38,6 +38,12 @@ internal abstract class CorpusSupport : CorpusWire
 
     protected abstract List<string> Outcome(Dictionary<string, object?> told, object? got, Dictionary<string, object?>? token);
 
+    // Calls an operation of the entity by its name.
+    protected object? Operate(string op, Dictionary<string, object?> args, Dictionary<string, object?> ctrl) =>
+        typeof(ProjectNameEntityBase).GetMethod(char.ToUpperInvariant(op[0]) + op[1..],
+            new[] { typeof(Dictionary<string, object?>), typeof(Dictionary<string, object?>) })!
+            .Invoke(Ent, new object?[] { args, ctrl });
+
     private void OpenClient(Dictionary<string, object?> how)
     {
         object? Stated(string name) => how.GetValueOrDefault(name) ?? Case.GetValueOrDefault(name);
