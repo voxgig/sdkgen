@@ -14,6 +14,7 @@
 
 #include "tls/tls.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -649,7 +650,7 @@ static long long content_length(const char* s) {
     if (!ascii_digit((unsigned char)*s)) return -1;
     long long v = 0;
     for (; ascii_digit((unsigned char)*s); s++) {
-      if (v > (long long)HTTP_MAX_BYTES) return (long long)HTTP_MAX_BYTES + 1;
+      if (v > (LLONG_MAX - 9) / 10) return LLONG_MAX;
       v = v * 10 + (*s - '0');
     }
     while (' ' == *s || '\t' == *s) s++;
