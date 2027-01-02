@@ -30,6 +30,7 @@ sdkgen('s)?
 apidef('s)?
 [Aa]ontu('s)?
 [Jj]ostraca('s)?
+boru('s)?
 sekreto('s)?
 omni
 solardemo

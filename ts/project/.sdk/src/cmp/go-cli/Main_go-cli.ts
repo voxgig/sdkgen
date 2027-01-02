@@ -23,26 +23,50 @@ import {
 import { goModule, goVersion, goAccessor } from './Language_go-cli'
 
 
-const BORU_ENG_VERSION = 'v0.0.2-0.20260804163932-0d66b55c5110'
+// The boru modules the binary is built on, each at its own release tag: the
+// engine a Go program embeds boru with, and the kernel, whose values a word
+// reads and gives back.
+const BORU = 'github.com/boru-lang/boru'
+const BORU_HOST_VERSION = 'v0.0.1'
+const BORU_CORE_VERSION = 'v0.0.1'
 
-// go.sum entries for BORU_ENG_VERSION and its transitive deps. The Go SDK
-// has none: a local build reads it through go.work. Deterministic because the version
-// is pinned above — regenerate with `go mod tidy` and update BOTH constants
-// together when bumping BORU_ENG_VERSION.
-const BORU_ENG_GOSUM = `github.com/boru-lang/boru/eng/go v0.0.2-0.20260804163932-0d66b55c5110 h1:iwMbEPhByhVhJgt6xhyhT+jXMiARvbG4wHIrc4OPcvU=
-github.com/boru-lang/boru/eng/go v0.0.2-0.20260804163932-0d66b55c5110/go.mod h1:KQLjjCq4QVAfdSuhmQ58ZFA9JK7LV2+A/aLRb3m4s5k=
+// What those two require in turn, as go.mod lists it, and the go.sum lines
+// of them all. The Go SDK has no line: a local build reads it through
+// go.work. Both follow from the versions above: `go mod tidy` writes them.
+const BORU_INDIRECT = `	github.com/boru-lang/boru/check/go v0.0.1 // indirect
+	github.com/boru-lang/boru/parser/go v0.0.1 // indirect
+	github.com/cockroachdb/apd/v3 v3.2.3 // indirect
+	github.com/tabnas/json/go v0.5.21 // indirect
+	github.com/tabnas/jsonic/go v0.7.12 // indirect
+	github.com/tabnas/parser/go v0.12.22 // indirect
+`
+
+const BORU_GOSUM = `github.com/boru-lang/boru/basic/go v0.0.1 h1:HtC1cWz2JR9skXqCrJ2N9HQKqyU2fcZp+hF3CRKj938=
+github.com/boru-lang/boru/basic/go v0.0.1/go.mod h1:+SX+6iuvYF81+7fQ8zXoRj+Z2coY187ipOOSYFKnlWA=
+github.com/boru-lang/boru/check/go v0.0.1 h1:MZZ/bvs+n9xbDQOJQ3lD9gI42yV7rw6tU2cbJnhof8U=
+github.com/boru-lang/boru/check/go v0.0.1/go.mod h1:u+iEPxNLlaoCY2j7z7apcvuV21/7bzLaMBuBPVRqYHw=
+github.com/boru-lang/boru/core/go v0.0.1 h1:P40DdKlrkd/WK3mX5xvRngegAI5tuqUJZWM2tAWuawQ=
+github.com/boru-lang/boru/core/go v0.0.1/go.mod h1:Bp2MIjYf7UQafmVRX+82qybx/Q32sZRuqIumDPOGBPI=
+github.com/boru-lang/boru/host/go v0.0.1 h1:N08qxyTz16g1PZ9rSiGTmebZMX1DD6LoA8N4jX6HIsg=
+github.com/boru-lang/boru/host/go v0.0.1/go.mod h1:LvDKqYVgC0XYXW2mbtvDFtfpUxeGMT71o2EtdSjVhVA=
+github.com/boru-lang/boru/parser/go v0.0.1 h1:Zmk7wdn0ftAq1/ytWhPGij8kX2OhntqBxiUhi373p8Y=
+github.com/boru-lang/boru/parser/go v0.0.1/go.mod h1:ALYskKdGJObX2FYeTKXHEZtHtbzIeBEREEz1FfRhW9g=
+github.com/boru-lang/boru/pure/go v0.0.1 h1:lgYzBpYUKXAcnKih7phe8fEOkYXR58b1YUcCU5spkCs=
+github.com/boru-lang/boru/pure/go v0.0.1/go.mod h1:gjN6QLtuBmp7VI/R64MwU/414ugV+YP0A6DBNrkeBNw=
 github.com/cockroachdb/apd/v3 v3.2.3 h1:4Zx+I3R35bFXMnltzmjP79i2cravE4jTRL6ps9Aux80=
 github.com/cockroachdb/apd/v3 v3.2.3/go.mod h1:klXJcjp+FffLTHlhIG69tezTDvdP065naDsHzKhYSqc=
 github.com/lib/pq v1.10.7 h1:p7ZhMD+KsSRozJr34udlUrhboJwWAgCg34+/ZZNvZZw=
 github.com/lib/pq v1.10.7/go.mod h1:AlVN5x4E4T544tWzH6hKfbfQvm3HdbOxrmggDNAPY9o=
-github.com/tabnas/debug/go v0.2.3 h1:cptiwHcHKw+lqtZuKp6gX7yY1NunJLS5PHD7ykVcIvM=
-github.com/tabnas/debug/go v0.2.3/go.mod h1:EXSNFdN6Ct9pcAUk8ZGozNbIltb3Hw0wcne+5vWQyns=
-github.com/tabnas/json/go v0.4.0 h1:1BxLHyCullkKXkvui/SuZ4s6OMrFVDuEB13IX/5S1eM=
-github.com/tabnas/json/go v0.4.0/go.mod h1:MJzyziKcvZk3OZCaSDxhMdf/Wkq2UJ0uLGWFtp9zsJs=
-github.com/tabnas/jsonic/go v0.4.0 h1:y5k/P21C3q3jWaA+VxEhXxzZ8xJgpgAehMBEseDN31g=
-github.com/tabnas/jsonic/go v0.4.0/go.mod h1:eDpkddhkuTFuIXMkSqTZl7cU7M23swbMpkXR1W5bApQ=
-github.com/tabnas/parser/go v0.4.0 h1:M8+qRT4KaCtr4OCpg9NDNUXJIdbbweqeqbpEpVGNEqU=
-github.com/tabnas/parser/go v0.4.0/go.mod h1:WrlfEVyZ1QjEIowWiyEu3K1iHj7wxuPut5zoH9Trehk=
+github.com/tabnas/debug/go v0.3.13 h1:Y4iIyMVftR6uZgOYmVmWy9WpWeAsYHNF4UwIuIqp1bg=
+github.com/tabnas/debug/go v0.3.13/go.mod h1:tfu9bTyKlwrYdmKItt6LrGKKckCrWcNCrHMGzSxMcbM=
+github.com/tabnas/json/go v0.5.21 h1:NUY9BPkaBq6NaD1YErkMUVF+x/EjthaIWEJ6CHvyWAw=
+github.com/tabnas/json/go v0.5.21/go.mod h1:IxTRUt+1ScGxLEHZIHNCzlp4jOI/0E7pVovZb+3yKLY=
+github.com/tabnas/jsonic/go v0.7.12 h1:J0yQK0qYay1aun5ZpYPFsCcIMvkUtm6CsiO2Sb2MAy8=
+github.com/tabnas/jsonic/go v0.7.12/go.mod h1:YNdg7KJn/mClF5oY4yPcRhIEh6T1+Qv525Dj+2E62EM=
+github.com/tabnas/parser/go v0.12.22 h1:FxgOZIBmb1LXC2mGWB421NPul2maP4ElSnWMOSodRo4=
+github.com/tabnas/parser/go v0.12.22/go.mod h1:WrlfEVyZ1QjEIowWiyEu3K1iHj7wxuPut5zoH9Trehk=
+github.com/tabnas/support/go v0.3.9 h1:tGaoMTNnPrBw9rtRqQZDmvHpkFgMiMzr3BibEKrtZkc=
+github.com/tabnas/support/go v0.3.9/go.mod h1:q+EGPO8fRFQAYDwRHFH4lafD5l5W/NCdY8vhN9IJOkY=
 `
 
 
@@ -635,7 +659,7 @@ only once the SDK's own \`${sdkVersion}\` tag is on the repository.
 boru-driven command-line client **and** interactive REPL for the ${model.Name}
 SDK. Each command line is parsed as a single [boru](https://github.com/boru-lang/boru)
 expression and evaluated against the live API; run it with no arguments to drop
-into a REPL. Built on \`github.com/boru-lang/boru/eng/go\` and
+into a REPL. Built on \`${BORU}/host/go\` and
 ${goSdk}.
 
 ## Examples
@@ -730,10 +754,14 @@ ${refusedText(requiredNames(model, required), 'the CLI prints', 'on its own line
 
 ### REPL commands
 
-Meta-commands use the \`/\` prefix (everything else on a line is evaluated as boru):
+A line that starts with \`/\` is a command of the REPL. Every other line is
+evaluated as boru, and an expression a line leaves open, such as a map that is
+not closed yet, goes on with the next line:
 
-- \`/quit\` / \`/q\` / \`/exit\` — exit the REPL
-- \`/help\` / \`/h\` / \`/?\`     — show the word list, entity list and meta commands
+- \`/help\` — the word list, the entity list and these commands
+- \`/quit\` — leave the REPL, as the end of the input does
+- \`/stack [n]\` — the values the last line left, or the last \`n\` of them
+- \`/describe [name]\` — the names a line can use, or what one of them is
 
 ### Exit codes
 
@@ -775,20 +803,24 @@ the SDK — adding SDK operations is adding words, not re-parsing flags.
 
 ### How it is wired
 
-\`main.go\` builds the SDK client (configured from the environment), creates an
-boru registry, and ${0 === words.length ?
-    `\`words.go\` registers no words, as no entity has a list, load or update; the
+\`main.go\` builds the SDK client (configured from the environment), creates a
+boru engine with \`host.New\`, and ${0 === words.length ?
+    `\`words.go\` declares no words, as no entity has a list, load or update; the
 binary is built on ${goSdk}.` :
-    `\`words.go\` registers ${wordList} as native
-word${1 < words.length ? 's that dispatch' : ' that dispatches'} on the entity atom and call${1 < words.length ? '' : 's'} ${goSdk}.`}
+    `\`words.go\` declares ${wordList} on it with
+\`Command\`: word${1 < words.length ? 's that dispatch' : ' that dispatches'} on the entity atom and call${1 < words.length ? '' : 's'} ${goSdk}.`}
 Results are unwrapped from their \`Entity\` wrappers to plain data before being
-printed.
+printed. The engine has no other word: what a command line can say is what
+\`/help\` lists. The REPL is the engine's own loop (\`host/go/repl\`).
 
 ${resolveText}### Output format
 
-Each result value is printed as its boru string form (a JSON-like rendering of
-the record or list of records). One-shot mode prints to stdout; errors go to
-stderr with a non-zero exit code.
+Each result value is printed as boru writes it (a JSON-like rendering of the
+record or list of records, a map's keys sorted), with every character a
+terminal would act on escaped. One-shot mode prints each value on a line of its
+own to stdout; the REPL shows the values a line left on one line. An error is
+reported on stderr as \`error:\` and boru's report of it — its code, its message
+and the place in the expression — with a non-zero exit code in one-shot mode.
 
 ## Generated by
 
@@ -799,25 +831,25 @@ ${source}, or upstream at
 
   // go.mod — the Go SDK at its release tag, which `go install` resolves; a
   // replace would make the module uninstallable. The go directive must be
-  // >= boru/eng/go's own (go 1.24.7) — keep in step with BORU_ENG_VERSION.
+  // >= the boru modules' own (go 1.27.0) — keep in step with their versions.
   File({ name: 'go.mod' }, () => Content(`module ${cliModule}
 
-go ${goVersion(model, target.name, '1.24.7')}
+go ${goVersion(model, target.name, '1.27.0')}
 
 require ${sdkModule} v${packageVersion(model, sdk.name)}
-require github.com/boru-lang/boru/eng/go ${BORU_ENG_VERSION}
 
 require (
-	github.com/cockroachdb/apd/v3 v3.2.3 // indirect
-	github.com/tabnas/json/go v0.4.0 // indirect
-	github.com/tabnas/jsonic/go v0.4.0 // indirect
-	github.com/tabnas/parser/go v0.4.0 // indirect
+	${BORU}/core/go ${BORU_CORE_VERSION}
+	${BORU}/host/go ${BORU_HOST_VERSION}
 )
+
+require (
+${BORU_INDIRECT})
 `))
 
-  // go.sum — required for `go build` to accept the boru/eng/go dependency.
-  // Pinned alongside BORU_ENG_VERSION above.
-  File({ name: 'go.sum' }, () => Content(BORU_ENG_GOSUM))
+  // go.sum — required for `go build` to accept the boru modules and what they
+  // require. Pinned alongside their versions above.
+  File({ name: 'go.sum' }, () => Content(BORU_GOSUM))
 
   File({ name: 'Makefile' }, () => Content(`# ${model.name}-cli build. GENERATED by @voxgig/sdkgen ${target.name} target.
 BINARY := ${model.name}-cli
@@ -872,12 +904,13 @@ clean:
           '/[ \\t]*\\/\\/ #UsageFiles\\n/': () => Content(0 === files.words.length ? '' :
             `\tfmt.Fprintln(out, ${JSON.stringify('Files:    ' + fileUsage)})\n`),
           '/[ \\t]*\\/\\/ #ReplFiles\\n/': () => Content(0 === files.words.length ? '' :
-            `\t\t\tfmt.Fprintln(out, ${JSON.stringify('files:    ' + fileUsage)})\n`),
+            `\tfmt.Fprintln(c.Out, ${JSON.stringify('files:    ' + fileUsage)})\n`),
           '/[ \\t]*\\/\\/ #FileWords\\n/': () => Content(0 === files.words.length ? '' :
-            '\tregisterFileWords(r, opts)\n'),
+            '\tif err := declareFileWords(eng, opts); err != nil {\n' +
+            '\t\tfmt.Fprintf(errOut, "word registration: %v\\n", err)\n\t\treturn 1\n\t}\n'),
           '/[ \\t]*\\/\\/ #UsageEnv\\n/': () => Content(`\tfmt.Fprintln(out, "Env:      ${usage.join(', ')}")\n`),
           '/[ \\t]*\\/\\/ #ReplWords\\n/': () => Content(0 === words.length ? '' :
-            `\t\t\tfmt.Fprintln(out, "words:    ${words.join(' / ')} <query?> <entity>")\n`),
+            `\tfmt.Fprintln(c.Out, "words:    ${words.join(' / ')} <query?> <entity>")\n`),
         },
       },
       () => {

@@ -2436,6 +2436,70 @@ pub fn main() void {
     })
 
 
+  // go.work is written at the Go that runs, so a build through it accepts a
+  // go line or a go.sum that go install refuses.
+  test('go-cli: builds with no workspace, and the REPL keeps an expression over lines and reports on stderr',
+    async (t) => {
+      const go = toolchain('go')
+      if (null == go) {
+        return t.skip('no go toolchain here')
+      }
+      const seen: string[] = []
+      const api = Http.createServer((req, res) => {
+        seen.push(req.method + ' ' + req.url)
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end('{"name":"Mercury","id":"p1"}')
+      })
+      await new Promise<void>((resolve) => api.listen(0, '127.0.0.1', resolve))
+      try {
+        const cli = Path.join(tmp, 'cli-engine', 'go-cli')
+        await generateBeside(['go', 'go-cli'], Path.dirname(cli))
+        const bin = Path.join(cli, 'demo-cli' + ('win32' === process.platform ? '.exe' : ''))
+        const sdk = /^require (\S+) v\S+$/m.exec(Fs.readFileSync(Path.join(cli, 'go.mod'), 'utf8'))![1]
+        const alone = { ...process.env, GOWORK: 'off' }
+        const replaced = run(go, ['mod', 'edit', '-replace', sdk + '=../go'], cli, alone)
+        ok(replaced.ok, tail(replaced.out))
+        const built = run(go, ['build', '-mod=readonly', '-o', bin, '.'], cli, alone)
+        ok(built.ok, 'go-cli does not build with no workspace:\n' + tail(built.out))
+
+        const env = { ...process.env, DEMO_BASE: 'http://127.0.0.1:' + (api.address() as Net.AddressInfo).port }
+        const ran = (args: string[], input: string): Promise<{ code: number | null, out: string, err: string }> =>
+          new Promise((resolve) => {
+            const proc = spawn(bin, args, { env })
+            let out = ''
+            let err = ''
+            const timer = setTimeout(() => proc.kill('SIGKILL'), RUN_TIMEOUT_MS)
+            proc.stdout.on('data', (c) => { out += String(c) })
+            proc.stderr.on('data', (c) => { err += String(c) })
+            proc.on('close', (code) => { clearTimeout(timer); resolve({ code, out, err }) })
+            proc.on('error', (e) => { clearTimeout(timer); resolve({ code: null, out, err: String(e) }) })
+            proc.stdin.end(input)
+          })
+
+        const record = "{id:'p1' name:'Mercury'}"
+        deepStrictEqual(await ran(['load', '1', 'planet'], ''), { code: 0, out: record + '\n', err: '' })
+        const refused = await ran(['list', 'nosuch'], '')
+        ok(1 === refused.code && '' === refused.out && refused.err.startsWith('error: ') &&
+          refused.err.includes('list: unknown entity "nosuch"'), JSON.stringify(refused))
+
+        seen.length = 0
+        const repl = await ran([], '/help\nload {id:\n"p2"} planet\nlist nosuch\n' +
+          'load 3 planet load 4 planet\n/quit\nload 5 planet\n')
+        strictEqual(repl.code, 0, JSON.stringify(repl))
+        deepStrictEqual(seen, ['GET /planet/p2', 'GET /planet/3', 'GET /planet/4'])
+        for (const listed of ['words:', 'entities:', '/help', '/quit', '/stack', '/describe']) {
+          ok(repl.out.includes(listed), '/help does not list ' + listed + ':\n' + repl.out)
+        }
+        ok(repl.out.includes(record + ' ' + record + '\n'), 'the values of one line:\n' + repl.out)
+        ok(repl.err.includes('list: unknown entity "nosuch"') && !repl.out.includes('nosuch'), JSON.stringify(repl))
+      }
+      finally {
+        api.closeAllConnections()
+        await new Promise<void>((resolve) => api.close(() => resolve()))
+      }
+    })
+
+
   // go-mcp builds on the go SDK it wraps, and an agent host reads each tool's
   // schema and hints from tools/list. ROUTING_MODEL's signal and ambient load
   // without a plain list, and planet alone creates, updates, patches and

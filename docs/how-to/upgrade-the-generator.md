@@ -9007,6 +9007,40 @@ throws, such as an `IOException`, is now the error of the call, and `retry`
 repeats it as any other failed attempt. It passed through the client as it was
 before.
 
+### Expect a `go-cli` program to run on boru's released modules
+
+A `go-cli` program was built on an untagged commit of boru's engine module.
+It is now built on two released modules of
+[boru](https://github.com/boru-lang/boru), `host/go` and `core/go`, and its
+REPL and its reports are theirs. The words, what each takes and returns, the
+exit status, and the line that names an unset variable do not change. These
+do:
+
+- **The Go release.** `go.mod` declares `go 1.27.0`, as boru's modules do,
+  where it declared `1.24.7`. An earlier Go fetches that toolchain where its
+  `GOTOOLCHAIN` setting allows, and refuses the build where it does not. A
+  project that sets `module.goversion` for `go-cli` below `1.27.0` gets a
+  `go.mod` that `go install` refuses: unset it, or raise it.
+- **A value.** A map prints its keys sorted, where their order changed from
+  one run to the next. Text prints with a quote or a control character in it
+  escaped, as `'it\'s'`, where it printed them as they were.
+- **An error in one-shot mode.** Standard error gets boru's report: the code
+  and the message on the first line, as
+  `error: [boru/host_error]: list: unknown entity "nosuch"`, then the place in
+  the expression. It got `error: list: unknown entity "nosuch"` alone. The
+  message of an SDK error follows the word that ran, as
+  `list: AcmeSDK: list: request: 401: Unauthorized`. A script that compares
+  the first line with a message looks for the message in it instead.
+- **The REPL.** An error goes to standard error as in one-shot mode. It went
+  to standard output behind two spaces, as did the line that names an unset
+  variable, which now starts its line. An expression that a line leaves open,
+  such as a map, goes on with the next line, and the values that a line leaves
+  print on one line. `/stack` and `/describe` are new. `/q`, `/exit`, `/h` and
+  `/?` are gone, and `/quit` and `/help` stay.
+
+`go.mod` requires the two modules at their release tags and lists what they
+require, and `go.sum` holds what `go mod tidy` writes for them.
+
 ## The Python SDK sends with the standard library
 
 From the release after 4.52.0, a generated Python SDK sends its requests

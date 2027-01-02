@@ -5,7 +5,7 @@
 package main
 
 import (
-	"bufio"
+	"context"
 	// #ImportJson
 	"errors"
 	"fmt"
@@ -13,8 +13,8 @@ import (
 	"os"
 	"strings"
 
-	eng "github.com/boru-lang/boru/eng/go"
-	"github.com/boru-lang/boru/eng/go/parser"
+	host "github.com/boru-lang/boru/host/go"
+	"github.com/boru-lang/boru/host/go/repl"
 	sdk "GOMODULE"
 )
 
@@ -30,28 +30,24 @@ const entitiesHelp = "// <[SLOT:entityNamesSpaced]>"
 // The variables that set what a client is refused without.
 // #RequiredVars
 
-// refused holds the variables that set what the last operation, or the client,
-// was refused without.
-var refused []string
-
-// boru's errors do not unwrap, so a word keeps the SDK's refusal as it fails.
-func noteRefusal(err error) {
+// refusedBy reads the SDK's refusal through the engine's error, which unwraps to it.
+func refusedBy(err error) []string {
 	var sdkErr *sdk.ProjectNameError
 	if !errors.As(err, &sdkErr) {
-		return
+		return nil
 	}
 	switch {
 	case "auth_required" == sdkErr.Code, "option_required" == sdkErr.Code:
-		refused = requiredVars
+		return requiredVars
 	case 401 == sdkErr.Status, 403 == sdkErr.Status:
-		refused = credentialVars
+		return credentialVars
 	}
+	return nil
 }
 
-// unsetLine names the variables that are unset, after a refusal.
-func unsetLine(out io.Writer, indent string) {
+func unsetLine(out io.Writer, names []string) {
 	unset := []string{}
-	for _, name := range refused {
+	for _, name := range names {
 		if os.Getenv(name) == "" {
 			unset = append(unset, name)
 		}
@@ -59,10 +55,16 @@ func unsetLine(out io.Writer, indent string) {
 	switch last := len(unset) - 1; last {
 	case -1:
 	case 0:
-		fmt.Fprintf(out, "%s%s is not set\n", indent, unset[0])
+		fmt.Fprintf(out, "%s is not set\n", unset[0])
 	default:
-		fmt.Fprintf(out, "%s%s and %s are not set\n", indent, strings.Join(unset[:last], ", "), unset[last])
+		fmt.Fprintf(out, "%s and %s are not set\n", strings.Join(unset[:last], ", "), unset[last])
 	}
+}
+
+func report(out io.Writer, err error) int {
+	status := host.Report(out, err)
+	unsetLine(out, refusedBy(err))
+	return status
 }
 
 func main() {
@@ -100,89 +102,74 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 	client, err := sdk.NewProjectNameSDK(opts)
 	if err != nil {
 		fmt.Fprintf(errOut, "%v\n", err)
-		noteRefusal(err)
-		unsetLine(errOut, "")
+		unsetLine(errOut, refusedBy(err))
 		return 1
 	}
 
-	r, err := eng.NewRegistry()
+	// No options: boru's values, and no word but the ones declared here.
+	eng, err := host.New(host.Options{})
 	if err != nil {
-		fmt.Fprintf(errOut, "registry: %v\n", err)
+		fmt.Fprintf(errOut, "engine: %v\n", err)
 		return 1
 	}
-	registerSDKWords(r, client)
-	// #FileWords
-	if err := r.Err(); err != nil {
+	if err := declareSDKWords(eng, client); err != nil {
 		fmt.Fprintf(errOut, "word registration: %v\n", err)
 		return 1
 	}
-	r.SetParseFunc(parser.Parse)
-	r.InitRootContext()
-	r.MarkReady()
+	// #FileWords
 
+	ctx := context.Background()
 	if len(args) > 0 {
-		return evalOnce(r, strings.Join(args, " "), out, errOut)
+		return evalOnce(ctx, eng, strings.Join(args, " "), out, errOut)
 	}
-	repl(r, in, out)
-	return 0
+	return interact(ctx, eng, in, out, errOut)
 }
 
-func evalOnce(r *eng.Registry, src string, out, errOut io.Writer) int {
-	values, err := parser.Parse(src)
+func evalOnce(ctx context.Context, eng *host.Engine, src string, out, errOut io.Writer) int {
+	values, err := eng.Eval(ctx, src)
 	if err != nil {
-		fmt.Fprintf(errOut, "parse: %v\n", err)
-		return 1
+		return report(errOut, err)
 	}
-	refused = nil
-	result, err := eng.NewTop(r).Run(values)
-	if err != nil {
-		fmt.Fprintf(errOut, "error: %v\n", err)
-		unsetLine(errOut, "")
-		return 1
-	}
-	for _, v := range result {
-		fmt.Fprintln(out, v.String())
+	if err := host.Print(out, values...); err != nil {
+		return report(errOut, err)
 	}
 	return 0
 }
 
-func repl(r *eng.Registry, in io.Reader, out io.Writer) {
-	scanner := bufio.NewScanner(in)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	for {
-		fmt.Fprintf(out, "%s> ", prompt)
-		if !scanner.Scan() {
-			fmt.Fprintln(out)
-			return
-		}
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-		switch line {
-		case "/quit", "/q", "/exit":
-			return
-		case "/help", "/h", "/?":
-			// #ReplWords
-			// #ReplFiles
-			fmt.Fprintln(out, "entities:", entitiesHelp)
-			fmt.Fprintln(out, "meta:     /help  /quit")
-			continue
-		}
-		values, err := parser.Parse(line)
-		if err != nil {
-			fmt.Fprintf(out, "  parse error: %v\n", err)
-			continue
-		}
-		refused = nil
-		result, err := eng.NewTop(r).Run(values)
-		if err != nil {
-			fmt.Fprintf(out, "  error: %v\n", err)
-			unsetLine(out, "  ")
-			continue
-		}
-		for _, v := range result {
-			fmt.Fprintln(out, v.String())
-		}
+// interact is the REPL: the engine's loop, with this binary's own /help.
+func interact(ctx context.Context, eng *host.Engine, in io.Reader, out, errOut io.Writer) int {
+	loop, err := repl.New(eng.Session(host.SessionOptions{}), repl.Options{
+		In:     in,
+		Out:    out,
+		Err:    errOut,
+		Prompt: prompt + "> ",
+		Commands: []repl.Command{
+			{Name: "help", Help: "the words, the entities and these commands", Run: help},
+		},
+		Report: func(w io.Writer, err error) { report(w, err) },
+	})
+	if err != nil {
+		fmt.Fprintf(errOut, "repl: %v\n", err)
+		return 1
 	}
+	return loop.Run(ctx)
+}
+
+func help(c *repl.Context) error {
+	// #ReplWords
+	// #ReplFiles
+	fmt.Fprintln(c.Out, "entities:", entitiesHelp)
+	fmt.Fprintln(c.Out, "commands:")
+	commands := c.Loop.Commands()
+	heads := make([]string, len(commands))
+	width := 0
+	for i, cmd := range commands {
+		heads[i] = strings.TrimSpace("/" + cmd.Name + " " + cmd.Args)
+		width = max(width, len(heads[i]))
+	}
+	for i, cmd := range commands {
+		fmt.Fprintf(c.Out, "  %-*s  %s\n", width, heads[i], cmd.Help)
+	}
+	fmt.Fprintln(c.Out, "Any other line is a boru expression. The end of the input leaves, as /quit does.")
+	return nil
 }

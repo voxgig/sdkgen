@@ -8868,6 +8868,23 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
   })
 
 
+  // go.sum is written from a constant, so a module go.mod requires and go.sum
+  // lacks fails the first build.
+  test('go-cli: requires boru at release tags, each with its lines in go.sum', async () => {
+    const out = await generate(['go', 'go-cli'])
+    const mod = out['go-cli/go.mod']
+    const required = [...mod.matchAll(/^\t(\S+) (v\S+)(?: \/\/ indirect)?$/gm)]
+      .map(([, path, version]) => [path, version])
+    const boru = required.filter(([path]) => path.startsWith('github.com/boru-lang/boru/'))
+    deepStrictEqual(boru.filter(([path]) => /\/(core|host)\/go$/.test(path)).length, 2, 'go.mod:\n' + mod)
+    deepStrictEqual(boru.filter(([, version]) => !/^v\d+\.\d+\.\d+$/.test(version)), [],
+      'not a release tag:\n' + mod)
+    const sums = new Set(out['go-cli/go.sum'].split('\n').map((line: string) => line.split(' h1:')[0]))
+    deepStrictEqual(required.flatMap(([path, version]) => [path + ' ' + version, path + ' ' + version + '/go.mod'])
+      .filter((line) => !sums.has(line)), [], 'go.sum lacks a module that go.mod requires')
+  })
+
+
   // The vendored struct annotates with `str | None`, which 3.9 cannot evaluate,
   // requests needs 3.10 too, and an older setuptools refuses `license = "MIT"`.
   test('py, py-data: the Python floor and build backend admit only what installs and imports', async () => {

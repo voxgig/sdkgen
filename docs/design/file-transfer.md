@@ -1030,8 +1030,9 @@ slot, or with a slot it does not have, is refused before any request:
 `save: episode has no slot "x" (its slots: audio)`, `put: artwork's slot is
 not written by the API`. A missing path key is refused the same way:
 `save: $to names the file to write`. Each prints the description map and
-exits 0; an error prints `error: <message>` to stderr and exits 1, as every
-word does. `--help` lists the file words and their keys.
+exits 0; an error prints `error:` and boru's report of it to stderr, the
+message on its first line, and exits 1, as every word does. `--help` lists
+the file words and their keys.
 
 **`go-mcp`.** File tools exist only when the server is started with a root
 directory: the flag `-files-root <dir>`. Without it the tool list is the
