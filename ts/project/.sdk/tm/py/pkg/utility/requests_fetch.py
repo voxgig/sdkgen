@@ -30,10 +30,11 @@ from projectname_sdk.utility.transfer import transfer_of
 _SESSION: _Session | None = None
 _SESSION_LOCK = threading.Lock()
 
-# Whether the request being sent is bare, and whether the machine's netrc
-# file has no part in it, for the hops requests follows.
+# Whether the request being sent is bare, whether the machine's netrc file has
+# no part in it, for the hops requests follows, and whether it follows none.
 _BARE: ContextVar[bool] = ContextVar("bare", default=False)
 _OWN_AUTH: ContextVar[bool] = ContextVar("own_auth", default=False)
+_MANUAL: ContextVar[bool] = ContextVar("manual", default=False)
 
 
 # A hop the client's signer refused, carried out of requests' redirect loop.
@@ -93,9 +94,10 @@ class _Session(requests.Session):
             headers.clear()
             headers.update(signed["headers"])
 
-    # A body is not sent on to another origin: the 3xx is the answer.
+    # A body is not sent on to another origin: the 3xx is the answer. So it is where
+    # no hop is followed: requests would read its text whole to prepare one.
     def get_redirect_target(self, resp: requests.Response) -> str | None:
-        target = super().get_redirect_target(resp)
+        target = None if _MANUAL.get() else super().get_redirect_target(resp)
         crosses = target is not None and \
             origin_of(urljoin(resp.url, target)) != origin_of(resp.url)
         if crosses and resp.request.body is not None and resp.status_code in (307, 308):
@@ -164,7 +166,8 @@ def requests_fetch(fullurl: str, fetchdef: dict[str, Any]) -> tuple[dict[str, An
     held = io.BytesIO(data) if data and isinstance(data, bytes) and fetchdef.get("timed") is not None \
         else None
 
-    kwargs: dict[str, Any] = {"allow_redirects": fetchdef.get("redirect") != "manual"}
+    manual = "manual" == fetchdef.get("redirect")
+    kwargs: dict[str, Any] = {"allow_redirects": not manual}
     own_auth = is_bare(fetchdef) or any("authorization" == name.lower() for name in headers)
     if own_auth:
         kwargs["auth"] = _own_headers
@@ -182,21 +185,24 @@ def requests_fetch(fullurl: str, fetchdef: dict[str, Any]) -> tuple[dict[str, An
         kwargs["timeout"] = fetchdef["limits"]
 
     # A raw success body is left unread: the raw codec reads it to maxBuffer.
-    # What a link's URL answers is the file transfer's to read.
+    # What a link's URL answers is the file transfer's to read, and so is what
+    # one is refused with.
     ctx = _SENDING.get()
     point = getattr(ctx, "point", None)
     raw = "raw" == vs.getpath(point, "response.kind")
-    leg = (transfer_of(ctx, fetchdef) or {}).get("leg") is True
+    transfer = transfer_of(ctx, fetchdef)
+    leg = (transfer or {}).get("leg") is True
+    reads = transfer is not None and vs.getpath(point, "response.binary") is True
     if point is not None or until is not None or leg:
         kwargs["stream"] = True
 
-    bare, own = _BARE.set(is_bare(fetchdef)), _OWN_AUTH.set(own_auth)
+    bare, own, held_back = _BARE.set(is_bare(fetchdef)), _OWN_AUTH.set(own_auth), _MANUAL.set(manual)
     try:
         resp = _session().request(method, fullurl, data=held or data, headers=headers, **kwargs)
         if until is not None:
             _hold(resp, until)
         resp_headers = {k.lower(): v for k, v in resp.headers.items()}
-        if leg or (raw and resp.status_code < 400):
+        if leg or (raw if resp.status_code < 400 else reads):
             return {
                 "status": resp.status_code,
                 "statusText": resp.reason or "OK",
@@ -219,5 +225,6 @@ def requests_fetch(fullurl: str, fetchdef: dict[str, Any]) -> tuple[dict[str, An
     finally:
         _BARE.reset(bare)
         _OWN_AUTH.reset(own)
+        _MANUAL.reset(held_back)
 
     return dict(_response(resp.status_code, resp.reason, resp_headers, body), url=resp.url), None

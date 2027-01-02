@@ -554,7 +554,10 @@ module ProjectNameUtilities
       end
 
       refused = getonly_refusal(ctx, nxt, nextdef["method"])
-      return nil, refused if refused
+      if refused
+        cancel_body(res)
+        return nil, refused
+      end
 
       # A signature covers one request, so a hop is signed afresh while the
       # chain stays on the API's origins; once it has left them, no hop is
@@ -620,7 +623,8 @@ module ProjectNameUtilities
   # Net::HTTP reads a body only inside the block a request is given, so the
   # request runs in a Fiber that hands out its headers, then one chunk per
   # resume. A connection of its own is closed when the body ends or is
-  # cancelled. A redirect or an error status is read whole, as before.
+  # cancelled. Of a refused file's answer the preview is read, and of a redirect
+  # nothing: the text of either may have no end.
   # @param uri [URI::Generic]
   # @param proxy [String, nil]
   # @param request [Net::HTTPRequest]
@@ -704,7 +708,7 @@ module ProjectNameUtilities
     stream = ProjectNameResponseStream.new(fiber, idle)
     headers = response_headers(resp)
     status = resp.code.to_i
-    unless streamed && (200..299).cover?(status)
+    unless streamed && ((200..299).cover?(status) || REDIRECT_STATUS.include?(status))
       body = +""
       # An error answer to a file is read only as far as its preview.
       bound = streamed && 400 <= status ? ERROR_BODY_MAX : nil
@@ -727,7 +731,7 @@ module ProjectNameUtilities
       body = begin
         decode_body(body.b, headers["content-encoding"].to_s.strip.downcase, bound.nil?)
       rescue Zlib::Error
-        body.b
+        bound.nil? ? body.b : "".b
       end
       unreadable = false
       json_body = begin

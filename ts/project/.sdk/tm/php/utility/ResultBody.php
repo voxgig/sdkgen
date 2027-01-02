@@ -290,11 +290,15 @@ class ProjectNameResultBody
             $out = (string)fread($source, $max);
             @fclose($source);
         } elseif (is_iterable($source)) {
-            foreach ($source as $chunk) {
-                $out .= ProjectNameBinaryUtility::toBytes($chunk);
-                if ($max <= strlen($out)) {
-                    break;
+            try {
+                foreach ($source as $chunk) {
+                    $out .= ProjectNameBinaryUtility::toBytes($chunk);
+                    if ($max <= strlen($out)) {
+                        break;
+                    }
                 }
+            } catch (\Throwable) {
+                // What has arrived is enough: the status says the rest.
             }
             if (is_object($source) && method_exists($source, 'close')) {
                 $source->close();

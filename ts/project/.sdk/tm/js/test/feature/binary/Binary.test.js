@@ -4284,6 +4284,56 @@ describe('binary: transport', { skip: SKIP || lacking('transport', ANY) }, () =>
       })
     }
 
+    add('a refusal keeps its status and a redirect is followed, whatever becomes of their text', async () => {
+      const Net = await import('node:net')
+      const say = (status, headers, text) => Buffer.concat([
+        Buffer.from('HTTP/1.1 ' + status + '\r\nconnection: close\r\ncontent-type: ' + headers + '\r\n\r\n'), text])
+      const why = Buffer.from('{"why":"held"}')
+      const coded = (text) => 'application/json\r\ncontent-encoding: gzip\r\ncontent-length: ' + text.byteLength
+      // What states no length has no end either.
+      const says = {
+        open: say('403 Forbidden', 'application/json', why),
+        cut: say('403 Forbidden', 'application/json\r\ncontent-length: 99', why),
+        coded: say('403 Forbidden', coded(gzipSync(why)), gzipSync(why)),
+        false: say('403 Forbidden', coded(why), why),
+        moved: say('302 Found', 'application/json\r\nlocation: /file', why),
+        file: say('200 OK', media + '\r\ncontent-length: 4', Buffer.from('FILE')),
+      }
+      const sockets = []
+      const odd = Net.createServer((socket) => {
+        sockets.push(socket)
+        socket.on('error', () => undefined)
+        socket.once('data', (data) => {
+          const kind = String(/^\S+ \/(\w+)/.exec(data.toString('latin1'))?.[1])
+          socket['cut' === kind ? 'end' : 'write'](says[kind])
+        })
+      })
+      await new Promise((resolve) => odd.listen(0, '127.0.0.1', resolve))
+      const reads = (path, limit) => handle(client('http://127.0.0.1:' +
+        odd.address().port + path, { connect: limit, idle: limit }), read).h.bytes()
+      try {
+        const held = { why: 'held' }
+        for (const [path, body] of [['/open', held], ['/cut', held], ['/coded', held], ['/false', undefined]]) {
+          const err = await refused(reads(String(path), 1000))
+          deepStrictEqual([err.code, err.status, err.result?.body], ['request_status', 403, body], String(path))
+        }
+        let pulls = 0
+        const broken = new ReadableStream({
+          pull: (c) => 0 < pulls++ ? c.error(new Error('cut')) : c.enqueue(new Uint8Array(why)),
+        })
+        const sdk = via(async () => new Response(broken, { status: 403, headers: { 'content-type': 'application/json' } }))
+        const err = await refused(handle(sdk, read).h.bytes())
+        deepStrictEqual([err.code, err.status, err.result?.body], ['request_status', 403, held], 'a supplied fetch')
+        const began = Date.now()
+        strictEqual(Buffer.from(await reads('/moved', 20000)).toString(), 'FILE')
+        ok(Date.now() - began < 10000, 'followed after ' + (Date.now() - began) + ' ms')
+      }
+      finally {
+        sockets.forEach((socket) => socket.destroy())
+        odd.close()
+      }
+    })
+
     add('A11: a redirect\'s body that is an iterator is released, followed or refused', async () => {
       const released = []
       const iterable = (name) => ({

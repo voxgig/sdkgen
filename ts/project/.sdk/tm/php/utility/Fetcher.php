@@ -482,6 +482,7 @@ class ProjectNameFetcher
 
             $refused = self::getOnlyRefusal($next, $nextdef['method']);
             if (null !== $refused) {
+                ProjectNameTransfer::cancelBody($res);
                 return [null, $refused];
             }
 
@@ -783,9 +784,11 @@ class ProjectNameFetcher
                 'timed out' : 'ended before it was complete');
         }
         fclose($response_stream);
-        if (null !== $decode_err) {
+        // A file's refusal keeps its status, whatever is the matter with its text.
+        if (null !== $decode_err && (400 > $status || 'read' !== ($fetchdef['transfer']['direction'] ?? null))) {
             return [null, $decode_err];
         }
+        $response_body ??= '';
 
         $json_body = null;
         $unreadable = false;
@@ -887,11 +890,16 @@ class ProjectNameFetcher
         $out = $held = '';
         $inflate = null;
         for ($at = 0; strlen($out) < $most; $at++) {
-            // Nothing past the bound is waited for: it may never come.
-            if (0 < $at) {
-                $pieces->next();
-            }
-            if (!$pieces->valid()) {
+            // Nothing past the bound is waited for: it may never come. What ends the
+            // wait for a refusal's text leaves the status that it came with.
+            try {
+                if (0 < $at) {
+                    $pieces->next();
+                }
+                if (!$pieces->valid()) {
+                    break;
+                }
+            } catch (\Exception) {
                 break;
             }
             if (!$coded) {
@@ -1138,7 +1146,8 @@ class ProjectNameFetcher
         }
 
         $status = $stream->status;
-        if (!$streamed || $status < 200 || 299 < $status) {
+        // Nothing is read of a redirect to a file, whose text may have no end.
+        if (!$streamed || $status < 200 || 299 < $status && !in_array($status, self::REDIRECT_STATUS, true)) {
             $encoding = $stream->headers['content-encoding'] ?? '';
             // An error answer to a file is read only as far as its preview, and so
             // is any that a link's URL gives, but for the file.

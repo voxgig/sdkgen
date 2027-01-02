@@ -729,23 +729,25 @@ func defaultHTTPFetch(ctx *core.Context, first string, fullurl string, fetchdef 
 		reader, takes = answerReader(ctx, resp.StatusCode, headers)
 	}
 
-	// An error answer to a file point is read to its bound; the rest is never
-	// read.
+	// The text of a refused file is decoded and read to its bound once the answer
+	// is taken: its status stands, whatever ends the text.
+	late := &lateReader{body: resp.Body, encoding: resp.Header.Get("Content-Encoding")}
 	if "failed" == reader {
-		head, _ := io.ReadAll(io.LimitReader(resp.Body, takes))
-		resp.Body.Close()
 		return map[string]any{
 			"status":     resp.StatusCode,
 			"statusText": statusText,
 			"headers":    headers,
 			"url":        answered,
-			"stream":     bytes.NewReader(head),
+			"stream":     late,
 		}, nil
 	}
 
 	// A raw success body is left unread: the raw codec reads it to maxBuffer.
 	if "text" == reader || "file" == reader {
-		body, err := decodeReader(resp.Body, resp.Header.Get("Content-Encoding"))
+		var body io.ReadCloser = late
+		if resp.StatusCode < 400 {
+			body, err = decodeReader(resp.Body, late.encoding)
+		}
 		if err != nil {
 			resp.Body.Close()
 			return nil, err
@@ -892,6 +894,28 @@ func decodeReader(body io.ReadCloser, encoding string) (io.ReadCloser, error) {
 		}
 		return readCloser{flate.NewReader(buffered), body}, nil
 	}
+}
+
+// decodeReader at the first read, so that making it cannot fail.
+type lateReader struct {
+	body     io.ReadCloser
+	encoding string
+	decoded  io.ReadCloser
+}
+
+func (l *lateReader) Read(into []byte) (int, error) {
+	if nil == l.decoded {
+		decoded, err := decodeReader(l.body, l.encoding)
+		if nil != err {
+			return 0, err
+		}
+		l.decoded = decoded
+	}
+	return l.decoded.Read(into)
+}
+
+func (l *lateReader) Close() error {
+	return l.body.Close()
 }
 
 // A request its caller's context cancelled.

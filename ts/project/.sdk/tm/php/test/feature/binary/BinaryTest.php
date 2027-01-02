@@ -1975,7 +1975,8 @@ class BinaryTest extends TestCase
     // whole; `coded` refuses with a compressed text longer than a preview, then
     // with one that only says it is compressed, then with one whose preview is
     // all that ever comes; `unread` answers an upload without reading it; `late`
-    // answers one a while after it has come whole, and says what came.
+    // answers one a while after it has come whole, and says what came; `odd` answers
+    // by the first part of the path, and its text has no end where it states no length.
     private static function listener(string $kind): string
     {
         if (isset(self::$listeners[$kind])) {
@@ -2011,6 +2012,22 @@ class BinaryTest extends TestCase
                         usleep(20000);
                     }
                     if (0 < \$more) { \$open[] = \$sock; continue; }
+                } elseif ('odd' === '{$kind}') {
+                    \$say = fn (\$status, \$more, \$text) => fwrite(\$sock,
+                        "HTTP/1.1 \$status\\r\\nconnection: close\\r\\ncontent-type: \$more\\r\\n\\r\\n\$text");
+                    \$coded = fn (\$text) => \$say('403 Forbidden',
+                        "application/json\\r\\ncontent-encoding: gzip\\r\\ncontent-length: " . strlen(\$text), \$text);
+                    \$why = '{"why":"held"}';
+                    \$kind = explode('/', explode(' ', \$head)[1])[1];
+                    match (\$kind) {
+                        'open' => \$say('403 Forbidden', 'application/json', \$why),
+                        'cut' => \$say('403 Forbidden', "application/json\\r\\ncontent-length: 99", \$why),
+                        'coded' => \$coded(gzencode(\$why)),
+                        'false' => \$coded(\$why),
+                        'moved' => \$say('302 Found', "application/json\\r\\nlocation: /file", \$why),
+                        'file' => \$say('200 OK', {$media} . "\\r\\ncontent-length: 4", 'FILE'),
+                    };
+                    if ('cut' !== \$kind) { \$open[] = \$sock; continue; }
                 } elseif ('unread' === '{$kind}') {
                     \$said = str_contains(\$head, ' /done/') ? '200 OK' : '413 Content Too Large';
                     fwrite(\$sock, "HTTP/1.1 \$said\\r\\ncontent-type: application/json\\r\\ncontent-length: 2\\r\\n\\r\\n{}");
@@ -2144,7 +2161,7 @@ class BinaryTest extends TestCase
         $found = self::found();
         $names = [];
         if (null !== self::readSlot()) {
-            $names[] = 'coded refusal';
+            array_push($names, 'coded refusal', 'odd texts');
             if (self::has('stream')) {
                 $names[] = 'H23 slow reader';
             }
@@ -3416,6 +3433,29 @@ class BinaryTest extends TestCase
                     restore_error_handler();
                     error_reporting($level);
                 }
+                return;
+            case 'odd texts':
+                // A refusal keeps its status and a redirect is followed, whatever becomes of their text.
+                $at = fn (string $path, int $limit) => self::h(
+                    $client(self::listener('odd') . $path, ['connect' => $limit, 'idle' => $limit]), $read);
+                $held = ['why' => 'held'];
+                $says = function (string $of, mixed $h, mixed $body): void {
+                    $err = self::refused(fn () => $h->bytes());
+                    $this->assertSame(['request_status', 403, $body],
+                        [$err->sdk_code, $err->status, $err->result['body'] ?? null], $of . ': ' . $err->getMessage());
+                };
+                foreach (['/open' => $held, '/cut' => $held, '/coded' => $held, '/false' => null] as $path => $body) {
+                    $says($path, $at($path, 1000), $body);
+                }
+                $breaks = (function (): \Generator {
+                    yield '{"why":"held"}';
+                    throw new \RuntimeException('cut');
+                })();
+                $fetch = fn () => [self::answer(403, ['content-type' => 'application/json'], $breaks), null];
+                $says('a supplied fetch', self::h(self::via($fetch), $read), $held);
+                $began = microtime(true);
+                $this->assertSame('FILE', $at('/moved', 20000)->bytes());
+                $this->assertLessThan(10, microtime(true) - $began);
                 return;
             case 'H23 slow reader':
                 $took = 0;

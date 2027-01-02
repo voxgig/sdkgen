@@ -376,6 +376,28 @@ sub answer {
     }
     return;
   }
+  # Answers by the first part of the path, a file of the type that the case names. What
+  # states no length has no end either: its connection stays open as long as the caller's.
+  if ('odd' eq $fault) {
+    my $say = sub {
+      my ($status, $kind, $text) = @_;
+      return "HTTP/1.1 $status\r\nConnection: close\r\nContent-Type: $kind\r\n\r\n$text";
+    };
+    my $coded = sub { $say->('403 Forbidden',
+      "application/json\r\nContent-Encoding: gzip\r\nContent-Length: " . length($_[0]), $_[0]) };
+    my $why = '{"why":"held"}';
+    IO::Compress::Gzip::gzip(\$why => \my $zipped);
+    my %says = (
+      open => $say->('403 Forbidden', 'application/json', $why), coded => $coded->($zipped),
+      cut => $say->('403 Forbidden', "application/json\r\nContent-Length: 99", $why),
+      false => $coded->($why), moved => $say->('302 Found', "application/json\r\nLocation: /file", $why),
+      file => $say->('200 OK', "$name\r\nContent-Length: 4", 'FILE'),
+    );
+    my $kind = (split m{/}, $target)[1];
+    syswrite($conn, $says{$kind});
+    1 while 'cut' ne $kind && sysread($conn, my $buf, 65536);
+    return;
+  }
   # Reads bit by bit, and says so at the first of them.
   if ('slowly' eq $fault) {
     my $size = 0;
@@ -3123,6 +3145,31 @@ sub transport_cases {
         is(sha('sha-256', slurp("$dir/resumed.bin")), sha('sha-256', $whole), 'the whole file');
       });
     }
+
+    $add->('a refusal keeps its status and a redirect is followed, whatever becomes of their text', sub {
+      set_fault('odd', $media);
+      my $reads = sub {
+        my ($path, $limit) = @_;
+        return (handle(client("$BASE$path", { connect => $limit, idle => $limit }), $read))[1]->bytes;
+      };
+      my $held = { why => 'held' };
+      my $says = sub {
+        my ($of, $run, $body) = @_;
+        my $err = refused($run);
+        is_deeply([code_of($err), $err->{status}, $err->{result}{body}], ['request_status', 403, $body], "$of: $err");
+      };
+      for my $is (['/open', $held], ['/cut', $held], ['/coded', $held], ['/false', undef]) {
+        my ($path, $body) = @$is;
+        $says->($path, sub { $reads->($path, 1000) }, $body);
+      }
+      my $pulls = 0;
+      my $fetch = sub { return (reply(403, { 'content-type' => 'application/json' },
+        sub { $pulls++ ? die("cut\n") : '{"why":"held"}' }), undef) };
+      $says->('a supplied fetch', sub { (handle(via($fetch), $read))[1]->bytes }, $held);
+      my $began = Time::HiRes::time();
+      is($reads->('/moved', 20000), 'FILE', 'the redirect is followed');
+      ok(Time::HiRes::time() - $began < 10, 'at once');
+    });
 
     $add->('H28: a suffix range is answered whole, or refused', sub {
       my (undef, $short) = scripted(sub { reply(206, $typed->('content-range' => 'bytes 998-999/1000',

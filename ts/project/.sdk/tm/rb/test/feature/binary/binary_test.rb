@@ -3278,6 +3278,48 @@ class ProjectNameBinaryTransportTest < Minitest::Test
       end
     end
 
+    add("a refusal keeps its status and a redirect is followed, whatever becomes of their text") do |t|
+      why = '{"why":"held"}'
+      say = lambda do |status, kind, text|
+        "HTTP/1.1 #{status}\r\nconnection: close\r\ncontent-type: #{kind}\r\n\r\n".b + text.b
+      end
+      coded = lambda do |text|
+        say.call("403 Forbidden",
+          "application/json\r\ncontent-encoding: gzip\r\ncontent-length: #{text.bytesize}", text)
+      end
+      # What states no length has no end either.
+      says = {
+        "open" => say.call("403 Forbidden", "application/json", why), "coded" => coded.call(Zlib.gzip(why)),
+        "cut" => say.call("403 Forbidden", "application/json\r\ncontent-length: 99", why),
+        "false" => coded.call(why), "moved" => say.call("302 Found", "application/json\r\nlocation: /file", why),
+        "file" => say.call("200 OK", "#{H::MEDIA}\r\ncontent-length: 4", "FILE"),
+      }
+      odd = Listener.new do |s, head, _asked|
+        kind = head[%r{\A\S+ /(\w+)}, 1]
+        s.write(says.fetch(kind))
+        s.read unless kind == "cut"
+      end
+      reads = lambda do |path, limit|
+        H.handle(client(odd.base + path, { "connect" => limit, "idle" => limit }, H::ONCE), READ).bytes
+      end
+      begin
+        held = { "why" => "held" }
+        { "/open" => held, "/cut" => held, "/coded" => held, "/false" => nil }.each do |path, body|
+          err = H.refused { reads.call(path, 1000) }
+          t.assert ["request_status", 403, body] == [err.code, err.status, err.result["body"]], "#{path}: #{err.inspect}"
+        end
+        breaks = Enumerator.new { |y| y << why && raise("cut") }
+        fetch = ->(_url, _def) { [H.answer(403, { "content-type" => "application/json" }, breaks), nil] }
+        err = H.refused { H.handle(H.via(fetch, {}, {}, H::ONCE), READ).bytes }
+        t.assert_equal ["request_status", 403, held], [err.code, err.status, err.result["body"]]
+        began = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        t.assert_equal "FILE", reads.call("/moved", 20_000)
+        t.assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - began, :<, 10
+      ensure
+        odd.close
+      end
+    end
+
     add("H28: a suffix range is answered whole, or refused") do |t|
       _, short = H.scripted do
         H.answer(206, H.typed("content-range" => "bytes 998-999/1000", "content-length" => "2"), FILE.byteslice(0, 2))

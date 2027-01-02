@@ -801,15 +801,17 @@ def _default_http_fetch(fullurl: str, fetchdef: dict[str, Any],
         return None, ctx.make_error("fetch_tls", untrusted)
 
     # A raw success body is left unread: the raw codec reads it to maxBuffer.
-    # An error answer to a file point is read to _ERROR_BODY_MAX. What a link's
-    # URL answers is the file transfer's to read, whatever its status.
+    # An error answer to a file point is read to _ERROR_BODY_MAX. What a file
+    # transfer is refused with is its own to read, and so is all that a link's URL
+    # answers: the status stands, whatever ends the wait for the text.
     point = getattr(ctx, "point", None)
-    leg = ctx is not None and (transfer_of(ctx, fetchdef) or {}).get("leg") is True
+    transfer = None if ctx is None else transfer_of(ctx, fetchdef)
+    leg = (transfer or {}).get("leg") is True
     stream = leg or (ctx is not None and "raw" == vs.getpath(point, "response.kind"))
     bound = _ERROR_BODY_MAX if ctx is not None and vs.getpath(point, "response.binary") is True else None
 
     def unread(resp: http.client.HTTPResponse) -> bool:
-        if leg:
+        if leg or transfer is not None and bound is not None and 400 <= resp.status:
             return 0 != resp.length
         return resp.status < 400 if stream else \
             ctx is not None and point is not None and event_answer(ctx, resp.status, _headers_of(resp))

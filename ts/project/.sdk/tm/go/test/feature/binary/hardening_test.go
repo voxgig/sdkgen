@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -22,6 +23,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	sdk "GOMODULE"
@@ -1433,6 +1435,56 @@ func floodListener(t *testing.T, media string) string {
 	return server.URL
 }
 
+// A listener that answers by the first part of the path. What states no length has
+// no end either: its connection stays open for as long as the caller's does.
+func oddListener(t *testing.T, media string) string {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if nil != err {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	why, zipped := `{"why":"held"}`, bytes.Buffer{}
+	zw := gzip.NewWriter(&zipped)
+	zw.Write([]byte(why))
+	zw.Close()
+	say := func(status string, media string, text string) string {
+		return "HTTP/1.1 " + status + "\r\nconnection: close\r\ncontent-type: " + media + "\r\n\r\n" + text
+	}
+	coded := func(text string) string {
+		return say("403 Forbidden", "application/json\r\ncontent-encoding: gzip\r\ncontent-length: "+
+			strconv.Itoa(len(text)), text)
+	}
+	says := map[string]string{
+		"open":  say("403 Forbidden", "application/json", why),
+		"cut":   say("403 Forbidden", "application/json\r\ncontent-length: 99", why),
+		"coded": coded(zipped.String()),
+		"false": coded(why),
+		"moved": say("302 Found", "application/json\r\nlocation: /file", why),
+		"file":  say("200 OK", media+"\r\ncontent-length: 4", "FILE"),
+	}
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if nil != err {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				asked, err := http.ReadRequest(bufio.NewReader(conn))
+				if nil != err {
+					return
+				}
+				kind := strings.Split(asked.URL.Path, "/")[1]
+				io.WriteString(conn, says[kind])
+				if "cut" != kind {
+					io.Copy(io.Discard, conn)
+				}
+			}(conn)
+		}
+	}()
+	return "http://" + ln.Addr().String()
+}
+
 // A listener that answers an upload unread, and closes: 200 below /done, else 413.
 func unreadListener(t *testing.T) string {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -1581,6 +1633,33 @@ func transportCases(reads []slot, writes []slot, multiparts []slot) []kase {
 				mustEqualFile(t, file, whole())
 			})
 		}
+
+		add("a refusal keeps its status and a redirect is followed, whatever becomes of their text", func(t *testing.T) {
+			base := oddListener(t, media)
+			says := func(of string, client *sdk.ProjectNameSDK, body any) {
+				_, h := handleOf(t, client, read)
+				_, err := h.Bytes(bg(), nil, nil)
+				perr := refused(t, err, "request_status").(*sdk.ProjectNameError)
+				result, _ := perr.Result.(map[string]any)
+				text, _ := result["body"].(map[string]any)
+				if 403 != perr.Status || body != text["why"] {
+					t.Fatalf("%s: %d %v", of, perr.Status, result["body"])
+				}
+			}
+			for path, body := range map[string]any{"/open": "held", "/cut": "held", "/coded": "held", "/false": nil} {
+				says(path, newClient(t, base+path, map[string]any{"connect": 1000, "idle": 1000}, nil), body)
+			}
+			says("a supplied fetch", via(t, scripted(func(string, map[string]any, int) (map[string]any, error) {
+				return answer(403, map[string]string{"content-type": "application/json"}, io.MultiReader(
+					strings.NewReader(`{"why":"held"}`), iotest.ErrReader(errors.New("cut")))), nil
+			}), nil, nil), "held")
+			began := time.Now()
+			_, h := handleOf(t, newClient(t, base+"/moved", map[string]any{"connect": 20000, "idle": 20000}, nil), read)
+			got, err := h.Bytes(bg(), nil, nil)
+			if nil != err || "FILE" != string(got) || 10*time.Second < time.Since(began) {
+				t.Fatalf("%q after %v: %v", got, time.Since(began), err)
+			}
+		})
 
 		add("H28: a suffix range is answered whole, or refused", func(t *testing.T) {
 			short := scripted(func(string, map[string]any, int) (map[string]any, error) {

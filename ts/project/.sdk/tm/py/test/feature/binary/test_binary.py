@@ -3025,6 +3025,61 @@ def _transport_cases(early_base, flood_base):
                 with open(file, "rb") as f:
                     assert _sha("sha-256", f.read()) == _sha("sha-256", _whole())
 
+        @add("a refusal keeps its status and a redirect is followed, whatever becomes of their text")
+        def _():
+            import gzip
+            import socket
+            import time
+            why = b'{"why":"held"}'
+
+            def say(status, kind, text):
+                return ("HTTP/1.1 " + status + "\r\nconnection: close\r\ncontent-type: " + kind +
+                        "\r\n\r\n").encode("latin-1") + text
+
+            def coded(text):
+                return say("403 Forbidden", "application/json\r\ncontent-encoding: gzip\r\ncontent-length: " +
+                           str(len(text)), text)
+            # What states no length has no end either.
+            says = {"open": say("403 Forbidden", "application/json", why), "coded": coded(gzip.compress(why)),
+                    "cut": say("403 Forbidden", "application/json\r\ncontent-length: 99", why), "false": coded(why),
+                    "moved": say("302 Found", "application/json\r\nlocation: /file", why),
+                    "file": say("200 OK", media + "\r\ncontent-length: 4", b"FILE")}
+
+            def serve(conn):
+                with conn:
+                    kind = conn.recv(65536).split(b"/")[1].split(b" ")[0].decode("latin-1")
+                    conn.sendall(says[kind])
+                    while "cut" != kind and conn.recv(65536):
+                        pass
+
+            def listen(server):
+                while True:
+                    try:
+                        conn, _addr = server.accept()
+                    except OSError:
+                        return
+                    threading.Thread(target=serve, args=(conn,), daemon=True).start()
+            with socket.create_server(("127.0.0.1", 0)) as server:
+                threading.Thread(target=listen, args=(server,), daemon=True).start()
+                base = "http://127.0.0.1:" + str(server.getsockname()[1])
+                for own in _transports():
+                    held = {"why": "held"}
+                    for path, body in (("/open", held), ("/cut", held), ("/coded", held), ("/false", None)):
+                        sdk = _client(base + path, {"connect": 1000, "idle": 1000}, own)
+                        err = _refused(lambda: _handle(sdk, read)[1].bytes(), "request_status")
+                        assert (403, body) == (err.status, err.result["body"]), (path, own)
+
+                    def breaks():
+                        yield why
+                        raise OSError("cut")
+                    sdk = _via(_Scripted(lambda *_: _answer(403, {"content-type": "application/json"}, breaks())))
+                    err = _refused(lambda: _handle(sdk, read)[1].bytes(), "request_status")
+                    assert (403, held) == (err.status, err.result["body"])
+                    began = time.monotonic()
+                    sdk = _client(base + "/moved", {"connect": 20000, "idle": 20000}, own)
+                    assert b"FILE" == _handle(sdk, read)[1].bytes()
+                    assert time.monotonic() - began < 10, time.monotonic() - began
+
         @add("H28: a suffix range is answered whole, or refused")
         def _():
             s = _Scripted(lambda u, d, n: _answer(206, typed({"content-range": "bytes 998-999/1000",

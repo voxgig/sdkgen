@@ -101,6 +101,29 @@ while true do
       conn:close()
       goto next
     end
+    -- Answers by the first part of the path, a file of the type that the case names. What
+    -- states no length has no end either: its connection stays open.
+    if fault == "odd" then
+      local function say(status, kind, text)
+        return "HTTP/1.1 " .. status .. "\r\nconnection: close\r\ncontent-type: " .. kind .. "\r\n\r\n" .. text
+      end
+      local function coded(text)
+        return say("403 Forbidden", "application/json\r\ncontent-encoding: gzip\r\ncontent-length: " .. #text, text)
+      end
+      local why = '{"why":"held"}'
+      -- The same words in gzip.
+      local zipped = ("1f8b08000000000002ffab562acfa854b252ca48cd4951aa05004c6622f50e000000")
+        :gsub("%x%x", function(h) return string.char(tonumber(h, 16)) end)
+      local kind = line:match("^%S+ /(%w+)")
+      conn:send(({
+        open = say("403 Forbidden", "application/json", why), coded = coded(zipped), ["false"] = coded(why),
+        cut = say("403 Forbidden", "application/json\r\ncontent-length: 99", why),
+        moved = say("302 Found", "application/json\r\nlocation: /file", why),
+        file = say("200 OK", name .. "\r\ncontent-length: 4", "FILE"),
+      })[kind])
+      if kind == "cut" then conn:close() else stalled[#stalled + 1] = conn end
+      goto next
+    end
     -- Reads bit by bit, and says so at the first of them.
     if fault == "slowly" then
       local size, err = 0, nil
@@ -2971,6 +2994,35 @@ local function transport_cases(listener)
         end)
       end
     end
+
+    add("a refusal keeps its status and a redirect is followed, whatever becomes of their text", function()
+      local socket = require("socket")
+      set_fault("odd", media)
+      local function reads(path, limit)
+        local _, h = handle(client(listener .. path, { connect = limit, idle = limit }), read)
+        return h:bytes()
+      end
+      local function says(of, run, why)
+        local err = refused(run)
+        local body = type(err) == "table" and err.result and err.result.body
+        assert.are.same({ "request_status", 403, why },
+          { code_of(err), err.status, type(body) == "table" and body.why or nil }, of .. ": " .. msg_of(err))
+      end
+      for _, case in ipairs({ { "/open", "held" }, { "/cut", "held" }, { "/coded", "held" }, { "/false", nil } }) do
+        says(case[1], function() return reads(case[1], 1000) end, case[2])
+      end
+      local pulls = 0
+      local _, supplied = handle(via(function()
+        return reply(403, { ["content-type"] = "application/json" }, function()
+          pulls = pulls + 1
+          return pulls == 1 and '{"why":"held"}' or error("cut")
+        end)
+      end), read)
+      says("a supplied fetch", function() return supplied:bytes() end, "held")
+      local began = socket.gettime()
+      assert.are.equal("FILE", (reads("/moved", 20000)))
+      assert.is_true(socket.gettime() - began < 10, "after " .. socket.gettime() - began)
+    end)
 
     add("H28: a suffix range is answered whole, or refused", function()
       local _, short = scripted(function() return reply(206, typed({ ["content-range"] = "bytes 998-999/1000",

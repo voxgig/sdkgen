@@ -380,18 +380,13 @@ def bounded_text(response: Any, limit: int) -> str:
     source = response.stream if getattr(response, "stream", None) is not None else response.body
     data = b""
     try:
-        if isinstance(source, str):
-            data = source.encode("utf-8")[:limit]
-        elif isinstance(source, (bytes, bytearray)):
-            data = bytes(source[:limit])
-        elif callable(getattr(source, "read", None)):
-            while len(data) < limit:
-                chunk = source.read(limit - len(data))
-                if not chunk:
-                    break
-                data += chunk if isinstance(chunk, bytes) else str(chunk).encode("utf-8")
+        whole = source is None or isinstance(source, str) or is_bytes(source)
+        for chunk in [source or b""] if whole else _chunks(source):
+            data += to_bytes(chunk)
+            if limit <= len(data):
+                break
     except Exception:
         pass
     finally:
         let_go(getattr(response, "stream", None), getattr(response, "body", None))
-    return data.decode("utf-8", errors="replace")
+    return data[:limit].decode("utf-8", errors="replace")
