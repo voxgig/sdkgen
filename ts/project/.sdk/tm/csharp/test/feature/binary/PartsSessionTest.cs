@@ -277,7 +277,7 @@ public class PartsSessionTest
                 var held = LinkFar.HeldBy(() => up.Send(source));
                 Assert.Equal(s.Flow(16), s.Roles());
                 Assert.Equal((from, whole), (from, s.Parts.Last().Sum()));
-                Assert.True(held < (buffer < s.Part ? s.Part / 2 : s.Part * 2), from + " held " + held);
+                Assert.True(held < (buffer < s.Part ? 8 << 20 : 24 << 20), from + " held " + held);
             }
         }
         File.Delete(path);
