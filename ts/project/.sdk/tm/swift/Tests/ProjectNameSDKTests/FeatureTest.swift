@@ -50,18 +50,20 @@ final class FhLetGo: @unchecked Sendable {
 
   func held(_ status: Int) -> Value {
     let res = Fh.response(status, mapv(("ok", .bool(status < 400))), nil)
-    let cancel: () -> Void = {
-      self.lock.lock()
-      self.n += 1
-      self.lock.unlock()
-    }
+    let cancel: () -> Void = { self.letGo() }
     res.asMap!.entries["cancel"] = .nat(cancel)
     return res
   }
 
-  // Waits a second at most for a let-go another thread owes.
-  func settle() -> Int {
-    for _ in 0..<200 where 0 == count {
+  func letGo() {
+    lock.lock()
+    n += 1
+    lock.unlock()
+  }
+
+  // Waits some seconds at most for a let-go another thread owes.
+  func settle(_ seconds: Int = 1) -> Int {
+    for _ in 0..<(200 * seconds) where 0 == count {
       Thread.sleep(forTimeInterval: 0.005)
     }
     return count
@@ -702,6 +704,37 @@ final class FeatureTimeoutTest: XCTestCase {
       defer { lock.unlock() }
       return done
     }
+  }
+
+  // What runs beneath a deadline ends with it: its request, whose connection the
+  // far end then loses, and a retry, which would ask again for a call that has
+  // its answer.
+  func testADeadlineEndsTheRequestAndTheRetryBeneathIt() {
+    if Fh.skipWithout("timeout", "retry") { return }
+    let (fd, base) = SdkRunner.listener()
+    let gone = FhLetGo()
+    let asked = FhLetGo()
+    Thread.detachNewThread {
+      while true {
+        let conn = accept(fd, nil, nil)
+        if conn < 0 { return }
+        asked.letGo()
+        var one: UInt8 = 0
+        while 0 < recv(conn, &one, 1, 0) {}
+        close(conn)
+        gone.letGo()
+      }
+    }
+    let server: FetcherFunc = { ctx, _, def in try defaultHttpFetch(base + "/mute", def, ctx) }
+    let h = Fh.make(server, (RetryFeature(), vm(("minDelay", .int(1)), ("jitter", .bool(false)))),
+      (TimeoutFeature(), vm(("ms", .int(300)))))
+    let res = h.op(FhOpSpec(op: "load"))
+    XCTAssertEqual(Fh.errCode(res.err), "timeout")
+    XCTAssertEqual(1, gone.settle(20), "the far end still holds the connection")
+    Thread.sleep(forTimeInterval: 0.2)
+    XCTAssertEqual(1, asked.count)
+    shutdown(fd, Int32(SHUT_RDWR))
+    close(fd)
   }
 
   // An answer no one waits for any more is let go, now or when it lands: one

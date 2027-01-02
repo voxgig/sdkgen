@@ -1,8 +1,8 @@
 // Per-request timeout. Wraps the active transport and bounds each attempt, its
 // answer's body included, by a deadline; if that passes first, the request
-// resolves to a `timeout` error instead of hanging. The inner transport is
-// left to finish on its own thread and its own copy of the call, and the
-// answer it still delivers is let go.
+// resolves to a `timeout` error instead of hanging. The inner transport works
+// on its own thread and its own copy of the call; past the deadline its signal
+// is cancelled, and an answer that still comes is let go.
 
 using ProjectNameSdk.Util;
 
@@ -66,7 +66,10 @@ public class TimeoutFeature : BaseFeature
         var start = now();
         long arrived = long.MaxValue;
         var apart = new Apart(ctx, fetchdef);
+        var signal = FSignal(fetchdef);
         var lapse = new CancellationTokenSource();
+        using var follows = signal.Register(lapse.Cancel);
+        apart.Fetchdef["signal"] = lapse.Token;
         var task = SdkUtility.OnThread(() =>
         {
             try
@@ -80,14 +83,19 @@ public class TimeoutFeature : BaseFeature
         });
 
         var remaining = (int)Math.Clamp(ms - (now() - start), 0L, int.MaxValue);
-        var aborted = false;
         try
         {
-            Task.WaitAny(new Task[] { task }, remaining, FSignal(fetchdef));
+            Task.WaitAny(new Task[] { task }, remaining, signal);
         }
         catch (OperationCanceledException)
         {
-            aborted = !task.IsCompleted;
+            // The signal is asked below.
+        }
+        // The signal ends the body too, whose text may then look whole.
+        if (signal.IsCancellationRequested)
+        {
+            Abandon(task, lapse);
+            throw ctx.MakeError("request_aborted", "request aborted");
         }
         if (task.IsCompleted && Interlocked.Read(ref arrived) - start <= ms)
         {
@@ -97,7 +105,7 @@ public class TimeoutFeature : BaseFeature
         }
 
         Abandon(task, lapse);
-        throw aborted ? ctx.MakeError("request_aborted", "request aborted") : TimedOut(ctx, ms);
+        throw TimedOut(ctx, ms);
     }
 
     // An answer no one waits for any more is let go: now, while its body is
