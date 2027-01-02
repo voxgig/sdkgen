@@ -292,6 +292,14 @@ function removeTree(path: string): void {
 }
 
 
+// The launcher's own tests run a POSIX script as the program that it is.
+function program(dir: string, script: string): string {
+  const file = Path.join(dir, 'program-' + Fs.readdirSync(dir).length)
+  Fs.writeFileSync(file, '#!/bin/sh\n' + script + '\n', { mode: 0o755 })
+  return file
+}
+
+
 function run(
   cmd: string, args: string[], cwd: string, env?: NodeJS.ProcessEnv,
   timeoutMs: number = RUN_TIMEOUT_MS,
@@ -707,6 +715,12 @@ function pick(
 
 describe('run', () => {
 
+  let tmp = ''
+
+  before(() => { tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-run-')) })
+  after(() => removeTree(tmp))
+
+
   test('reports a kill from outside as that signal, not as a timeout',
     { skip: 'win32' === process.platform && 'a kill from outside needs POSIX signals' }, () => {
       // The child's own child kills it, as the OOM killer would.
@@ -728,6 +742,7 @@ describe('run', () => {
 
 
   const posix = { skip: !GROUPED && 'process groups are POSIX' }
+  const WAITS = 'sleep 30 & echo started $!; wait'
   const started = (out: string) => Number(/started (\d+)/.exec(out)?.[1] ?? 0)
 
   // A zombie still answers a signal: it is gone once its new parent reaps it.
@@ -761,7 +776,7 @@ describe('run', () => {
   }
 
   test('stops what its command started when the command outlives its timeout', posix, async () => {
-    const ran = run('/bin/sh', ['-c', 'sleep 30 & echo started $!; wait'], process.cwd(), undefined, 1000)
+    const ran = run(program(tmp, WAITS), [], tmp, undefined, 1000)
     const pid = started(ran.out)
     try {
       strictEqual(ran.timedOut, true, ran.out)
@@ -775,7 +790,7 @@ describe('run', () => {
 
   test('ends soon after its command where a program that it left holds the output', posix, async () => {
     const begun = Date.now()
-    const ran = run('/bin/sh', ['-c', 'sleep 30 & echo started $!; exit 3'], process.cwd())
+    const ran = run(program(tmp, 'sleep 30 & echo started $!; exit 3'), [], tmp)
     const pid = started(ran.out)
     try {
       deepStrictEqual([ran.ok, ran.timedOut], [false, false], ran.out)
@@ -788,7 +803,7 @@ describe('run', () => {
   })
 
   test('off CI, stops what its command left running when it exits', posix, async () => {
-    const ran = run('/bin/sh', ['-c', 'sleep 30 >/dev/null 2>&1 & echo started $!'], process.cwd())
+    const ran = run(program(tmp, 'sleep 30 >/dev/null 2>&1 & echo started $!'), [], tmp)
     const pid = started(ran.out)
     try {
       strictEqual(ran.ok, true, ran.out)
@@ -802,7 +817,7 @@ describe('run', () => {
 
   test('passes a signal on to all its command started, and ends by it', posix, async () => {
     const child = spawn(process.execPath,
-      [CHILDGROUP, '60000', '0', '/bin/sh', '-c', 'sleep 30 & echo started $!; wait'],
+      [CHILDGROUP, '60000', '0', program(tmp, WAITS)],
       { stdio: ['ignore', 'pipe', 'pipe', 'ignore'] })
     let out = ''
     const ended = new Promise<string | null>((resolve) => child.on('close', (_code, signal) => resolve(signal)))
@@ -823,7 +838,7 @@ describe('run', () => {
 
   test('stops what its command started when the test process ends', posix, async () => {
     const parent = 'require("node:child_process").spawn(process.execPath, ' +
-      JSON.stringify([CHILDGROUP, '60000', '0', '/bin/sh', '-c', 'sleep 30 & echo started $!; wait']) +
+      JSON.stringify([CHILDGROUP, '60000', '0', program(tmp, WAITS)]) +
       ', { stdio: ["ignore", "inherit", "inherit", "ignore"] }); setTimeout(() => process.exit(0), 500)'
     const ran = spawnSync(process.execPath, ['-e', parent], { encoding: 'utf8', timeout: 20000 })
     const pid = started(ran.stdout)
@@ -944,11 +959,11 @@ describe('runWatched classifies a run as run() does', () => {
     }
 
     for (const script of ['sleep 20 & echo started $!; wait', 'sleep 20 & echo started $!']) {
-      const args = ['-c', script]
+      const file = program(tmp, script)
       const start = Date.now()
-      const watched = await runWatched('/bin/sh', args, tmp, 'started', undefined, 1000)
+      const watched = await runWatched(file, [], tmp, 'started', undefined, 1000)
       const took = Date.now() - start
-      const ran = run('/bin/sh', args, tmp, undefined, 1000)
+      const ran = run(file, [], tmp, undefined, 1000)
       reap(watched.out + ran.out)
 
       ok(took < 5000, script + ': returned ' + took + 'ms after its start, past its 1000ms timeout')
