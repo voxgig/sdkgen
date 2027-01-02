@@ -52,10 +52,11 @@ from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.utility.clean import clean_add_sensitive
 from projectname_sdk.utility.codec import CODEC
 from projectname_sdk.utility.fetcher import _request_data, _request_headers
-from projectname_sdk.utility.media import request_body
+from projectname_sdk.utility.media import request_body, retry_after_ms
 from projectname_sdk.utility.option import DERIVED, OPTION, feature_option, option
 from projectname_sdk.utility.plain import header_text, plain, record
 from projectname_sdk.utility.result_body import read_text
+from projectname_sdk.utility.transfer import content_range, header_integer
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
 from test.feature_harness import LetGo, held, make_response
@@ -1988,6 +1989,20 @@ ANSWERS = {
     "http-failure-body": ({"status": 500, "body": "x"}, _no_json, (False, None, "request_status"),
                           (False, None, "request_status"), 4, 4),
 }
+
+
+class TestANumberOfThousandsOfDigits:
+    # int() raises ValueError for a text of more than 4,300 digits, and a header can hold one.
+    MOST = "9" * 5000
+
+    def test_an_answer_that_states_one_is_read_as_one_that_states_too_large_a_number(self):
+        assert float("inf") == retry_after_ms(self.MOST, 0)
+        assert 5000 == retry_after_ms("0" * 5000 + "5", 0)
+        for name in ("content-length", "upload-offset"):
+            assert (None, True) == header_integer({name: self.MOST}, name)
+        assert (5, False) == header_integer({"content-length": "0" * 5000 + "5"}, "content-length")
+        for text in ("bytes 0-%s/*", "bytes 0-1/%s", "bytes %s-1/2"):
+            assert content_range(text % self.MOST) is None
 
 
 # A transport may answer with its json alone, as the README's does.

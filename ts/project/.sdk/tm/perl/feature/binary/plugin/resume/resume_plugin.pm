@@ -24,7 +24,8 @@ my $ATTEMPTS = 5;
 # Failures another attempt cannot mend.
 my %FINAL = map { ($_ => 1) } qw(binary_truncated binary_too_large binary_digest_mismatch
   binary_type_unexpected binary_changed binary_range_ignored binary_resume_invalid
-  binary_path_refused binary_exists request_aborted);
+  binary_path_refused binary_exists request_aborted request_status
+  binary_link_refused binary_link_missing binary_link_expired binary_link_failed);
 
 my $CANONICAL = JSON::PP->new->canonical->allow_nonref->allow_blessed->convert_blessed;
 
@@ -68,10 +69,15 @@ sub _invalid {
   return $ctx->make_error('binary_resume_invalid', "The resume token does not fit this download: $why.");
 }
 
-# A match as one text. A number that was sent may since read as a string.
-sub _sorted {
-  my ($match) = @_;
-  return $CANONICAL->encode({ map { ($_ => ref $match->{$_} ? $match->{$_} : '' . ($match->{$_} // '')) } keys %$match });
+# A link signed anew names its file by another query. The token an error
+# carries holds the masked text of its URL.
+sub _same_link {
+  my ($ctx, $held, $url) = @_;
+  return defined $held || defined $url ? 0 : 1 unless defined $held && defined $url;
+  return 1 if $held eq $url || $held eq $ctx->{utility}{clean}->($ctx, $url);
+  my ($from, $to) = map { ProjectNameUtilities::parse_url($_) } $held, $url;
+  return $from && $to && $from->{path} eq $to->{path}
+    && ProjectNameUtilities::_url_origin($from) eq ProjectNameUtilities::_url_origin($to) ? 1 : 0;
 }
 
 # A token the caller kept, checked against the call that would use it.
@@ -82,11 +88,9 @@ sub check {
   die _invalid($ctx, 'it is for another entity or slot')
     unless defined $token->{entity} && !ref $token->{entity} && $token->{entity} eq ($call->{entity} // '')
       && defined $token->{slot} && !ref $token->{slot} && $token->{slot} eq ($call->{slot} // '');
-  # The token an error carries is a cleaned copy, its match too.
-  my $match = $call->{match} // {};
-  my @matches = map { _sorted($_) } $match, $ctx->{utility}{clean}->($ctx, $match);
   die _invalid($ctx, 'it is for another record')
-    unless 'HASH' eq ref($token->{match} // {}) && grep { $_ eq _sorted($token->{match} // {}) } @matches;
+    unless ProjectNameUtilities::same_match($ctx, $token->{match}, $call->{match});
+  die _invalid($ctx, 'it is for a file at another link') unless _same_link($ctx, $token->{url}, $call->{url});
   die _invalid($ctx, 'it holds no strong validator') unless strong($token->{etag});
   my ($offset, $size) = ($token->{offset}, $token->{size});
   die _invalid($ctx, 'its offset is not within its size')
@@ -131,7 +135,7 @@ sub receive {
   my $offset = 0;
   # A continuation's own digest: of its part, never of the file.
   my $part;
-  my $entity = $ctx->{entity};
+  my $owner = $transfer->{owner} || $ctx->{entity};
 
   # An answer is let go once, whoever asks for it first.
   my @gone;
@@ -154,16 +158,21 @@ sub receive {
     if ($keep) {
       $out->{keep}->();
       my $token = {
-        'binary$' => 'resume', entity => $entity->get_name, match => _plain($entity->match_get // {}),
+        'binary$' => 'resume', entity => $owner->get_name, match => _plain($owner->match_get // {}),
         slot => $transfer->{slot}, part => $out->{part}, offset => $offset, size => $total,
         etag => $etag, sha256 => $out->{sha256}->(),
       };
-      $feature->_keep_token($entity, $transfer->{slot}, $token);
+      my $url = ProjectNameBinaryFeature::_url_of($owner);
+      if (defined $url) {
+        $token->{url} = $url;
+        $ctx->{utility}{clean_add}->($ctx, $_) for ProjectNameUtilities::capability_forms($ctx, $url);
+      }
+      $feature->_keep_token($owner, $transfer->{slot}, $token);
       $err->{resume} = _plain($token) if Scalar::Util::blessed($err) && Scalar::Util::reftype($err) eq 'HASH';
     }
     else {
       $out->{abort}->();
-      $feature->_drop_token($entity, $transfer->{slot}, $out->{part});
+      $feature->_drop_token($owner, $transfer->{slot}, $out->{part});
     }
     die $err;
   };
@@ -195,7 +204,7 @@ sub receive {
       $offset = $from->{offset};
       $total = $from->{size};
       $digest = $expect->{coded} ? undef
-        : $env->{offered_digest}->($header->($res->{headers}, 'repr-digest'));
+        : $transfer->{digest} // $env->{offered_digest}->($header->($res->{headers}, 'repr-digest'));
       $fail->($ctx->make_error('binary_digest_mismatch', "The server's $digest->{algorithm} digest "
         . 'is not a base64 value.')) if $digest && $digest->{invalid};
       $digest = undef unless $digests;
@@ -283,19 +292,29 @@ sub receive {
       || !$FINAL{ _code($err) }) && !ProjectNameHelpers::cancelled($signal) ? 1 : 0;
   };
 
-  # The rest of the file asked again, from what is verified so far.
+  # The rest of the file asked again, from what is verified so far: by its
+  # link where it has one.
   my $again = sub {
+    my $range = "bytes=$offset-" . (defined $total ? $total - 1 : '');
+    if (ref $transfer->{again} eq 'CODE') {
+      my $answer = eval { $transfer->{again}->($ctx, { range => $range, 'if-range' => $etag }) };
+      return $answer // $@;
+    }
     my $step = $ctx->{spec} ? $ctx->{spec}{step} : undef;
     my ($def, $err) = $ctx->{utility}{make_fetch_def}->($ctx);
     $ctx->{spec}{step} = $step if $ctx->{spec};
     return $err if $err;
     my $was = ref $def->{headers} eq 'HASH' ? $def->{headers} : {};
     my %headers = map { ($_ => $was->{$_}) } grep { 'range' ne lc $_ && 'if-range' ne lc $_ } keys %$was;
-    $headers{range} = "bytes=$offset-" . (defined $total ? $total - 1 : '');
+    $headers{range} = $range;
     $headers{'if-range'} = $etag;
     $def->{headers} = \%headers;
     my ($got, $gerr);
-    my $ok = eval { ($got, $gerr) = $ctx->{utility}{fetcher}->($ctx, $def->{url}, $def); 1 };
+    my $ok = eval {
+      ($got, $gerr) = $feature->_ready($ctx, $transfer, $def->{method},
+        sub { $ctx->{utility}{fetcher}->($ctx, $def->{url}, $def) });
+      1;
+    };
     return $@ // 'request failed' unless $ok;
     if (defined $gerr) {
       ProjectNameUtilities::cancel_body($got);
@@ -305,16 +324,16 @@ sub receive {
       : 'no response';
   };
 
-  my $attempt = 1;
+  my $attempt = 1 + ($transfer->{attempt} || 0);
   $transfer->{attempt} = $attempt;
   for (my $failure = $drain->(); defined $failure; $failure = $drain->()) {
     $fail->($failure) if !$resumable->($failure) || 0 == $offset || !strong($etag)
       || $attempts <= $attempt;
 
     while (1) {
-      $attempt += 1;
-      $transfer->{attempt} = $attempt;
+      $transfer->{attempt} = 1 + $attempt;
       my $next = $again->();
+      $attempt = $transfer->{attempt};
       unless (Scalar::Util::blessed($next) && $next->isa('ProjectNameResponse')) {
         $fail->($next) if $attempts <= $attempt || !$resumable->($next);
         next;
@@ -327,7 +346,7 @@ sub receive {
           . 'other than the rest of the file.')) unless defined $end;
         $total = $end;
         $transfer->{total} = $total;
-        eval { ProjectNameUtilities::answered_file($ctx, $next->{headers}, $identity); 1 }
+        eval { ProjectNameUtilities::answered_file($ctx, $next->{headers}, $identity, $transfer->{media}); 1 }
           or $fail->($@);
         $part_of->($next);
         $transfer->{restarted} = 0;
@@ -355,7 +374,7 @@ sub receive {
           # are still let go, and a token naming the partial goes too.
           $let_go->($res);
           $out->{abort}->();
-          $feature->_drop_token($entity, $transfer->{slot}, $out->{part});
+          $feature->_drop_token($owner, $transfer->{slot}, $out->{part});
           die $err;
         }
         $expect = $ex;
@@ -393,7 +412,7 @@ sub receive {
     eval { $out->{abort}->() };
     die $err;
   }
-  $feature->_drop_token($entity, $transfer->{slot}, $out->{part});
+  $feature->_drop_token($owner, $transfer->{slot}, $out->{part});
   return;
 }
 

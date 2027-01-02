@@ -381,8 +381,7 @@ func (f *TestFeature) Respond(ctx *core.Context, status int, data any,
 		"status":     status,
 		"statusText": "OK",
 		"json":       (func() any)(func() any { return payload }),
-		// Bytes, not text: the mock offers no text.
-		"body": []byte("not-used"),
+		"body":       core.StandIn,
 	}
 	if extra != nil {
 		for k, v := range extra {

@@ -301,6 +301,10 @@ func answerStatus(res map[string]any) int64 {
 	return NumericOption(res["status"], 0, 0)
 }
 
+// StandIn is the body that a mock answers beside a record: neither a text nor
+// a file.
+var StandIn = []byte("not-used")
+
 // Faults inside an answer's body, for a simulated network: the body fails
 // after N bytes, waits T ms after N bytes, or has byte N flipped. Each kind
 // applies to the next `times` answers (default 1) to a file transfer that
@@ -331,7 +335,9 @@ func BodyFaults(spec map[string]any, sleep func(ms int) error) func(*Context, an
 		case io.Reader:
 			source = body
 		case []byte:
-			source = bytes.NewReader(body)
+			if 0 == len(body) || &StandIn[0] != &body[0] {
+				source = bytes.NewReader(body)
+			}
 		}
 		status := answerStatus(answer)
 		if nil == source || status < 200 || 300 <= status {

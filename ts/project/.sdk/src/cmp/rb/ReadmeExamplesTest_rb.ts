@@ -86,8 +86,9 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
 #      cannot slip through. Expected not-found domain errors are tolerated,
 #      except in a block that makes its own mock client, which must seed what it
 #      loads, or in a file example, whose record and content are seeded. A block that
-#      drives an upload session is syntax-checked only: the mock answers no
-#      session. Each ${model.const.Name}SDK.new the block runs is also built as
+#      drives an entity which is an upload session other than one in parts is
+#      syntax-checked only: the mock answers no such session. Each
+#      ${model.const.Name}SDK.new the block runs is also built as
 #      written, outside test mode, and a client the SDK refuses with its own
 #      error FAILS the block: a reader running it would get that error. An
 #      environment variable the block reads, unset here, and a credential
@@ -145,7 +146,8 @@ ${idFieldLines}
   # The simulated network the seed adds, where a file example resumes a download.
   FILE_NET = ${formatRubyHash(files.net ?? {}, 1)}
 
-  # A block that drives an upload session, which the mock does not answer.
+  # A block that drives an entity which is an upload session, which the mock does not
+  # answer, but for one in parts.
   SESSION_CALL = ${0 === sessions.length ? 'nil' :
     '/\\bclient\\.(?:' + sessions.join('|') + ')\\b[\\s\\S]*\\.(?:send|resume)\\(/'}
 
@@ -186,10 +188,10 @@ ${idFieldLines}
   # gets for a record the mock does not hold.
   NOT_FOUND = /\\b404\\b|not found/i
 
-  # A file's handle, not the client's builder of the same name. A file
+  # A file's handle, not the client's builder of the same name, or an upload. A file
   # example's record is seeded, so a not-found there fails, as it does in a
   # block that makes its own mock client.
-  FILE_HANDLE = /(?<!\\bclient)\\.binary\\b/
+  FILE_HANDLE = /(?<!\\bclient)\\.binary\\b|\\.send\\(/
 
   # Extract every fenced ruby block from all three docs, each tagged with its
   # source doc label and its index within that doc.
@@ -301,7 +303,8 @@ ${idFieldLines}
   # block references, falling back to seeding all entities when none are named.
   def fixtures_literal(block)
     refs = ENTITIES.select { |name, _| block =~ /#{CLIENT}\\.#{Regexp.escape(name)}\\b/ }
-    refs = ENTITIES if refs.empty?
+    # The file of an upload can go to a record of another entity.
+    refs = ENTITIES if refs.empty? || block.include?(".send(")
     entity = {}
     refs.each_value do |storage|
       record = { "id" => "test01" }
@@ -593,7 +596,7 @@ ${idFieldLines}
                         doc, c["total"], c["executed"], c["syntaxchecked_nonrunnable"] + c["syntaxchecked_session"],
                         c["illustration"], extra)
       summary += format("  %-14s executed blocks %s%s\\n", doc, c["ran"].empty? ? "none" : c["ran"].join(", "),
-                        c["session"].empty? ? "" : "; syntax-checked only, as the mock answers no upload session: " +
+                        c["session"].empty? ? "" : "; syntax-checked only, as the mock answers no such upload session: " +
                         c["session"].join(", "))
     end
     warn "\\n" + summary

@@ -7,13 +7,16 @@ local media = require("utility.media")
 local schema = require("schema")
 local xfer = require("utility.transfer")
 local optionmod = require("utility.option")
-local unreadable_body = require("utility.unreadable_body")
+local unreadable = require("utility.unreadable_body")
 
 local BUFFER = optionmod.OPTION["limit.buffer"]
 
 local M = {}
 
 local DEFAULT_MAX = 16777216
+
+-- What an answer that carries no file is read to, for what it says.
+M.ERROR_BODY_MAX = 65536
 
 
 ---@param ctx ProjectNameContext
@@ -111,6 +114,46 @@ function M.read_text(ctx, response)
     return nil, M.read_error(ctx, response.status, response.headers, err)
   end
   return text, nil
+end
+
+
+-- The start of a body, as text; the rest is cancelled.
+---@param response table
+---@param max integer
+---@return string
+function M.bounded_text(response, max)
+  local body = response.stream or response.body
+  if type(body) ~= "function" then
+    return type(body) == "string" and string.sub(body, 1, max) or ""
+  end
+  local parts, count = {}, 0
+  while count < max do
+    local ok, chunk = pcall(body)
+    if not ok or chunk == nil then
+      break
+    end
+    parts[#parts + 1] = chunk
+    count = count + #chunk
+  end
+  xfer.cancel_body(response)
+  return string.sub(table.concat(parts), 1, max)
+end
+
+
+-- What an answer that carries no file says of it: the start of a text body,
+-- and none of any other.
+---@param ctx ProjectNameContext
+---@param response table
+---@return string
+function M.answer_detail(ctx, response)
+  local ctype = media.header_value(response.headers, "content-type")
+  local quoted = not media.is_binary_response(nil, ctype)
+  local text = quoted and M.bounded_text(response, M.ERROR_BODY_MAX) or ""
+  if not quoted then
+    xfer.cancel_body(response)
+  end
+  return "HTTP " .. tostring(response.status) .. ", content-type " .. (ctype == "" and "none" or ctype) ..
+    (string.find(text, "%S") and ", body: " .. unreadable.preview(ctx, text) or "")
 end
 
 
@@ -226,7 +269,7 @@ end
 ---@return any
 function M.body_error(ctx, status, headers, sent, failed, err)
   if is_json_error(err) then
-    return unreadable_body(ctx, status, headers, nil, sent, failed)
+    return unreadable.unreadable_body(ctx, status, headers, nil, sent, failed)
   end
   return failed or M.read_error(ctx, status, headers, err)
 end

@@ -15,6 +15,7 @@ local OPTION = optionmod.OPTION
 local origin_of = originmod.origin_of
 local api_origin = originmod.api_origin
 local is_bare = originmod.is_bare
+local link_of = originmod.link_of
 local trust_holds = originmod.trust_holds
 
 local getonly_refusal = require("utility.getonly")
@@ -321,6 +322,31 @@ local function body_step(source, sink)
   return nil, why
 end
 
+local ABORTED = "request aborted"
+
+local function is_aborted(signal)
+  return type(signal) == "function" and signal() == true
+end
+
+-- The step of a request's body. A server can answer and close before it has
+-- read all of it, as where it refuses a file, so the answer is read even then.
+-- `early.why` keeps what the connection said, which stands where none comes.
+local function sending(early, signal)
+  return function(source, sink)
+    if is_aborted(signal) then
+      return nil, ABORTED
+    end
+    return body_step(source, function(chunk)
+      local taken, why = sink(chunk)
+      if taken or why == "timeout" then
+        return taken, why
+      end
+      early.why = why or "closed"
+      return nil
+    end)
+  end
+end
+
 -- The start of a body, decoded as it arrives, `most` bytes of it at the most,
 -- under the timeout its socket has.
 local BLOCK = 2048
@@ -408,23 +434,26 @@ local function answer_head(lines)
   return status, headers
 end
 
--- A file transfer's download, read as it is taken: the transport contract's
--- response `stream`, an ltn12 source answering the next chunk and nil at the
--- end, with the headers known before the first byte. http.request reads a
--- whole body into its sink before it returns, so this drives luasocket's own
--- connection methods, as http.request does, and answers what each socket
--- read gives, however short. `cancel` closes the connection.
+-- A file transfer's answer, read as it is taken: the response's `stream` is an
+-- ltn12 source, and `cancel` closes the connection. http.request reads a whole
+-- body before it returns, and adds headers of its own, so this drives
+-- luasocket's connection methods as http.request does. `plain` takes a content
+-- coding off.
 local IDLE = 60
 
-local function stream_once(http, fullurl, method, headers, body_str, body_source, create, idle_limit,
-    signal)
+-- luasocket raises what it says as the one item of a table.
+local function raised(err)
+  return tostring(type(err) == "table" and err[1] or err)
+end
+
+local function stream_once(http, fullurl, method, headers, source, create, idle_limit, signal, plain)
   local idle_after = idle_limit or IDLE
   local url = require("socket.url")
   local parsed = url.parse(fullurl, { path = "/", scheme = "http" })
   local port = tonumber(parsed.port) or (parsed.scheme == "https" and 443 or 80)
   local ok, h = pcall(http.open, parsed.host, port, create or require("socket").tcp)
   if not ok then
-    return nil, tostring(h)
+    return nil, raised(h)
   end
   local send = {}
   for k, v in pairs(headers) do
@@ -432,27 +461,30 @@ local function stream_once(http, fullurl, method, headers, body_str, body_source
   end
   send["host"] = parsed.host .. ((port == 80 or port == 443) and "" or ":" .. port)
   send["connection"] = "close"
-  local source = body_source or (body_str and require("ltn12").source.string(body_str)) or nil
   if source ~= nil and send["content-length"] == nil then
     send["transfer-encoding"] = "chunked"
   end
   local uri = url.build({ path = parsed.path, params = parsed.params, query = parsed.query })
+  local early = {}
   local sent, code, rheaders = pcall(function()
     h:sendrequestline(method, uri)
     h:sendheaders(send)
     if source ~= nil then
-      h:sendbody(send, source, body_step)
+      h:sendbody(send, source, sending(early, signal))
     end
     local c = h:receivestatusline()
     while c == 100 do
       h:receiveheaders()
       c = h:receivestatusline()
     end
+    if c == nil then
+      error("the answer has no status line", 0)
+    end
     return c, h:receiveheaders()
   end)
   if not sent then
     pcall(h.close, h)
-    return nil, tostring(code)
+    return nil, early.why or raised(code)
   end
 
   local sock = h.c
@@ -461,6 +493,16 @@ local function stream_once(http, fullurl, method, headers, body_str, body_source
   local function close()
     done = true
     pcall(h.close, h)
+  end
+
+  -- A stalled read looks at the call's signal as it waits.
+  local function waited(idle)
+    if is_aborted(signal) then
+      error(ABORTED, 0)
+    end
+    if idle_after <= idle then
+      error("timeout", 0)
+    end
   end
 
   -- Up to `max` bytes, as soon as any have arrived.
@@ -477,14 +519,8 @@ local function stream_once(http, fullurl, method, headers, body_str, body_source
       if err ~= "timeout" then
         return ""
       end
-      -- A stalled read looks at the call's signal as it waits.
-      if type(signal) == "function" and signal() == true then
-        error("request aborted", 0)
-      end
       idle = idle + 0.1
-      if idle_after <= idle then
-        error("timeout", 0)
-      end
+      waited(idle)
     end
   end
 
@@ -500,9 +536,7 @@ local function stream_once(http, fullurl, method, headers, body_str, body_source
         error("Unexpected end of stream", 0)
       end
       idle = idle + 0.1
-      if idle_after <= idle then
-        error("timeout", 0)
-      end
+      waited(idle)
     end
   end
 
@@ -525,6 +559,28 @@ local function stream_once(http, fullurl, method, headers, body_str, body_source
   local resp_headers = {}
   for k, v in pairs(rheaders or {}) do
     resp_headers[ascii.lower(k)] = v
+  end
+  -- A file is handed on as it comes, and what a refusal says is no file: no more
+  -- of it is decoded than is read.
+  local encoding = (plain or 400 <= code) and coding_of(resp_headers) or nil
+  if encoding ~= nil then
+    resp_headers["content-encoding"] = nil
+    local coded, failed = stream, nil
+    stream = function()
+      if done then
+        return nil
+      end
+      local ok2, text = pcall(decode_body, function()
+        local chunk, why = coded()
+        failed = chunk == nil and why or nil
+        return failed ~= nil and error(failed, 0) or chunk
+      end, encoding, response_body.ERROR_BODY_MAX)
+      close()
+      if not ok2 then
+        return nil, failed or not_valid(encoding, text)
+      end
+      return text ~= "" and text or nil
+    end
   end
   return {
     status = code,
@@ -596,30 +652,41 @@ local function send_once(fullurl, fetchdef, trust, most)
   end
 
   local limits = transfer.limits_of(fetchdef)
+  local source = body_source or (body_str and transfer.moving(ltn12.source.string(body_str), limits)) or nil
   if limits ~= nil then
     create = transfer.timed_create(create or require("socket").tcp, limits)
   elseif type(fetchdef["deadline"]) == "number" then
     create = transfer.held_create(create or require("socket").tcp, fetchdef["deadline"])
   end
-  local mark = fetchdef["transfer"]
-  if type(mark) == "table" and mark.direction == "read" and type(http.open) == "function" then
-    return stream_once(http, fullurl, method, headers, body_str, body_source, create,
-      limits ~= nil and limits.idle > 0 and limits.idle / 1000 or nil, fetchdef["signal"])
+  -- A file sent to a link is answered as a stream too: little of its answer is read.
+  local mark = type(fetchdef["transfer"]) == "table" and fetchdef["transfer"] or {}
+  if (mark.direction == "read" or mark.via == "link") and type(http.open) == "function" then
+    return stream_once(http, fullurl, method, headers, source, create,
+      limits ~= nil and limits.idle > 0 and limits.idle / 1000 or nil, fetchdef["signal"],
+      mark.direction ~= "read")
   end
 
   -- A bound in milliseconds, for a caller beneath the timeout feature;
-  -- luasocket reads its timeout from the module, so it is restored after.
+  -- luasocket reads its timeout from the module, so it is restored after. So is
+  -- its agent, which a bare request does not carry.
   local bound = fetchdef["timeout"]
-  local was = http.TIMEOUT
+  local was, agent = http.TIMEOUT, http.USERAGENT
   if type(bound) == "number" and bound > 0 then
     http.TIMEOUT = bound / 1000
+  end
+  if is_bare(fetchdef) then
+    http.USERAGENT = nil
   end
 
   -- luasocket's own pump moves each body but an answer that is text, which is
   -- read to its bound. The request's goes out before a line is read.
-  local head, start, cut = {}, nil, false
+  local head, start, cut, early = {}, nil, false, {}
+  local send = sending(early, fetchdef["signal"])
   local function step(source, sink)
-    if 0 < #head and not head.read then
+    if #head == 0 then
+      return send(source, sink)
+    end
+    if not head.read then
       head.read = true
       local status, heads = answer_head(head)
       local bound = status ~= nil and most ~= nil and most(status, heads) or nil
@@ -640,16 +707,16 @@ local function send_once(fullurl, fetchdef, trust, most)
     url = fullurl,
     method = method,
     headers = headers,
-    source = body_source or (body_str and ltn12.source.string(body_str)) or nil,
+    source = source,
     sink = ltn12.sink.table(parts),
     step = step,
     redirect = false,
     create = heard_create(create or require("socket").tcp, head),
   })
-  http.TIMEOUT = was
+  http.TIMEOUT, http.USERAGENT = was, agent
 
   if not res then
-    return nil, code
+    return nil, early.why or code
   end
 
   local body = start or table.concat(parts)
@@ -709,6 +776,13 @@ local FILE_REDIRECT = { [301] = true, [302] = true, [307] = true, [308] = true }
 
 local function carries_file(ctx)
   return type(ctx) == "table" and type(ctx.sources) == "table" and next(ctx.sources) ~= nil
+end
+
+
+-- Whether a request's body is a file, its operation's or one written by a link.
+local function sends_file(ctx, fetchdef)
+  local moved = fetchdef["body"] ~= nil and transfer.transfer_of(ctx, fetchdef) or nil
+  return carries_file(ctx) or (moved ~= nil and moved.direction == "write")
 end
 
 
@@ -834,6 +908,7 @@ local function follow_redirects(ctx, fetch, fullurl, fetchdef)
   end
   def["redirect"] = "manual"
   transfer.carry_limits(fetchdef, def)
+  local link = link_of(ctx, fetchdef)
   local left = false
   local hops = 0
   while true do
@@ -875,10 +950,10 @@ local function follow_redirects(ctx, fetch, fullurl, fetchdef)
       or (status ~= 303 and method == "POST" and status ~= 307 and status ~= 308)
     local cross = origin_of(nexturl) ~= origin_of(url)
     -- A credential crosses origins only between two of the API's own.
-    local leaves = cross and not (api_origin(ctx, url) and api_origin(ctx, nexturl))
+    local leaves = cross and not (api_origin(ctx, url, link) and api_origin(ctx, nexturl, link))
     local body = not toget and def["body"] or nil
 
-    if toget and status ~= 303 and carries_file(ctx) then
+    if toget and status ~= 303 and sends_file(ctx, def) then
       return unfollowed("it would send the request again without its file")
     end
 
@@ -1022,6 +1097,19 @@ local function stated(ctx, value)
 end
 
 
+-- A list anew, without the records that `gone` names and with one added.
+local function without(list, gone, added)
+  local out = {}
+  for _, one in ipairs(type(list) == "table" and list or {}) do
+    if not gone(one) then
+      out[#out + 1] = one
+    end
+  end
+  out[#out + 1] = added
+  return out
+end
+
+
 -- The one way to send a request to another origin: bare, with the headers
 -- given and nothing of the client's. A credential among them is the link's
 -- own, sent as stated and masked for this call.
@@ -1046,22 +1134,18 @@ local function bare_request(ctx, fullurl, spec)
     headers = headers,
     credentials = "omit",
   }
-  for _, key in ipairs({ "body", "signal", "transfer" }) do
+  for _, key in ipairs({ "body", "signal", "transfer", "reopen" }) do
     if spec[key] ~= nil then
       fetchdef[key] = spec[key]
     end
   end
   local record = originmod.mark_bare(fullurl, fetchdef)["bare"]
-  local calls = type(ctx.out["bare"]) == "table" and ctx.out["bare"] or {}
-  ctx.out["bare"] = calls
-  calls[#calls + 1] = record
+  local out = ctx.out
+  out["bare"] = without(out["bare"], function(one) return one == record end, record)
+  -- What bare_of asks once this has returned: the last request to each URL.
+  out["bared"] = without(out["bared"], function(one) return one.url == fullurl end, record)
   local ok, res, err = pcall(ctx.utility.fetcher, ctx, fullurl, fetchdef)
-  for i = #calls, 1, -1 do
-    if calls[i] == record then
-      table.remove(calls, i)
-      break
-    end
-  end
+  out["bare"] = without(out["bare"], function(one) return one == record end)
   if not ok then
     error(res, 0)
   end

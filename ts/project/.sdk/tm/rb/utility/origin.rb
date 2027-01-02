@@ -3,6 +3,7 @@ require 'uri'
 require_relative 'struct/voxgig_struct'
 require_relative 'option'
 require_relative 'plain'
+require_relative 'transfer'
 
 module ProjectNameUtilities
   DEFAULT_PORT = { "http" => 80, "https" => 443 }.freeze
@@ -27,6 +28,16 @@ module ProjectNameUtilities
     "#{scheme}://#{host}#{shown}"
   rescue URI::Error, ArgumentError, TypeError
     ""
+  end
+
+  # A reference against the URL it was read at, by RFC 3986. Ruby's own join can keep the
+  # base's port, user name and password for one that names a host of its own.
+  # @param base [String, URI::Generic]
+  # @param reference [String]
+  # @return [URI::Generic]
+  def self.joined(base, reference)
+    from = URI(base)
+    from.merge(reference.match?(%r{\A//[^/?#]}) ? "#{from.scheme}:#{reference}" : reference)
   end
 
   # The origins a link declares for itself; the model's bn.link.origins.
@@ -82,7 +93,7 @@ module ProjectNameUtilities
     base = origin_text(option(ctx, OPTION["base"]))
     if !url.empty? && !url.match?(/\A[a-z][a-z0-9+.-]*:/i) && !base.empty?
       begin
-        url = URI.join(base, url).to_s
+        url = joined(base, url).to_s
       rescue URI::Error, ArgumentError
         nil
       end
@@ -112,6 +123,15 @@ module ProjectNameUtilities
     end
   end
 
+  # The link whose URL a transfer is at: its definition's, else its call's.
+  # @param ctx [ProjectNameContext, nil]
+  # @param fetchdef [Object]
+  # @return [Hash, nil]
+  def self.link_of(ctx, fetchdef = nil)
+    transfer = (fetchdef.is_a?(Hash) ? fetchdef["transfer"] : nil) || call_transfer(ctx)
+    transfer.is_a?(Hash) ? transfer["link"] : nil
+  end
+
   # A bare request's "bare" key holds its URL, method and headers as built,
   # and bare_request records the same on its call, so a wrapper that rebuilds
   # the definition does not lose it. No wrapper signs it or adds to it, and it
@@ -135,28 +155,32 @@ module ProjectNameUtilities
   end
 
   # The client's own tls trust judges the API's origins, and where a request
-  # that is not bare began, as its credentials went there.
+  # that is not bare began.
   # @param ctx [ProjectNameContext, nil]
   # @param url [String]
   # @param first [String]
   # @param fetchdef [Object]
   # @return [Boolean]
   def self.trust_holds?(ctx, url, first, fetchdef)
-    (!bare?(fetchdef) && origin_of(first) == origin_of(url)) || api_origin?(ctx, url)
+    (!bare?(fetchdef) && origin_of(first) == origin_of(url)) || api_origin?(ctx, url, link_of(ctx, fetchdef))
   end
 
-  # The record of a bare request: its definition's, else its call's for the URL.
-  # While a call has one on its way, a request to neither its URL nor one of the
-  # API's origins is that request with its URL changed.
+  # The record of a bare request: its definition's, else its call's latest for
+  # the URL, an ended one too: an attempt given up on can still come. One to
+  # neither such a URL nor one of the API's origins is bare with its URL changed.
   # @param ctx [ProjectNameContext, nil]
   # @param url [String]
   # @param fetchdef [Object]
   # @return [Hash, nil]
   def self.bare_of(ctx, url, fetchdef)
     return fetchdef["bare"] if bare?(fetchdef)
-    calls = ctx.respond_to?(:out) && ctx.out.is_a?(Hash) ? ctx.out["bare"] : nil
-    return nil unless calls.is_a?(Array) && !calls.empty?
-    calls.find { |record| url == record["url"] } || (api_origin?(ctx, url) ? nil : calls.last)
+    out = ctx.respond_to?(:out) && ctx.out.is_a?(Hash) ? ctx.out : {}
+    live, ended = [out["bare"], out["bared"]].map { |list| list.is_a?(Array) ? list : [] }
+    calls = (ended + live).reverse
+    same = calls.find { |record| url == record["url"] }
+    return same if !same.nil? || calls.empty?
+    ours = api_origin?(ctx, url, link_of(ctx, fetchdef)) || (live.empty? && origin_of(url).empty?)
+    ours ? nil : calls[0]
   end
 
   # @param fetchdef [Hash]

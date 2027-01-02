@@ -1514,7 +1514,7 @@ func storeSeed(s slot) []byte {
 }
 
 // A test client whose slot holds the seed, served as the point declares.
-func storeClient(s slot, extra map[string]any) *sdk.ProjectNameSDK {
+func storeClient(s slot, extra map[string]any, faults ...map[string]any) *sdk.ProjectNameSDK {
 	rs, _ := s.point["response"].(map[string]any)
 	rb, _ := s.point["body"].(map[string]any)
 	media, _ := rs["media"].(string)
@@ -1532,10 +1532,14 @@ func storeClient(s slot, extra map[string]any) *sdk.ProjectNameSDK {
 	if "" == key {
 		key = "$body"
 	}
-	return sdk.TestSDK(map[string]any{
+	mock, binary := map[string]any{
 		"entity": map[string]any{s.entity: map[string]any{"p1": params(s.point)}},
 		"binary": map[string]any{s.entity: map[string]any{"p1": map[string]any{key: seed}}},
-	}, atPath(map[string]any{"feature": map[string]any{"binary": map[string]any{"active": true}}}))
+	}, map[string]any{"active": true}
+	for _, body := range faults {
+		mock["net"], binary["attempts"] = map[string]any{"body": body}, 1
+	}
+	return sdk.TestSDK(mock, atPath(map[string]any{"feature": map[string]any{"binary": binary}}))
 }
 
 // A source that asks for its content as it is first read.
@@ -1723,6 +1727,20 @@ func TestBinaryStore(t *testing.T) {
 			if before == infoOf(t, h)["etag"] {
 				t.Fatal("the stored version did not change")
 			}
+			got, err := h.Bytes(bg(), nil, nil)
+			if nil != err || !bytes.Equal(got, content) {
+				t.Fatalf("read back %q %v", got, err)
+			}
+		})
+
+		add(s, "a fault inside a body strikes the next read, not the answer to a Put()", func(t *testing.T) {
+			client := storeClient(read, nil, map[string]any{"cut": map[string]any{"after": 3}})
+			h := stored(t, client)
+			if _, err := h.Put(bg(), client.Binary.Bytes(content, nil), nil, nil); nil != err {
+				t.Fatal(err)
+			}
+			_, err := h.Bytes(bg(), nil, nil)
+			refused(t, err, "binary_truncated")
 			got, err := h.Bytes(bg(), nil, nil)
 			if nil != err || !bytes.Equal(got, content) {
 				t.Fatalf("read back %q %v", got, err)

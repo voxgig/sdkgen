@@ -913,6 +913,24 @@ class FeatureTest extends TestCase
         $this->assertTrue($h->op(['op' => 'load'])['ok']);
     }
 
+    public function test_timeout_a_deadline_ends_the_retry_beneath_it(): void
+    {
+        $this->needs('timeout', 'retry');
+        $rec = new FtRecorder(function (int $_n, array $fetchdef): array {
+            $end = microtime(true) + 5;
+            while (microtime(true) < $end && !($fetchdef['signal'])()) {
+                usleep(1000);
+            }
+            return [null, new \RuntimeException('the request was ended')];
+        });
+        $h = new FtHarness([
+            ['name' => 'retry', 'options' => ['minDelay' => 1]],
+            ['name' => 'timeout', 'options' => ['ms' => 30]],
+        ], $rec->server());
+        $this->assertSame('timeout', self::code($h->op(['op' => 'load'])['err']));
+        $this->assertCount(1, $rec->calls, 'requests');
+    }
+
     public function test_timeout_an_answer_that_comes_after_the_deadline_is_let_go_once(): void
     {
         $this->needs('timeout');

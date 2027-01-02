@@ -247,12 +247,10 @@ sub _finish {
   return if !$done && 0 == $entry->{attempts};
 
   $self->_commit($ctx, $entry, {
+    %{ ProjectNameUtilities::op_filed($ctx) },
     'key' => ProjectNameUtilities::op_file_key($ctx),
     'entity' => (($ctx->{op} && defined $ctx->{op}{entity} && '' ne $ctx->{op}{entity})
       ? $ctx->{op}{entity} : '_'),
-    'op' => (($ctx->{op} && defined $ctx->{op}{name} && '' ne $ctx->{op}{name})
-      ? $ctx->{op}{name} : '_'),
-    'action' => ProjectNameUtilities::op_action($ctx),
   });
   return;
 }
@@ -324,7 +322,7 @@ sub _price {
   my $answered = ref $res eq 'HASH' && defined $res->{url} && !ref $res->{url} && '' ne $res->{url}
     ? $res->{url} : $url;
   my $foreign = defined ProjectNameUtilities::url_origin($answered)
-    && !ProjectNameUtilities::api_origin($ctx, $answered);
+    && !ProjectNameUtilities::api_origin($ctx, $answered, ProjectNameUtilities::link_of($ctx));
   if (defined $header && '' ne $header && !$foreign) {
     my $val = $self->_header($res, $header);
     return ($val * $self->_per_unit, 'header') if defined $val;

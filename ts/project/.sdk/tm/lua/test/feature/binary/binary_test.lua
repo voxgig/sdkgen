@@ -9,44 +9,17 @@
 local sdk = require("project-name-_sdk")
 local json = require("dkjson")
 local runner = require("test.runner")
+local support = require("test.feature.binary.binary_support")
 local ascii = require("utility.ascii")
 
-local PROBE = sdk.new(runner.at_path({ base = "http://127.0.0.1:1", auth = { active = false } }))
+local PROBE = support.PROBE
 local CONFIG = PROBE:get_root_ctx().config
-
--- The plugins this SDK was generated with, as the active feature holds them.
-local PLUGINS = {}
-for _, name in ipairs(rawget(sdk.new(runner.at_path({ base = "http://127.0.0.1:1", auth = { active = false },
-  feature = { binary = { active = true } } })), "_binary"):plugin_names()) do
-  PLUGINS[name] = true
-end
-local function has(name) return PLUGINS[name] == true end
+local has, say, interpreter = support.has, support.say, support.interpreter
+local tmpdir, cleanup, listing, slurp, spew = support.tmpdir, support.cleanup, support.listing, support.slurp,
+  support.spew
 
 local ETAG = '"v1"'
 local SIZE = 70000
-
--- Busted's progress marks share stdout, so a suite line starts a line of
--- its own.
-local function say(line)
-  io.write("\n", line, "\n")
-end
-
-
-local function interpreter()
-  if os.getenv("LUA") ~= nil then
-    return os.getenv("LUA")
-  end
-  local i = -1
-  while arg ~= nil and arg[i - 1] ~= nil do
-    i = i - 1
-  end
-  local first = arg ~= nil and arg[i] or nil
-  if type(first) == "string" and first:match("lua[%d%.]*$") then
-    return first
-  end
-  return "lua"
-end
-
 
 local function hex(s)
   return (string.gsub(s, ".", function(c) return string.format("%02x", string.byte(c)) end))
@@ -64,54 +37,6 @@ local function file_for(url)
     out[#out + 1] = string.char((i * 7 + #url) & 255)
   end
   return table.concat(out)
-end
-
-
--- Every directory a case makes, removed when the suite ends, a failed case
--- included.
-local MADE = {}
-
-local function tmpdir()
-  local name = os.tmpname()
-  os.remove(name)
-  assert(os.execute("mkdir -p '" .. name .. "'"))
-  MADE[#MADE + 1] = name
-  return name
-end
-
-
-local function cleanup()
-  for _, dir in ipairs(MADE) do
-    os.execute("rm -rf '" .. dir .. "'")
-  end
-  MADE = {}
-end
-
-
-local function listing(dir)
-  local out = {}
-  local p = io.popen("ls -A '" .. dir .. "'")
-  for line in p:lines() do
-    out[#out + 1] = line
-  end
-  p:close()
-  table.sort(out, ascii.less)
-  return out
-end
-
-
-local function slurp(file)
-  local f = assert(io.open(file, "rb"))
-  local out = f:read("a")
-  f:close()
-  return out
-end
-
-
-local function spew(file, content)
-  local f = assert(io.open(file, "wb"))
-  f:write(content)
-  f:close()
 end
 
 
@@ -153,6 +78,12 @@ while true do
   if conn then
     conn:settimeout(10)
     local line = conn:receive("*l") or ""
+    -- A TLS handshake gets no answer. Two of its random bytes can look like an empty line.
+    if line:byte() == 22 then
+      conn:receive("*a")
+      conn:close()
+      goto next
+    end
     local headers = {}
     while true do
       local h = conn:receive("*l")
@@ -160,8 +91,46 @@ while true do
       local k, v = h:match("^([^:]+):%s*(.*)$")
       if k then headers[k:lower()] = v end
     end
+    local cf = io.open(CTL .. "/fault", "rb")
+    local fault, name = "", "take.bin"
+    if cf then local t = load(cf:read("a"))() cf:close() fault, name = t.fault, t.name end
+    -- Answers, or not, and closes the connection with the request's body unread: at once,
+    -- which resets it, or once it has ended its own side.
+    local early = ({ refuses = "413 Too Large", takes = "200 OK", drops = "" })[fault]
+    if early then
+      conn:send(early == "" and early or "HTTP/1.1 " .. early ..
+        '\r\nContent-Type: application/json\r\nContent-Length: 21\r\n\r\n{"error":"too large"}')
+      if name ~= "at once" then
+        conn:shutdown("send")
+        socket.sleep(0.4)
+      end
+      conn:close()
+      goto next
+    end
+    -- Reads bit by bit, and says so at the first of them.
+    if fault == "slowly" then
+      local size, err = 0, nil
+      local function say()
+        local log = io.open(CTL .. "/arrivals", "ab")
+        log:write(size, "\n")
+        log:close()
+      end
+      while err == nil do
+        local part, rest
+        part, err, rest = conn:receive(65536)
+        part = part or rest or ""
+        if size == 0 and part ~= "" then say() end
+        size = size + #part
+        socket.sleep(0.01)
+      end
+      say()
+      conn:close()
+      goto next
+    end
     local body, came = "", "whole"
-    if headers["content-length"] then
+    if headers["content-length"] and headers["transfer-encoding"] then
+      error("a request states two lengths")
+    elseif headers["content-length"] then
       local n = tonumber(headers["content-length"])
       if n > 0 then body = conn:receive(n) or "" end
       if #body < n then came = "cut" end
@@ -177,14 +146,12 @@ while true do
     end
     local method, target = line:match("^(%S+)%s+(%S+)")
     local url = (target or ""):match("^[^?]*")
-    local cf = io.open(CTL .. "/fault", "rb")
-    local fault, name = "", "take.bin"
-    if cf then local t = load(cf:read("a"))() cf:close() fault, name = t.fault, t.name end
     local log = io.open(CTL .. "/arrivals", "ab")
     local hs = {}
     for k, v in pairs(headers) do hs[#hs + 1] = hex(k) .. "=" .. hex(v) end
     log:write(hex(method or ""), " ", hex(url), " ", table.concat(hs, ","), " ", hex(body), " ", came, "\n")
     log:close()
+    if fault == "late" then socket.sleep(1.5) end
     local function send(status, h, content)
       local out = { "HTTP/1.1 " .. status .. " X\r\n" }
       for k, v in pairs(h) do out[#out + 1] = k .. ": " .. v .. "\r\n" end
@@ -252,13 +219,20 @@ while true do
       end
     end
     if not keep then conn:close() end
+    ::next::
   end
 end
 ]==]
 
 
 local function set_fault(fault, name)
-  spew(CTL .. "/fault", string.format("return { fault = %q, name = %q }", fault or "", name or "take.bin"))
+  -- The listener may read it for an earlier connection, so it is never half written.
+  local file = CTL .. "/fault"
+  spew(file .. ".new", string.format("return { fault = %q, name = %q }", fault or "", name or "take.bin"))
+  if not os.rename(file .. ".new", file) then
+    os.remove(file)
+    assert(os.rename(file .. ".new", file))
+  end
   spew(CTL .. "/arrivals", "")
 end
 
@@ -379,9 +353,12 @@ local function sorted(tbl)
 end
 
 
--- An upload session entity, by the driver the generator emits on it.
+-- An upload session entity, by the driver the generator emits on it. An upload in
+-- parts has a suite of its own.
 local function is_session(accessor)
-  return accessor ~= nil and type(PROBE[accessor](PROBE)._binary_session) == "function"
+  local ent = accessor ~= nil and PROBE[accessor](PROBE) or {}
+  return type(ent._binary_session) == "function" and
+    (CONFIG.entity[ent:get_name()].session or {}).dialect ~= "parts"
 end
 
 
@@ -531,6 +508,15 @@ local function handle(c, slot)
   ent:data_set(held(slot))
   ent:match_set(held(slot))
   return ent, slot.slot == "" and ent:binary() or ent:binary(slot.slot)
+end
+
+
+-- The first slot that takes a file of any size at its own endpoint, by no link.
+local function takes_any()
+  for _, slot in ipairs(FOUND.write) do
+    local _, h = handle(client("http://127.0.0.1:9"), slot)
+    if h:_link_of("write") == nil then return slot end
+  end
 end
 
 
@@ -940,6 +926,47 @@ local function write_cases(slot)
     assert.are.equal(0, #arrivals())
   end)
 
+  -- The server waits before it closes, so this runs on one slot. Elsewhere than on Linux the
+  -- reset that follows can take its answer with it before it is read (RFC 9112, 9.6).
+  if slot == takes_any() then
+    add("an upload answered before it was read whole ends with that answer", function(base)
+      local c = client(base, { idle = 20000, connect = 20000 })
+      local large = string.rep("x", 16 << 20)
+      local function pieces()
+        local left = 16
+        return function()
+          left = left - 1
+          return 0 <= left and string.sub(large, 1, 1 << 20) or nil
+        end
+      end
+      local sources = { function() return c.binary.bytes(large) end }
+      if has("stream") then
+        sources[2] = function() return c.binary.stream(pieces(), { size = #large }) end
+        sources[3] = function() return c.binary.stream(pieces()) end
+      end
+      local function put(fault, source, how)
+        set_fault(fault, how)
+        local _, h = handle(c, slot)
+        local began = require("socket").gettime()
+        local out, err = h:put(source())
+        assert.is_true(require("socket").gettime() - began < 10, tostring(err))
+        return out, err
+      end
+      local linux = io.open("/proc/version", "rb") ~= nil
+      for at = 0, 2 * #sources - 1 do
+        local source, how = sources[at // 2 + 1], at % 2 == 0 and "at once" or "ended"
+        local out, err = put("refuses", source, how)
+        if linux or err.status ~= -1 then
+          assert.are.same({ "request_status", 413 }, { code_of(err), err.status }, at .. ": " .. msg_of(err))
+        end
+        out, err = put("takes", source, how)
+        assert.is_true(out ~= nil or not linux and err.status == -1, at .. ": " .. tostring(err))
+        out, err = put("drops", source, how)
+        assert.are.same({ nil, -1 }, { out, err.status }, at .. ": " .. tostring(err))
+      end
+    end)
+  end
+
   if has("digest") then
     add("put() sends a digest of the content", function(base)
       local c = client(base)
@@ -1066,26 +1093,30 @@ local function write_cases(slot)
       assert.are.same({ "", "0" }, { sent.body, sent.headers["content-length"] })
     end)
 
-    add("a source that fails mid-send under its transfer limits reports its own error", function(base)
-      local c = client(base, { idle = 5000, connect = 5000 })
-      local _, h = handle(c, slot)
-      local sent = 0
-      local src = c.binary.stream(function()
-        sent = sent + 1
-        if sent > 1 then error("the source broke mid-send", 0) end
-        return string.rep("x", 65536)
+    for _, why in ipairs({ "the source broke mid-send", "closed" }) do
+      add("a source that fails mid-send under its transfer limits reports its own error at once: " .. why,
+      function(base)
+        local c = client(base, { idle = 5000, connect = 5000 })
+        local _, h = handle(c, slot)
+        local sent, began = 0, require("socket").gettime()
+        local src = c.binary.stream(function()
+          sent = sent + 1
+          if sent > 1 then error(why, 0) end
+          return string.rep("x", 65536)
+        end)
+        local err = refused(function() return h:put(src) end)
+        assert.is_true(require("socket").gettime() - began < 4, msg_of(err))
+        assert.are.equal("binary_source_refused", code_of(err), msg_of(err))
+        assert.is_nil(text_of(err):find(why, 1, true), msg_of(err))
+        -- The listener records the broken request once it sees the connection
+        -- end, which must not land in the next case.
+        for _ = 1, 100 do
+          if 0 < #arrivals() then break end
+          require("socket").sleep(0.02)
+        end
+        assert.are.equal("cut", (arrivals()[1] or {}).came)
       end)
-      local err = refused(function() return h:put(src) end)
-      assert.are.equal("binary_source_refused", code_of(err), msg_of(err))
-      assert.is_nil(text_of(err):find("the source broke mid-send", 1, true), msg_of(err))
-      -- The listener records the broken request once it sees the connection
-      -- end, which must not land in the next case.
-      for _ = 1, 100 do
-        if 0 < #arrivals() then break end
-        require("socket").sleep(0.02)
-      end
-      assert.are.equal("cut", (arrivals()[1] or {}).came)
-    end)
+    end
 
     add("a stream source moves past limit.buffer", function(base)
       local c = client(base, {}, { limit = { buffer = 1024 } })
@@ -1300,12 +1331,13 @@ local function store_cases()
     if read ~= nil then
       local label = slot.entity .. "." .. slot.op .. (slot.slot == "" and "" or ":" .. slot.slot)
       local function add(name, run) out[#out + 1] = { name = label .. " (store): " .. name, run = run } end
-      local function offline()
+      local function offline(net, features)
         local c = sdk.test({
           entity = { [slot.entity] = { p1 = params(slot.point) } },
           binary = { [slot.entity] = { p1 = { [slot.slot == "" and "$body" or slot.slot] =
             { data = "before", type = read.point.response.media } } } },
-        }, runner.at_path({ feature = { binary = { active = true } } }))
+          net = net,
+        }, runner.at_path({ feature = features or { binary = { active = true } } }))
         local ent, h = handle(c, slot)
         local match = held(read)
         for name, value in pairs(held(slot)) do match[name] = value end
@@ -1322,6 +1354,14 @@ local function store_cases()
         assert(h:put(c.binary.bytes("after"), { ifMatch = before }))
         assert.are.equal("after", assert(h:bytes()))
         assert.are_not.equal(before, h:info().etag)
+      end)
+
+      add("a fault inside a body strikes the next read, not the answer to a put()", function()
+        local c, _, h = offline({ body = { cut = { after = 3, times = 1 } } },
+          { binary = { active = true, attempts = 1 }, retry = { active = false } })
+        assert(h:put(c.binary.bytes("after")))
+        assert.are.equal("binary_truncated", code_of(refused(function() return h:bytes() end)))
+        assert.are.equal("after", assert(h:bytes()))
       end)
 
       if has("digest") then
@@ -1429,12 +1469,16 @@ local function counted(chunks, size)
 end
 
 
-local function via(fetch, opts, sdkopts)
+local function via(fetch, opts, sdkopts, feature)
   local o = {}
   for k, v in pairs(sdkopts or {}) do o[k] = v end
   o.system = { fetch = fetch }
-  return client("http://api.test", opts, o)
+  return client("http://api.test", opts, o, feature)
 end
+
+
+-- A project may start retry for every client, which asks again after an error.
+local ONCE = { retry = { active = false } }
 
 
 local function json_reply(body)
@@ -1664,6 +1708,48 @@ local function hardening_cases(listener)
         return r
       end)
       assert.are.equal("binary_redirect_refused", code_of(refused(function() return hbytes(moved) end)))
+    end)
+
+    add("a file that is not ready is asked for again by the same request, and no cache keeps that answer", function()
+      for _, cached in ipairs(support.featured("cache") and { false, true } or { false }) do
+        local calls, fetch = scripted(function(_, _, n)
+          if 2 < n then return reply(200, typed(), FILE) end
+          return reply(202, { ["content-type"] = "application/json", ["retry-after"] = "0" }, "{}")
+        end)
+        local _, h = handle(client("http://api.test", nil, { system = { fetch = fetch } },
+          cached and { cache = { active = true } } or nil), read)
+        assert.are.equal(FILE, assert(h:bytes()))
+        assert.are.equal(3, #calls)
+        for _, call in ipairs(calls) do
+          assert.are.same({ calls[1].url, calls[1].def.method, calls[1].def.headers },
+            { call.url, call.def.method, call.def.headers })
+        end
+      end
+    end)
+
+    add("a wait is a count of seconds or an HTTP date, and nothing else", function()
+      local function wait(text) return require("utility.media").retry_after_ms(text, 1767323045000) end
+      for text, ms in pairs({ ["7"] = 7000, [" 7\t"] = 7000, ["0"] = 0, ["Fri, 02 Jan 2026 03:04:12 GMT"] = 7000,
+        ["Fri, 02 Jan 2026 03:04:60 GMT"] = 55000, ["Fri, 02 Jan 2026 03:04:04 GMT"] = 0,
+        ["Fri, 01 Jan 2027 03:04:05 GMT"] = 364 * 86400000 }) do
+        assert.are.equal(ms, wait(text), text)
+      end
+      for _, text in ipairs({ "", "-5", "1e3", "0x7", "soon", "Fri, 00 Jan 2026 03:04:12 GMT",
+        "Fri, 32 Jan 2026 03:04:12 GMT", "Fri, 02 Foo 2026 03:04:12 GMT", "Fri, 02 Jan 2026 24:04:12 GMT",
+        "Fri, 02 Jan 2026 03:60:12 GMT", "Fri, 02 Jan 2026 03:04:61 GMT" }) do
+        assert.is_nil(wait(text), text)
+      end
+    end)
+
+    add("a file asked for by another method than GET is not asked for again", function()
+      local calls, fetch = scripted(function() return reply(202, { ["retry-after"] = "0" }) end)
+      local point = read.point
+      local method = point.method
+      point.method = "POST"
+      local ok, err = pcall(function() return refused(function() return hbytes(fetch) end) end)
+      point.method = method
+      if not ok then error(err, 0) end
+      assert.are.same({ "request_status", 202, 1, "POST" }, { code_of(err), err.status, #calls, calls[1].def.method })
     end)
 
     add("H22: a progress callback that errors never changes a read", function()
@@ -2570,7 +2656,7 @@ local function hardening_cases(listener)
               end
               return answer, "read: connection reset by peer"
             end
-            local _, h = handle(via(fetch, { attempts = 2 }), read)
+            local _, h = handle(via(fetch, { attempts = 2 }, nil, ONCE), read)
             local err = refused(function() return h:save(tmpdir() .. "/e.bin") end)
             return asked, err
           end
@@ -2755,6 +2841,15 @@ local function hardening_cases(listener)
         assert.is_true(0 <= seen and seen <= 2 + 3, "produced " .. seen)
       end)
     end
+
+    add("an upload that is answered 202 is done, whatever the answer says to ask", function()
+      local calls, fetch = scripted(function()
+        return reply(202, { ["content-type"] = "application/json", ["retry-after"] = "0" }, "{}")
+      end, true)
+      local ent, h = handle(via(fetch), write)
+      assert.is_true(ent == assert(h:put(FILE)))
+      assert.are.same({ 1, 202 }, { #calls, h:info().status })
+    end)
 
     add("H22 B10: a progress callback that errors never changes a put; info() has the bytes sent", function()
       local _, fetch = drained()
@@ -3020,6 +3115,67 @@ local function transport_cases(listener)
         return ent[multi.op](ent, d)
       end, field.media or "application/octet-stream")
     end)
+  end
+
+  local own = takes_any()
+  if own ~= nil then
+    -- A project may start retry for every client, which asks again after an error.
+    local function putting(base, opts, more)
+      local features = { retry = { active = false } }
+      for k, v in pairs(more or {}) do features[k] = v end
+      local c = client(base, opts, nil, features)
+      return c, function(source)
+        local _, h = handle(c, own)
+        return h:put(source)
+      end
+    end
+
+    add("an upload from memory runs on past the connect limit while it moves", function()
+      local bytes = string.sub(string.rep("0123456789abcde", 14000), 1, 200000)
+      set_fault("late")
+      local _, put = putting(listener, { connect = 1000, idle = 20000 })
+      assert(put(bytes))
+      local came = arrivals()[1]
+      assert.are.equal("200000", came.headers["content-length"])
+      assert.is_true(bytes == came.body, "its bytes")
+      _, put = putting(listener, { connect = 20000, idle = 300 })
+      local err = refused(function() return put(bytes) end)
+      assert.are.same({ "timeout", { kind = "idle", ms = 300 } }, { code_of(err), err.timeout }, msg_of(err))
+    end)
+
+    add("an upload from memory ends with its caller's signal", function()
+      set_fault("slowly")
+      local socket = require("socket")
+      local large, came, ends = string.rep("x", 1 << 24), nil, socket.gettime() + 20
+      local function said()
+        came = {}
+        for line in io.lines(CTL .. "/arrivals") do came[#came + 1] = tonumber(line) end
+        return #came
+      end
+      local _, h = handle(client(listener, {}, nil, { retry = { active = false } }), own)
+      local err = refused(function() return h:put(large, nil, { signal = function() return said() > 0 end }) end)
+      assert.are.equal("request_aborted", code_of(err), msg_of(err))
+      while said() < 2 and socket.gettime() < ends do socket.sleep(0.05) end
+      assert.is_true(came[2] < #large, tostring(came[2]) .. " bytes arrived")
+    end)
+
+    if pcall(require, "ssl") then
+      add("a connection that is never made ends at the connect limit", function()
+        local mute = string.gsub(listener, "^http:", "https:")
+        for _, on in ipairs({ {}, { "timeout" }, { "retry", "timeout" } }) do
+          local more = {}
+          for _, name in ipairs(on) do
+            more[name] = support.featured(name) and { active = true } or nil
+          end
+          local c, put = putting(mute, { connect = 300, idle = 20000 }, more)
+          local sources = { "FILE", has("stream") and c.binary.stream(function() return nil end, { size = 4 }) or nil }
+          for _, source in ipairs(sources) do
+            local err = refused(function() return put(source) end)
+            assert.are.same({ "timeout", { kind = "connect", ms = 300 } }, { code_of(err), err.timeout }, msg_of(err))
+          end
+        end
+      end)
+    end
   end
 
   if write ~= nil then
@@ -3962,7 +4118,9 @@ while true do
     local id = url:match("/([^/]+)$") or ""
     local n = tonumber(headers["content-length"] or "") or 0
     local body = ""
-    if fault == "drop" and method == "PATCH" and 1000 <= n then
+    if headers["content-length"] and headers["transfer-encoding"] then
+      error("a request states two lengths")
+    elseif fault == "drop" and method == "PATCH" and 1000 <= n then
       spew(CTL .. "/fault", 'return ""')
       body = conn:receive(1000) or ""
       local k = kept[id]
@@ -4475,6 +4633,17 @@ describe("binary: session", function()
     same(session_content(16), s.bytes)
     assert.is_true(0 < s.reads and 0 < s.patches, s.reads .. " read(s), " .. s.patches .. " append(s)")
     assert.are.same(repeated(s.reads + s.patches, args), sent)
+  end)
+
+  add("the session's size is its record's, and its offset what the answer's header states first", function(ref)
+    if not support.has("stream") then return end
+    local s = scripted_session(ref, { read = function(s)
+      return { status = 200, headers = merged({ ["upload-offset"] = tostring(#s.bytes) }, ietf_done(ref, s.complete)),
+        body = { id = "s1", size = SESSION_SIZE, offset = 7 } }
+    end })
+    local c, ent = scripted_open(ref, s, { session = { chunk = 2000 } })
+    assert(ent:send(c.binary.stream(chunks_of(session_content(17), 500))))
+    same(session_content(17), s.bytes)
   end)
 
   add("H32: an append answered with an offset past what it sent is refused for good", function(ref)

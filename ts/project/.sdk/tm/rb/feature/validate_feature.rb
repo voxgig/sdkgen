@@ -74,6 +74,8 @@ class ProjectNameValidateFeature < ProjectNameBaseFeature
   # is built - the same seam rbac uses one stage earlier.
   def PreSpec(ctx)
     return unless @active && @request
+    # A link that the entity's record holds is used with no request of its own.
+    return if ctx.transfer.is_a?(Hash) && ctx.transfer["held"]
 
     opname = _opname(ctx)
     opspec = _op_spec(ctx, opname)

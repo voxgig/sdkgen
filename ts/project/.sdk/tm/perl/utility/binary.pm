@@ -83,10 +83,10 @@ sub open_at {
 }
 
 
-# The source constructors: `$client->binary->bytes($data, { name, type })`
-# in core; `stream` and `path` belong to a plugin of the binary feature,
-# reached through the client while it is active. Called on the class,
-# `bytes` alone works.
+# The source constructors, the file at a link, and the end of an upload session.
+# `$client->binary->bytes($data, { name, type })` is in core; the others belong to
+# a plugin of the binary feature, reached through the client while it is active.
+# Called on the class, `bytes` alone works.
 package ProjectNameBinary;
 
 sub for_client {
@@ -111,6 +111,22 @@ sub stream {
 sub path {
   my ($self, @args) = @_;
   return $self->_make('fs plugin', 'path', @args);
+}
+
+# A file at a URL the caller holds, moved as a slot handle moves an entity's.
+# The options are method, headers, type, digest, expires, and session, the kind
+# of upload session that the URL opens.
+# (Str $url, HashRef|undef $opts) -> ProjectNameBinaryHandle
+sub link {
+  my ($self, @args) = @_;
+  return $self->_make('indirect plugin', 'link', @args);
+}
+
+# Ends the upload session that a slot's token names, with what it holds.
+# (HashRef $token, HashRef|undef $ctrl) -> undef
+sub abort {
+  my ($self, @args) = @_;
+  return $self->_make('indirect plugin', 'abort', @args);
 }
 
 sub _make {
@@ -188,8 +204,8 @@ sub spent {
   return (grep { ref $_ && $_->spent } @{ $self->{parts} }) ? 1 : 0;
 }
 
-# One attempt's body: the chunks of every part in turn, counted into the
-# transfer.
+# One attempt's body: the chunks of every part in turn. The bytes of its sources
+# are counted into the transfer, not those of a form around them.
 sub open {
   my ($self, $ctx) = @_;
   my @parts = @{ $self->{parts} };
@@ -198,12 +214,20 @@ sub open {
     $transfer->{attempt} = ($transfer->{attempt} || 0) + 1;
     $transfer->{count} = 0;
   }
+  my $counted = sub {
+    my ($chunk) = @_;
+    if (ref $transfer eq 'HASH') {
+      $transfer->{count} += length $chunk;
+      $transfer->{tick}->() if ref $transfer->{tick} eq 'CODE';
+    }
+    return $chunk;
+  };
   my $reader;
   my $next = sub {
     while (1) {
       if ($reader) {
         my $chunk = $reader->();
-        return $chunk if defined $chunk && length $chunk;
+        return $counted->($chunk) if defined $chunk && length $chunk;
         next if defined $chunk;
         $reader = undef;
       }
@@ -222,10 +246,6 @@ sub open {
     if (my $err = $@) {
       $self->{failure} = $err;
       die $err;
-    }
-    if (defined $chunk && ref $transfer eq 'HASH') {
-      $transfer->{count} += length $chunk;
-      $transfer->{tick}->() if ref $transfer->{tick} eq 'CODE';
     }
     return $chunk;
   };
@@ -259,6 +279,14 @@ my $MAXDEPTH = 32;
 sub is_source {
   my ($value) = @_;
   return Scalar::Util::blessed($value) && $value->isa('ProjectNameBinarySourceBase') ? 1 : 0;
+}
+
+# What a write was handed, as a source; undef for what is none, such as a bare
+# stream.
+# (Any $value) -> ProjectNameBinarySourceBase|undef
+sub as_source {
+  my ($value) = @_;
+  return is_source($value) ? $value : defined $value && !ref $value ? ProjectNameBinary->bytes($value) : undef;
 }
 
 # A source read from memory: core sends its bytes as they are.

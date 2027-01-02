@@ -918,14 +918,16 @@ class BinaryTest extends TestCase
     }
 
     // A test client whose slot holds the seed, served as the point declares.
-    private static function offline(array $slot, array $extra = []): ProjectNameSDK
+    private static function offline(array $slot, array $extra = [], ?array $faults = null): ProjectNameSDK
     {
         $media = $slot['point']['response']['media'] ?? $slot['point']['body']['media'] ?? 'application/octet-stream';
         return ProjectNameSDK::test([
             'entity' => [$slot['entity'] => ['p1' => self::params($slot['point'])]],
             'binary' => [$slot['entity'] => ['p1' => [('' === $slot['slot'] ? '$body' : $slot['slot']) =>
                 ['data' => array_values(unpack('C*', self::seeded($slot))), 'type' => $media] + $extra]]],
-        ], ProjectNameTestRunner::atPath(['feature' => ['binary' => ['active' => true]]]));
+        ] + (null === $faults ? [] : ['net' => ['body' => $faults]]),
+            ProjectNameTestRunner::atPath(['feature' => ['binary' => ['active' => true] +
+                (null === $faults ? [] : ['attempts' => 1])]]));
     }
 
     public static function storeCases(): array
@@ -954,7 +956,7 @@ class BinaryTest extends TestCase
             if (null === $read) {
                 continue;
             }
-            $names = ['put'];
+            $names = ['put', 'put, then a fault inside a body'];
             if (self::has('digest')) {
                 $names[] = 'put-digest';
             }
@@ -1055,6 +1057,13 @@ class BinaryTest extends TestCase
                     ['ifNoneMatch' => '*']))->status);
                 $h->put($sdk->binary()->bytes($content), ['ifMatch' => $before]);
                 $this->assertNotSame($before, $h->info()['etag'], 'the stored version did not change');
+                $this->assertSame($content, $h->bytes());
+                return;
+            case 'put, then a fault inside a body':
+                $sdk = self::offline($read, [], ['cut' => ['after' => 3]]);
+                $h = self::storing($sdk, $slot, $read);
+                $h->put($sdk->binary()->bytes($content));
+                $this->assertSame('binary_truncated', self::refused(fn () => $h->bytes())->sdk_code);
                 $this->assertSame($content, $h->bytes());
                 return;
             case 'put-digest':
@@ -1908,6 +1917,19 @@ class BinaryTest extends TestCase
         return self::found()['read'][0] ?? null;
     }
 
+    // The first slot that takes a file of any size at its own endpoint, by no link.
+    private static function ownSlot(): ?array
+    {
+        $linked = self::has('indirect') ? self::linkSlots(['graph', 'google', 'ietf', 'tus']) : [];
+        foreach (self::found()['write'] as $w) {
+            if ([] === array_filter($linked, fn (array $one): bool => 'write' === $one['way'] &&
+                $w['entity'] === $one['entity'] && $w['slot'] === $one['slot'])) {
+                return $w;
+            }
+        }
+        return null;
+    }
+
     private static function writeSlot(): ?array
     {
         $found = self::found();
@@ -1952,7 +1974,8 @@ class BinaryTest extends TestCase
     // sends its whole body at once; `took` says whether each request came
     // whole; `coded` refuses with a compressed text longer than a preview, then
     // with one that only says it is compressed, then with one whose preview is
-    // all that ever comes.
+    // all that ever comes; `unread` answers an upload without reading it; `late`
+    // answers one a while after it has come whole, and says what came.
     private static function listener(string $kind): string
     {
         if (isset(self::$listeners[$kind])) {
@@ -1988,6 +2011,27 @@ class BinaryTest extends TestCase
                         usleep(20000);
                     }
                     if (0 < \$more) { \$open[] = \$sock; continue; }
+                } elseif ('unread' === '{$kind}') {
+                    \$said = str_contains(\$head, ' /done/') ? '200 OK' : '413 Content Too Large';
+                    fwrite(\$sock, "HTTP/1.1 \$said\\r\\ncontent-type: application/json\\r\\ncontent-length: 2\\r\\n\\r\\n{}");
+                    stream_socket_shutdown(\$sock, STREAM_SHUT_WR);
+                    usleep(300000);
+                } elseif ('late' === '{$kind}') {
+                    stream_set_timeout(\$sock, 1, 500000);
+                    \$body = '';
+                    while ('' !== (\$part = (string)fread(\$sock, 65536))) { \$body .= \$part; }
+                    \$size = preg_match('/^content-length: *(\\d+)/im', \$head, \$m) ? \$m[1] : 'none';
+                    fwrite(STDOUT, "ASK \$size " . md5(\$body) . "\\n");
+                    fflush(STDOUT);
+                    @fwrite(\$sock, "HTTP/1.1 200 OK\\r\\ncontent-type: application/json\\r\\ncontent-length: 2\\r\\nconnection: close\\r\\n\\r\\n{}");
+                } elseif ('slowly' === '{$kind}') {
+                    // Reads bit by bit, and says so at the first of them.
+                    for (\$size = 0; '' !== (\$part = (string)fread(\$sock, 65536)); \$size += strlen(\$part)) {
+                        if (0 === \$size) { fwrite(STDOUT, "ASK some\\n"); fflush(STDOUT); }
+                        usleep(10000);
+                    }
+                    fwrite(STDOUT, "ASK \$size\\n");
+                    fflush(STDOUT);
                 } elseif ('took' === '{$kind}') {
                     stream_set_timeout(\$sock, 2);
                     \$body = (string)stream_get_contents(\$sock);
@@ -2124,6 +2168,9 @@ class BinaryTest extends TestCase
         }
         if ([] !== $found['write']) {
             $names[] = 'H34 raw body';
+        }
+        if (null !== self::ownSlot()) {
+            array_push($names, 'early answer', 'upload from memory', 'cancelled upload', 'no connection');
             if (self::has('stream')) {
                 $names[] = 'failed source';
             }
@@ -3349,8 +3396,9 @@ class BinaryTest extends TestCase
         $read = self::readSlot();
         $file = self::hfile();
         $calls = [];
-        $client = fn (string $base, array $opts = []) => new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => $base, 'auth' => ['active' => false],
-            'feature' => ['binary' => array_merge(['active' => true], $opts)]]));
+        $client = fn (string $base, array $opts = [], array $features = []) => new ProjectNameSDK(ProjectNameTestRunner::atPath([
+            'base' => $base, 'auth' => ['active' => false],
+            'feature' => ['binary' => array_merge(['active' => true], $opts), ...$features]]));
         switch ($name) {
             case 'coded refusal':
                 $sdk = $client(self::listener('coded'), ['idle' => 2000]);
@@ -3496,6 +3544,72 @@ class BinaryTest extends TestCase
                     fn ($sdk, $source) => $sdk->{$write['accessor']}()->{$write['op']}(array_merge(
                         self::params($write['point']), $select, ['$body' => $source])));
                 return;
+            case 'early answer':
+                // More than the sockets take at once.
+                $large = str_repeat("\0", 1 << 24);
+                $pieces = function () use ($large): \Generator {
+                    yield $large;
+                };
+                $sources = [fn ($sdk) => $sdk->binary()->bytes($large)];
+                if (self::has('stream')) {
+                    $sources[] = fn ($sdk) => $sdk->binary()->stream($pieces(), ['size' => strlen($large)]);
+                    $sources[] = fn ($sdk) => $sdk->binary()->stream($pieces());
+                }
+                foreach (['' => 413, '/done' => 200] as $path => $status) {
+                    foreach ($sources as $n => $source) {
+                        $sdk = $client(self::listener('unread') . $path);
+                        try {
+                            self::h($sdk, self::ownSlot())->put($source($sdk));
+                            $got = 200;
+                        } catch (ProjectNameError $err) {
+                            $got = $err->status;
+                        }
+                        // Elsewhere than on Linux a reset can take the answer with it before it is read.
+                        $this->assertContains($got, 'Linux' === PHP_OS_FAMILY ? [$status] : [$status, -1], "$path $n");
+                    }
+                }
+                return;
+            case 'upload from memory':
+                // It runs on past the connect limit while it moves.
+                $bytes = substr(str_repeat('0123456789abcde', 14000), 0, 200000);
+                $sdk = $client(self::listener('late'), ['connect' => 1000, 'idle' => 20000]);
+                self::h($sdk, self::ownSlot())->put($bytes);
+                $this->assertSame(['200000 ' . md5($bytes)], self::asks('late'));
+                $sdk = $client(self::listener('late'), ['connect' => 20000, 'idle' => 300]);
+                $err = self::refused(fn () => self::h($sdk, self::ownSlot())->put($bytes), 'timeout');
+                $this->assertSame(['kind' => 'idle', 'ms' => 300], $err->timeout);
+                return;
+            case 'cancelled upload':
+                // One from memory ends with its caller's signal.
+                $h = self::h($client(self::listener('slowly')), self::ownSlot());
+                $stopped = false;
+                $signal = function () use (&$stopped): bool {
+                    return $stopped = $stopped || [] !== self::asks('slowly');
+                };
+                $large = str_repeat('x', 1 << 24);
+                self::refused(fn () => $h->put($large, [], ['signal' => $signal]), 'request_aborted');
+                $took = [];
+                for ($i = 0; $i < 200 && [] === $took; $i++) {
+                    $took = self::asks('slowly');
+                }
+                $this->assertLessThan(strlen($large), (int)($took[0] ?? PHP_INT_MAX));
+                return;
+            case 'no connection':
+                // One that is never made ends at the connect limit.
+                $mute = str_replace('http:', 'https:', self::listener('late'));
+                foreach ([[], ['timeout'], ['timeout', 'retry']] as $on) {
+                    $off = self::featured('retry') ? ['retry' => ['active' => false]] : [];
+                    $on = array_fill_keys(array_filter($on, self::featured(...)), ['active' => true]);
+                    $sdk = $client($mute, ['connect' => 300, 'idle' => 20000], [...$off, ...$on]);
+                    // A retry sends no stream again.
+                    $sources = ['FILE', ...self::has('stream') && count($on) < 2 ?
+                        [$sdk->binary()->stream(new \ArrayIterator(['FILE']), ['size' => 4])] : []];
+                    foreach ($sources as $source) {
+                        $err = self::refused(fn () => self::h($sdk, self::ownSlot())->put($source), 'timeout');
+                        $this->assertSame(['kind' => 'connect', 'ms' => 300], $err->timeout);
+                    }
+                }
+                return;
             case 'failed source':
                 // A request that the far end takes for a whole one stores a file cut short.
                 self::listener('took');
@@ -3507,7 +3621,7 @@ class BinaryTest extends TestCase
                         throw new \RuntimeException('lost');
                     })();
                     $this->assertSame('binary_source_refused', self::refused(fn () =>
-                        self::h($sdk, self::writeSlot())->put($sdk->binary()->stream($pieces, $opts)))->sdk_code);
+                        self::h($sdk, self::ownSlot())->put($sdk->binary()->stream($pieces, $opts)))->sdk_code);
                 }
                 $this->assertSame(['cut', 'cut'], self::asks('took'));
                 return;

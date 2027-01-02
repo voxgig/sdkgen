@@ -14,7 +14,9 @@ require_once __DIR__ . '/../utility/Transfer.php';
 // `timeout` (ms) hint that transport implementations can honour (e.g. cURL
 // CURLOPT_TIMEOUT), and the wall clock is checked after the inner call —
 // when the deadline has passed the call resolves to a `timeout` error even
-// if the transport eventually returned. Mirrors
+// if the transport eventually returned. What is sent again beneath, by a retry
+// or along a redirect, has what is left until `deadline`, past which the
+// definition's signal is done. Mirrors
 // ts/src/feature/timeout/TimeoutFeature.ts within those limits.
 class ProjectNameTimeoutFeature extends ProjectNameBaseFeature
 {
@@ -64,6 +66,10 @@ class ProjectNameTimeoutFeature extends ProjectNameBaseFeature
         if (!isset($fetchdef['timeout'])) {
             $fetchdef['timeout'] = $ms;
         }
+        $end = microtime(true) + $ms / 1000;
+        $signal = $fetchdef['signal'] ?? null;
+        $fetchdef['deadline'] = $end;
+        $fetchdef['signal'] = static fn(): bool => $end <= microtime(true) || ProjectNameControl::cancelled($signal);
 
         $start = $this->_now();
         [$res, $err] = $inner($ctx, $url, $fetchdef);

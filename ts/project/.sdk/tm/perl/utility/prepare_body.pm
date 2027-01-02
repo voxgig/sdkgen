@@ -48,6 +48,30 @@ my $match_body = sub {
   return $body;
 };
 
+# A caller's bare stream can be read once: read into memory, within maxBuffer, so
+# that a retry sends the same bytes. The caller's signal ends it between reads, as
+# nothing interrupts one. Answers (bytes, undef) or (undef, error).
+# (ProjectNameContext $ctx, Any $stream) -> (Str|undef, ProjectNameError|undef)
+sub stream_bytes {
+  my ($ctx, $stream) = @_;
+  my $max = ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{'limit.buffer'});
+  $max = 16777216 unless defined $max && !ref $max && Scalar::Util::looks_like_number($max);
+  my $next = chunk_reader($stream);
+  my $aborted = 0;
+  my $bytes = read_within(sub {
+    my $chunk = $next->();
+    $aborted = ProjectNameHelpers::cancelled($ctx->{ctrl}{signal});
+    return $aborted ? undef : $chunk;
+  }, $max);
+  return ($bytes, undef) if defined $bytes && !$aborted;
+  close($stream) if Scalar::Util::openhandle($stream);
+  return (undef, $ctx->make_error('request_aborted', 'request aborted')) if $aborted;
+  return (undef, $ctx->make_error('binary_too_large', 'A stream given as the body is read into memory '
+    . 'before it is sent, and this one is longer than '
+    . $ProjectNameOption::OPTION{'limit.buffer'}{path} . " ($max bytes): send it as "
+    . '$client->binary->stream(...), which the binary feature streams.'));
+}
+
 # The encoded body, with its content type replacing any the headers carry:
 # a multipart boundary is the encoder's alone to choose. An error is
 # answered as the body, for make_spec to raise.
@@ -89,17 +113,10 @@ $REGISTRY{prepare_body} = sub {
     return $refused if $refused;
 
     if (is_raw_request($ctx->{point})) {
-      # A caller's bare stream can be read once; it is read now, within
-      # maxBuffer, so that a retry sends the same bytes. A source's stream is
-      # never buffered.
-      my $max = ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{'limit.buffer'});
-      $max = 16777216 unless defined $max && !ref $max && Scalar::Util::looks_like_number($max);
-      my $raw = raw_body($ctx->{sources}, $max);
-      return $ctx->make_error('binary_too_large', 'A stream given as the body is read into memory '
-        . 'before it is sent, and this one is longer than '
-        . $ProjectNameOption::OPTION{'limit.buffer'}{path} . " ($max bytes): send it as "
-        . '$client->binary->stream(...), which the binary feature streams.')
-        if !defined $raw && defined ProjectNameHelpers::gp($ctx->{sources}, '$body');
+      # A source's stream is never buffered.
+      my ($raw, $err) = $ctx->{sources}{$ProjectNameUtilities::RAW_BODY};
+      ($raw, $err) = stream_bytes($ctx, $raw) if chunk_reader($raw);
+      return $err if $err;
       return in_memory($raw) ? $raw->data
         : is_source($raw) ? ProjectNameBodyPlan->new([$raw], $raw->type) : $raw;
     }

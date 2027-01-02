@@ -165,6 +165,50 @@ function M.header_integer(headers, name)
 end
 
 
+-- Days from the epoch to a proleptic Gregorian date.
+---@param y integer
+---@param m integer
+---@param d integer
+---@return integer
+function M.days_from_civil(y, m, d)
+  if m <= 2 then
+    y = y - 1
+  end
+  local era = y // 400
+  local yoe = y - era * 400
+  local doy = (153 * ((m + 9) % 12) + 2) // 5 + d - 1
+  return era * 146097 + yoe * 365 + yoe // 4 - yoe // 100 + doy - 719468
+end
+
+
+local MONTHS = "JanFebMarAprMayJunJulAugSepOctNovDec"
+local DAYS = " Mon Tue Wed Thu Fri Sat Sun "
+
+-- RFC 9110 Retry-After: delay-seconds or an IMF-fixdate, else nil.
+---@param value string
+---@param now number
+---@return number?
+function M.retry_after_ms(value, now)
+  local s = string.match(value, "^[ \t]*(.-)[ \t]*$")
+  if string.match(s, "^%d+$") then
+    return tonumber(s) * 1000
+  end
+  local wd, day, mon, year, hour, min, sec =
+    string.match(s, "^(%a%a%a), (%d%d) (%a%a%a) (%d%d%d%d) (%d%d):(%d%d):(%d%d) GMT$")
+  if wd == nil or not string.find(DAYS, " " .. wd .. " ", 1, true) then
+    return nil
+  end
+  local mi = string.find(MONTHS, mon, 1, true)
+  day, year, hour = math.tointeger(tonumber(day)), math.tointeger(tonumber(year)), math.tointeger(tonumber(hour))
+  min, sec = math.tointeger(tonumber(min)), math.tointeger(tonumber(sec))
+  if mi == nil or (mi - 1) % 3 ~= 0 or day < 1 or day > 31 or hour > 23 or min > 59 or sec > 60 then
+    return nil
+  end
+  local at = (((M.days_from_civil(year, (mi - 1) // 3 + 1, day) * 24 + hour) * 60 + min) * 60 + sec) * 1000
+  return math.max(0, at - now)
+end
+
+
 -- Every response type a point declares, in model order.
 ---@param point table?
 ---@return string[]
@@ -312,34 +356,6 @@ function M.media_headers(point, headers)
   end
 
   return headers
-end
-
--- A string, of bytes or text, sent as it is. A caller's bare stream is read
--- into memory within `max` bytes, and answers nil past them, read no further.
----@param values table
----@param max integer
----@return any
-function M.raw_body(values, max)
-  if type(values) ~= "table" then
-    return nil
-  end
-  local raw = values[M.RAW_BODY]
-  local read = M.chunk_reader(raw)
-  if read == nil or max == nil then
-    return raw
-  end
-  local parts, size = {}, 0
-  while true do
-    local chunk = read()
-    if chunk == nil then
-      return table.concat(parts)
-    end
-    size = size + #chunk
-    if max < size then
-      return nil
-    end
-    parts[#parts + 1] = chunk
-  end
 end
 
 return M

@@ -1,9 +1,10 @@
 
 const { headerValue, isStream, defineHeader } = require('./MediaUtility')
 const {
-  cancelBody, checkEmpty, hopRefusal, redirectRefused, registerCapability, resendBody, timedTransfer,
-  transferOf,
+  PIECE, cancelBody, checkEmpty, hopRefusal, redirectRefused, registerCapability, resendBody,
+  timedTransfer, transferOf,
 } = require('./TransferUtility')
+const { toBytes } = require('./BinaryUtility')
 const { OPTION, featureOption, option } = require('./OptionUtility')
 const { apiOrigin, bareChecked, isBare, linkOf, markBare, originOf, trustHolds } = require('./OriginUtility')
 
@@ -269,9 +270,10 @@ function tlsTrust(fingerprintopt, caopt) {
  * @param {string} first
  * @param {{ pin: string, ca: string } | undefined} trust
  * @param {boolean} [plain]
+ * @param {{ moved?: () => void }} [clock]
  * @returns {any}
  */
-function nodeFetch(ctx, first, trust, plain = false) {
+function nodeFetch(ctx, first, trust, plain = false, clock = {}) {
   const builtin = globalThis.process.getBuiltinModule
   const tls = builtin('node:tls')
   const http = builtin('node:http')
@@ -341,18 +343,28 @@ function nodeFetch(ctx, first, trust, plain = false) {
     })
   }
 
-  // A stream, a Blob or a framed body is sent as it is read, never gathered.
+  /**
+   * @param {Uint8Array} bytes
+   * @returns {Generator<Uint8Array>}
+   */
+  function* pieces(bytes) {
+    for (let at = 0; at < bytes.byteLength; at += PIECE) {
+      yield bytes.subarray(at, at + PIECE)
+    }
+  }
+
+  // A stream, a Blob or a framed body is sent as it is read, never gathered, and
+  // what a file transfer holds in memory goes in pieces, as its clock has to see.
   /**
    * @param {Record<string, any>} def
    * @returns {{ data?: any, type?: string, size?: number }}
    */
   function body(def) {
     const raw = def.body
-    if (null == raw || 'string' === typeof raw || ArrayBuffer.isView(raw)) {
-      return { data: raw }
-    }
-    if (raw instanceof ArrayBuffer) {
-      return { data: new Uint8Array(raw) }
+    if (null == raw || 'string' === typeof raw || ArrayBuffer.isView(raw) || raw instanceof ArrayBuffer) {
+      const bytes = null == raw ? undefined : toBytes(raw)
+      return null == clock.moved || !bytes?.byteLength ? { data: 'string' === typeof raw ? raw : bytes } :
+        { data: Readable.from(pieces(bytes)), size: bytes.byteLength }
     }
     if ('function' === typeof raw.getReader) {
       return { data: Readable.fromWeb(raw) }
@@ -439,17 +451,30 @@ function nodeFetch(ctx, first, trust, plain = false) {
         Object.defineProperty(response, 'url', { value: fullurl })
         resolve(response)
       })
-      req.on('error', reject)
-      if (null != data && 'function' === typeof data.pipe) {
+      const streams = 'function' === typeof data?.pipe
+      req.on('error', (/** @type {any} */ err) => {
+        streams && data.destroy()
+        reject(err)
+      })
+      if (!streams) {
+        req.end(data)
+        return
+      }
+
+      const start = () => {
+        if (!isStream(def.body)) {
+          clock.moved?.()
+        }
         pipeline(data, req, (/** @type {any} */ err) => {
           if (null != err) {
             reject(err)
           }
         })
       }
-      else {
-        req.end(data)
-      }
+      // Nothing of a body is read before there is a connection to take it.
+      req.once('socket', (/** @type {any} */ sock) => sock.connecting ?
+        sock.once(secure ? 'secureConnect' : 'connect', start) : start())
+      req.on('drain', () => clock.moved?.())
     })
   }
 }
@@ -505,7 +530,10 @@ async function fetcher(ctx, fullurl, fetchdef) {
   // Node's fetch can throw from a socket handler, past every caller, when a
   // body is cut while its reader is behind; a transfer goes by node:http.
   const transfer = null != transferOf(ctx, fetchdef) && PLATFORM_FETCH === sysfetch
-  const sender = own && node && (null != trust || transfer) ? nodeFetch(ctx, fullurl, trust, transfer) : sysfetch
+  /** @type {{ moved?: () => void } | undefined} */
+  const clock = own && node && transfer && null == fetchdef.dispatcher ? {} : undefined
+  const sender = own && node && (null != trust || transfer) ?
+    nodeFetch(ctx, fullurl, trust, transfer, clock) : sysfetch
 
   if (!bare) {
     defaultUserAgent(fetchdef)
@@ -530,7 +558,7 @@ async function fetcher(ctx, fullurl, fetchdef) {
     followRedirects(ctx, fetch, fullurl, def) :
     fetch(fullurl, refuses ? { ...def, redirect: 'error' } : def)
 
-  return null == transferOf(ctx, fetchdef) ? send(fetchdef) : timedTransfer(ctx, fetchdef, send)
+  return null == transferOf(ctx, fetchdef) ? send(fetchdef) : timedTransfer(ctx, fetchdef, send, clock)
 }
 
 

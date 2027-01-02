@@ -12,6 +12,8 @@ local BaseFeature = require("feature.base_feature")
 local helpers = require("core.helpers")
 local Control = require("core.control")
 local ascii = require("utility.ascii")
+local media = require("utility.media")
+local transfer = require("utility.transfer")
 
 local RetryFeature = {}
 RetryFeature.__index = RetryFeature
@@ -23,7 +25,8 @@ local RETRY_STATUSES = { 408, 425, 429, 500, 502, 503, 504 }
 
 -- The SDK's own refusals: another attempt would be refused the same way.
 local REFUSED = {
-  binary_redirect_refused = true, binary_source_refused = true, binary_source_spent = true,
+  binary_link_refused = true, binary_redirect_refused = true, binary_source_refused = true,
+  binary_source_spent = true,
   fetch_getonly_block = true, fetch_invalid = true, fetch_mode_block = true,
   fetch_test_block = true, fetch_tls = true, hmac_body = true, hmac_credential = true,
   hmac_digest = true, hmac_secret = true, request_aborted = true, request_body_encode = true,
@@ -100,8 +103,14 @@ function RetryFeature:_with_retry(ctx, fullurl, fetchdef, inner)
     end
 
     -- A stream is sent again only from its reopen, and only where sending
-    -- again has the same effect.
-    local transfer = require("utility.transfer")
+    -- again has the same effect. A file sent to a link by a POST or a PATCH could
+    -- be there twice, and an append to an upload session is sent again from the
+    -- offset that the session reads.
+    local moved = transfer.transfer_of(ctx, fetchdef)
+    local method = ascii.upper(ascii.text(fetchdef["method"]))
+    if moved ~= nil and moved.via == "link" and (moved.append or method == "PATCH" or method == "POST") then
+      return res, err
+    end
     if transfer.is_stream_body(fetchdef["body"]) then
       if not transfer.idempotent(ctx, fetchdef) then
         return res, err
@@ -177,46 +186,7 @@ function RetryFeature:_retry_after(res)
   if v == nil then
     return nil
   end
-  return RetryFeature.retry_after_ms(ascii.text(v), helpers.now_ms())
-end
-
-
-local MONTHS = "JanFebMarAprMayJunJulAugSepOctNovDec"
-local DAYS = " Mon Tue Wed Thu Fri Sat Sun "
-
-
--- Days from 1970-01-01 to a proleptic Gregorian date.
-local function days_from_civil(y, m, d)
-  if m <= 2 then
-    y = y - 1
-  end
-  local era = math.floor(y / 400)
-  local yoe = y - era * 400
-  local mp = (m + 9) % 12
-  local doy = math.floor((153 * mp + 2) / 5) + d - 1
-  local doe = yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy
-  return era * 146097 + doe - 719468
-end
-
-
--- RFC 9110 Retry-After: delay-seconds or an IMF-fixdate, else nil.
-function RetryFeature.retry_after_ms(value, now)
-  local s = value:gsub("^[ \t]+", ""):gsub("[ \t]+$", "")
-  if s:match("^%d+$") then
-    return tonumber(s) * 1000
-  end
-  local wd, day, mon, year, hour, min, sec =
-    s:match("^(%a%a%a), (%d%d) (%a%a%a) (%d%d%d%d) (%d%d):(%d%d):(%d%d) GMT$")
-  if wd == nil or not DAYS:find(" " .. wd .. " ", 1, true) then
-    return nil
-  end
-  local mi = MONTHS:find(mon, 1, true)
-  day, year, hour, min, sec = tonumber(day), tonumber(year), tonumber(hour), tonumber(min), tonumber(sec)
-  if mi == nil or (mi - 1) % 3 ~= 0 or day < 1 or day > 31 or hour > 23 or min > 59 or sec > 60 then
-    return nil
-  end
-  local at = (((days_from_civil(year, (mi - 1) / 3 + 1, day) * 24 + hour) * 60 + min) * 60 + sec) * 1000
-  return math.max(0, at - now)
+  return media.retry_after_ms(ascii.text(v), helpers.now_ms())
 end
 
 

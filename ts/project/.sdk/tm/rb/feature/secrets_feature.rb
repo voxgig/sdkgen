@@ -175,7 +175,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     headers = res["headers"]
     location = headers.is_a?(Hash) ? headers["location"] : nil
     return nil unless location.is_a?(String) && !location.empty?
-    nxt = URI.join(at, location)
+    nxt = ProjectNameUtilities.joined(at, location)
     here = URI.parse(url)
     origin = ->(u) { [u.scheme.to_s.downcase, u.host.to_s.downcase, u.port] }
     origin.call(nxt) == origin.call(here) ? nxt.to_s : nil
@@ -435,7 +435,8 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
 
     # A call that passes the client's one credential itself needs nothing
     # resolved or refreshed for it.
-    own = ProjectNameUtilities.own_names(ctx)
+    transfer = ProjectNameUtilities.transfer_of(ctx, fetchdef)
+    own = (transfer.is_a?(Hash) ? transfer["names"] : nil) || ProjectNameUtilities.own_names(ctx)
     owned = !@target.nil? && _owns(own, @target)
     if @initerr.nil? && @lone && owned
       ProjectNameUtilities.register_query(@ctx, url)

@@ -46,7 +46,8 @@ module ProjectNameUtilities
   end
 
   # A caller's bare stream is read into memory before the first attempt, so
-  # that a retry sends the same bytes, and only within maxBuffer.
+  # that a retry sends the same bytes, and only within maxBuffer. The caller's
+  # signal ends it between reads, as nothing interrupts one.
   # @param ctx [ProjectNameContext]
   # @param raw [IO, Enumerable]
   # @return [String, ProjectNameError]
@@ -61,6 +62,10 @@ module ProjectNameUtilities
       end
     } : raw.each
     chunks.each do |chunk|
+      if binary_cancelled?(ctx)
+        raw.close if raw.respond_to?(:close)
+        return ctx.make_error("request_aborted", "request aborted")
+      end
       out << to_bytes(chunk)
       next if out.bytesize <= max
       raw.close if raw.respond_to?(:close)

@@ -1,8 +1,12 @@
 # ProjectName SDK control
 
 class ProjectNameControl
-  attr_accessor :throw_err, :err, :explain, :actor, :paging, :transfer, :progress, :signal, :accept,
-                :headers
+  # A control's own member, a Hash that takes what its call was answered.
+  HEARD = Object.new.freeze
+
+  attr_accessor :throw_err, :explain, :actor, :paging, :transfer, :progress, :signal, :accept,
+                :headers, :heard
+  attr_reader :err
 
   def initialize(opts = {})
     @throw_err = opts[:throw_err]
@@ -23,6 +27,12 @@ class ProjectNameControl
     # Cancels the request: a callable of no arguments, true once cancelled,
     # or an object answering aborted? or aborted.
     @signal = opts[:signal]
+    @heard = nil
+  end
+
+  def err=(err)
+    @err = err
+    @heard["err"] = err unless @heard.nil?
   end
 
   def self.cancelled?(signal)

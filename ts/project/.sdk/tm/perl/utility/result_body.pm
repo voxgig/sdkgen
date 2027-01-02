@@ -21,7 +21,7 @@ package ProjectNameUtilities;
 our %REGISTRY;
 
 # What an error answer to a file point is read to.
-my $ERROR_BODY_MAX = 65536;
+our $ERROR_BODY_MAX = 65536;
 
 $REGISTRY{result_body} = sub {
   my ($ctx) = @_;
@@ -40,14 +40,7 @@ $REGISTRY{result_body} = sub {
   if ($result && $response && !$response->{err} && 400 <= ($result->{status} // 0)
     && ProjectNameHelpers::is_true(ProjectNameHelpers::gpath($ctx->{point}, 'response.binary'))
     && ref $response->{stream} eq 'CODE') {
-    my $text = '';
-    while (length($text) < $ERROR_BODY_MAX) {
-      my $chunk = eval { $response->{stream}->() };
-      last unless defined $chunk;
-      $text .= ProjectNameBinary::to_bytes($chunk);
-    }
-    $response->{cancel}->() if ref $response->{cancel} eq 'CODE';
-    $text = substr($text, 0, $ERROR_BODY_MAX);
+    my $text = bounded_text($response, $ERROR_BODY_MAX);
     # A body that is not JSON is no record; the parser's own complaint about
     # it is not the caller's to read.
     my $parsed = $text =~ /\S/
@@ -239,6 +232,36 @@ sub read_bounded {
 }
 
 use constant BODY_PREVIEW_LENGTH => 160;
+
+# A body's first `$max` bytes; the rest is never read, nor anything after a read
+# that fails.
+# (HashRef $response, Int $max) -> Str
+sub bounded_text {
+  my ($response, $max) = @_;
+  my $whole = $response->{stream} // $response->{body};
+  my $next = chunk_reader($whole) // sub { my $body = ref $whole ? undef : $whole; $whole = undef; $body };
+  my $text = '';
+  while (length $text < $max) {
+    my $chunk = eval { $next->() };
+    last unless defined $chunk;
+    $text .= ProjectNameBinary::to_bytes($chunk);
+  }
+  cancel_body($response);
+  return substr($text, 0, $max);
+}
+
+# What an answer that carries no file says of it: the start of a text body, and
+# none of any other.
+# (ProjectNameContext $ctx, HashRef $response) -> Str
+sub answer_detail {
+  my ($ctx, $response) = @_;
+  my $type = header_value($response->{headers}, 'content-type');
+  my $quoted = !is_binary_response(undef, $type);
+  my $text = $quoted ? _body_preview($ctx, bounded_text($response, $ERROR_BODY_MAX)) : '';
+  cancel_body($response) unless $quoted;
+  return 'HTTP ' . ($response->{status} // -1) . ', content-type ' . ('' eq $type ? 'none' : $type)
+    . ('' eq $text ? '' : ", body: $text");
+}
 
 # A body that is not JSON. An HTTP failure keeps its own error, with the
 # response described; otherwise the code tells a wrong content type from

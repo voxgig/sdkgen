@@ -6,7 +6,7 @@ from urllib.parse import unquote_plus, urljoin, urlsplit, urlunsplit
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.utility.origin import api_origin, origin_of
-from projectname_sdk.utility.plain import wire_text
+from projectname_sdk.utility.plain import digits_number, wire_text
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 
@@ -371,7 +371,7 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
         if href is not None:
             paging["next"] = href if named else paging["next"] or href
         elif self._by_number(ctx.point, nxt):
-            paging["nextPage"] = paging["nextPage"] or int(nxt)
+            paging["nextPage"] = paging["nextPage"] or digits_number(wire_text(nxt))
         elif nxt is not None:
             paging["cursor"] = nxt
         if form.get("cursor") is not None:
@@ -536,7 +536,7 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
         def count(part, names):
             place = form.get(part)
             vals = [held.get(name) for name in names] if place is None else [_at(result, place)]
-            return next((int(wire_text(val)) for val in vals if _whole(val)), None)
+            return next((digits_number(wire_text(val)) for val in vals if _whole(val)), None)
 
         asked = after - self._start(ctx.point)
         pages = count("pages", _PAGES)

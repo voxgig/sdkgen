@@ -5,7 +5,7 @@ import {
   cmp, each, names, cmap,
   List, File, Content, Copy, Folder, Fragment, Line, FeatureHook,
   inactiveFeatureExcludes,
-  targetFeatures, pluginExcludes, codecExcludes, copiedFiles,
+  targetFeatures, pluginExcludes, codecExcludes, linkedSlotOptions, copiedFiles,
   TEST_CONTROL_EXCLUDE,
   TargetLicense,
   LICENSE_EXCLUDE,
@@ -69,7 +69,7 @@ const Main = cmp(async function Main(props: any) {
   const from = 'tm/' + target.name
   const exclude = [LICENSE_EXCLUDE, /src\//, TEST_CONTROL_EXCLUDE,
     ...containerExcludes, ...inactiveFeatureExcludes(props.ctx$, target), ...pluginExcludes(model),
-    ...codecExcludes(model)]
+    ...codecExcludes(model, linkedSlotOptions(model, target))]
 
   const own = luaPackage(model)
   const replace = { ...props.ctx$.stdrep, ...ownModules(model) }

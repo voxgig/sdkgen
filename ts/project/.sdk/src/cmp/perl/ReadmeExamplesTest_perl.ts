@@ -94,8 +94,9 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
 #      seed what it loads, or in a file example, whose record and content are
 #      seeded. Each block runs in a directory of its own, removed after,
 #      since a file example writes where it runs. A block that drives an
-#      upload session is syntax-checked only: the mock answers no session.
-#      Each ${sdkClass}->new the block runs is also built as written, outside
+#      entity which is an upload session other than one in parts is
+#      syntax-checked only: the mock answers no such session. Each
+#      ${sdkClass}->new the block runs is also built as written, outside
 #      test mode, and a client the SDK refuses with its own error FAILS the
 #      block: a reader running it would get that error. An environment
 #      variable the block reads, unset here, and a credential option it passes
@@ -157,7 +158,8 @@ my %FILE_BINARY = %{ +${perlData(files.binary)} };
 # The simulated network the seed adds, where a file example resumes a download.
 my %FILE_NET = %{ +${perlData(files.net ?? {})} };
 
-# A block that drives an upload session, which the mock does not answer.
+# A block that drives an entity which is an upload session, which the mock does not
+# answer, but for one in parts.
 my $SESSION_CALL = ${0 === sessions.length ? 'undef' :
     'qr/\\$client->(?:' + sessions.join('|') + ')\\b[\\s\\S]*->(?:send|resume)\\b/'};
 
@@ -191,10 +193,10 @@ my $FATAL = qr/Can't locate object method|Can't locate \\S+ in \\@INC|Undefined 
 # gets for a record the mock does not hold.
 my $NOT_FOUND = qr/\\b404\\b|not found/i;
 
-# A file's handle, not the client's builder of the same name. A file example's
-# record is seeded, so a not-found there fails, as it does in a block that
+# A file's handle, not the client's builder of the same name, or an upload. A file
+# example's record is seeded, so a not-found there fails, as it does in a block that
 # makes its own mock client.
-my $FILE_HANDLE = qr/(?<!\\$client)->binary\\b/;
+my $FILE_HANDLE = qr/(?<!\\$client)->binary\\b|->send\\(/;
 
 my $FENCE = chr(96) x 3;
 
@@ -318,7 +320,8 @@ sub fixtures_literal {
   for my $name (sort keys %ENTITIES) {
     $refs{$name} = $ENTITIES{$name} if $block =~ /->\\Q$name\\E\\b/;
   }
-  %refs = %ENTITIES unless %refs;
+  # The file of an upload can go to a record of another entity.
+  %refs = %ENTITIES if !%refs || 0 <= index $block, '->send(';
   my %entity;
   my %binary;
   for my $storage (values %refs) {
@@ -620,7 +623,7 @@ ok(scalar(@BLOCKS) > 0, 'docs contain perl examples');
       $c->{illustration}, $c->{unclassified} ? ' UNCLASSIFIED=' . $c->{unclassified} : ''));
     note(sprintf('%-16s executed blocks %s%s', $doc,
       @{ $c->{ran} } ? join(', ', @{ $c->{ran} }) : 'none',
-      @{ $c->{session} } ? '; syntax-checked only, as the mock answers no upload session: '
+      @{ $c->{session} } ? '; syntax-checked only, as the mock answers no such upload session: '
         . join(', ', @{ $c->{session} }) : ''));
   }
 

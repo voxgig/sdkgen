@@ -636,6 +636,16 @@ func defaultHTTPFetch(ctx *core.Context, first string, fullurl string, fetchdef 
 	if err != nil {
 		return nil, err
 	}
+	// What a file transfer holds in memory goes as a stream of its length does:
+	// its clock is told of each piece.
+	if clock, ok := fetchdef["timed"].(*transferTimer); ok && nil != req.GetBody && 0 < req.ContentLength {
+		whole := req.GetBody
+		req.GetBody = func() (io.ReadCloser, error) {
+			inner, err := whole()
+			return &tickingReader{inner: inner, timer: clock}, err
+		}
+		req.Body, _ = req.GetBody()
+	}
 	// A stream is sent again on a hop only from a fresh body, never buffered.
 	// Under a manual redirect the SDK's hop loop sends it again itself.
 	if reopen, ok := fetchdef["reopen"].(func() io.Reader); ok && "manual" != fetchdef["redirect"] {
@@ -944,7 +954,7 @@ func fetcherUtil(ctx *core.Context, fullurl string, fetchdef map[string]any) (an
 	if nil == transferOf(ctx, fetchdef) {
 		return send(ctx, fetchdef)
 	}
-	return timedTransfer(ctx, fetchdef, send)
+	return timedTransfer(ctx, fetchdef, nil == sysFetch, send)
 }
 
 // The one way to send a request to another origin: bare, with the headers
