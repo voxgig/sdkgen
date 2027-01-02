@@ -2061,6 +2061,54 @@ public partial class BinaryTest
         public void Dispose() => _listener.Stop();
     }
 
+    // A raw socket that writes what a callback has for a request's path, and then
+    // holds the connection.
+    private sealed class Odd : IDisposable
+    {
+        private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+        private readonly List<TcpClient> _held = new();
+        public readonly string Base;
+
+        public Odd(Func<string, byte[]> says)
+        {
+            _listener.Start();
+            Base = "http://127.0.0.1:" + ((IPEndPoint)_listener.LocalEndpoint).Port;
+            Task.Run(() =>
+            {
+                while (true)
+                {
+                    try
+                    {
+                        var conn = _listener.AcceptTcpClient();
+                        lock (_held)
+                        {
+                            _held.Add(conn);
+                        }
+                        Task.Run(() =>
+                        {
+                            var head = new byte[65536];
+                            var n = conn.GetStream().Read(head, 0, head.Length);
+                            conn.GetStream().Write(says(Encoding.Latin1.GetString(head, 0, n).Split(' ')[1]));
+                        });
+                    }
+                    catch (Exception)
+                    {
+                        return;
+                    }
+                }
+            });
+        }
+
+        public void Dispose()
+        {
+            _listener.Stop();
+            lock (_held)
+            {
+                _held.ForEach(conn => conn.Dispose());
+            }
+        }
+    }
+
     private static ProjectNameSDK Live(string base_, Dictionary<string, object?>? opts = null)
     {
         var binary = new Dictionary<string, object?> { ["active"] = true };
@@ -2240,6 +2288,40 @@ public partial class BinaryTest
                     var (_, h) = HandleOf(Live(whole.Base, opts), read);
                     Check(body.Length == h.Bytes().Length, "bytes");
                 }
+            });
+
+            Add("a refusal keeps its status and a redirect is followed, whatever becomes of their text", () =>
+            {
+                static byte[] Say(string status, string headers, byte[] text) => Encoding.ASCII.GetBytes(
+                    "HTTP/1.1 " + status + "\r\nconnection: close\r\ncontent-type: " + headers + "\r\n\r\n").Concat(text).ToArray();
+                static string Coded(byte[] text) =>
+                    "application/json\r\ncontent-encoding: gzip\r\ncontent-length: " + text.Length;
+                var why = Encoding.ASCII.GetBytes("{\"why\":\"held\"}");
+                using var zipped = new MemoryStream();
+                using (var zip = new GZipStream(zipped, CompressionMode.Compress, true))
+                {
+                    zip.Write(why);
+                }
+                // What states no length has no end either.
+                using var odd = new Odd(path => path.Split('/')[1] switch
+                {
+                    "open" => Say("403 Forbidden", "application/json", why),
+                    "coded" => Say("403 Forbidden", Coded(zipped.ToArray()), zipped.ToArray()),
+                    "false" => Say("403 Forbidden", Coded(why), why),
+                    "moved" => Say("302 Found", "application/json\r\nlocation: /file", why),
+                    _ => Say("200 OK", media + "\r\ncontent-length: 4", Encoding.ASCII.GetBytes("FILE")),
+                });
+                byte[] Reads(string path, int limit) =>
+                    HandleOf(Live(odd.Base + path, Map(("connect", limit), ("idle", limit))), read).H.Bytes();
+                foreach (var (path, body) in new[] { ("/open", "{\"why\":\"held\"}"), ("/coded", "{\"why\":\"held\"}"), ("/false", "null") })
+                {
+                    var err = RefusedAs("request_status", () => Reads(path, 1000));
+                    var said = Text((err.ResultVal as Dictionary<string, object?>)?.GetValueOrDefault("body"));
+                    Check(403 == err.Status && body == said, path + ": " + err.Status + " " + said);
+                }
+                var began = System.Diagnostics.Stopwatch.StartNew();
+                Check("FILE" == Encoding.ASCII.GetString(Reads("/moved", 20000)), "the redirect");
+                Check(began.ElapsedMilliseconds < 10000, "followed after " + began.ElapsedMilliseconds + " ms");
             });
 
             Add("A11: a redirect's body is closed, followed or refused", () =>

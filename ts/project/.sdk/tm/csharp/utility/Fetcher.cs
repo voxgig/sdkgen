@@ -859,6 +859,9 @@ public static partial class SdkUtility
         }
     }
 
+    private static bool Redirects(int status, object? headers) =>
+        RedirectStatus.Contains(status) && "" != Response.HeaderValue(headers, "location");
+
     private static Dictionary<string, object?> SendOnce(
         string fullurl, string method, Dictionary<string, object?> fetchdef, (string Pin, string Ca)? trust,
         Context? ctx, TransferClock? clock)
@@ -947,19 +950,20 @@ public static partial class SdkUtility
         }
 
         // A raw response is left unread for the raw codec, which reads it to
-        // maxBuffer and disposes it; a failure is read as text, as ever. So is each
-        // answer at a link, a failure too, whose operation answers JSON.
-        var leg = TransferOf(ctx, fetchdef)?.GetValueOrDefault("leg") is true;
-        var raw = leg || "raw".Equals(StructUtils.GetProp(StructUtils.GetProp(ctx?.Point, "response"), "kind"));
-        // So is an event stream to a JSON call, by the result step.
-        HttpContent? events = null;
-        if (!raw && ctx != null)
+        // maxBuffer and disposes it. So is a file's refusal, whose status stands
+        // however its text ends; that of a raw text is read here.
+        var raw = Unread(ctx, fetchdef);
+        // So is an event stream to a JSON call, by the result step, and the body of
+        // a redirect, which whoever follows it lets go.
+        HttpContent? unread = null;
+        if (!raw)
         {
             req.Options.Set(ArrivalHandler.Arrived, answer =>
             {
-                if ("events" == AnswerReader(ctx, (int)answer.StatusCode, HeadersOf(answer, answer.Content)).Reader)
+                var (code, told) = ((int)answer.StatusCode, HeadersOf(answer, answer.Content));
+                if (Redirects(code, told) || (ctx != null && "events" == AnswerReader(ctx, code, told).Reader))
                 {
-                    events = answer.Content;
+                    unread = answer.Content;
                     answer.Content = new ByteArrayContent(Array.Empty<byte>());
                 }
             });
@@ -975,49 +979,52 @@ public static partial class SdkUtility
             throw AbortError(ctx);
         }
 
-        var resheaders = HeadersOf(resp, events ?? resp.Content);
+        var resheaders = HeadersOf(resp, unread ?? resp.Content);
         var status = (int)resp.StatusCode;
-        if (events != null || leg || raw && 200 <= status && status < 300)
+        var answer = new Dictionary<string, object?>
         {
-            return new Dictionary<string, object?>
-            {
-                ["status"] = status,
-                ["statusText"] = resp.ReasonPhrase ?? "",
-                ["headers"] = resheaders,
-                ["body"] = Decoded((events ?? resp.Content).ReadAsStream(), resheaders),
-                ["url"] = fullurl,
-            };
+            ["status"] = status,
+            ["statusText"] = resp.ReasonPhrase ?? "",
+            ["headers"] = resheaders,
+            // Where the answer came from, which the cost feature checks before it reads a price.
+            ["url"] = fullurl,
+        };
+        if (unread != null || raw && (200 <= status && status < 300 || IsBinaryPoint(ctx) || IsLeg(ctx, fetchdef) ||
+            Redirects(status, resheaders)))
+        {
+            answer["body"] = Decoded((unread ?? resp.Content).ReadAsStream(), resheaders);
+            return answer;
         }
 
         using var held = resp;
-        var bodyText = raw && 400 <= status && IsBinaryPoint(ctx)
-            ? Encoding.UTF8.GetString(Head(Decoded(resp.Content.ReadAsStream(), resheaders), ErrorBodyMax))
-            : resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+        return Told(answer, resp.Content.ReadAsStringAsync().GetAwaiter().GetResult());
+    }
 
-        object? jsonBody = null;
+    private static bool IsLeg(Context? ctx, Dictionary<string, object?> fetchdef) =>
+        TransferOf(ctx, fetchdef)?.GetValueOrDefault("leg") is true;
+
+    // Whether the pipeline reads a request's answer itself: a raw one, and each
+    // at a link, whose operation answers JSON.
+    private static bool Unread(Context? ctx, Dictionary<string, object?> fetchdef) => IsLeg(ctx, fetchdef) ||
+        "raw".Equals(StructUtils.GetProp(StructUtils.GetProp(ctx?.Point, "response"), "kind"));
+
+    // An answer with its body's text and the JSON in it.
+    private static Dictionary<string, object?> Told(Dictionary<string, object?> answer, string text)
+    {
+        object? json = null;
         var unreadable = false;
         try
         {
-            jsonBody = ReadJson(bodyText);
+            json = ReadJson(text);
         }
         catch (JsonException)
         {
             unreadable = true;
         }
-
-        var statusText = resp.ReasonPhrase ?? "";
-
-        return new Dictionary<string, object?>
-        {
-            ["status"] = (int)resp.StatusCode,
-            ["statusText"] = statusText,
-            ["headers"] = resheaders,
-            ["json"] = TextJson.Of(bodyText, jsonBody),
-            ["body"] = bodyText,
-            ["unreadable"] = unreadable,
-            // Where the answer came from, which the cost feature checks before it reads a price.
-            ["url"] = fullurl,
-        };
+        answer["json"] = TextJson.Of(text, json);
+        answer["body"] = text;
+        answer["unreadable"] = unreadable;
+        return answer;
     }
 
     private static readonly Dictionary<string, Func<Stream, Stream>> Decoders = new()
@@ -1129,11 +1136,22 @@ public static partial class SdkUtility
         // whatever fetch sends it; a supplied fetch is asked not to follow.
         var redirect = fetchdef.GetValueOrDefault("redirect") as string ?? "";
         var follows = Governed(ctx, fetchdef) && ("" == redirect || "follow" == redirect);
-        Func<Context, Dictionary<string, object?>, object?> send = (ctx, def) =>
-            follows ? FollowRedirects(ctx, fetch, fullurl, def) : fetch(ctx, fullurl, def);
+        object? Send(Context ctx, Dictionary<string, object?> def)
+        {
+            var got = follows ? FollowRedirects(ctx, fetch, fullurl, def) : fetch(ctx, fullurl, def);
+            if (sysFetch != null || Unread(ctx, def) || got is not Dictionary<string, object?> res ||
+                res["body"] is not Stream body || !Redirects((int)res["status"]!, res["headers"]))
+            {
+                return got;
+            }
+            // A redirect that no one followed is an answer like any other.
+            using var text = new MemoryStream();
+            body.CopyTo(text);
+            return Told(res, Encoding.UTF8.GetString(text.ToArray()));
+        }
 
-        return TransferOf(ctx, fetchdef) == null ? send(ctx, fetchdef)
-            : TimedTransfer(ctx, fetchdef, send, clock);
+        return TransferOf(ctx, fetchdef) == null ? Send(ctx, fetchdef)
+            : TimedTransfer(ctx, fetchdef, Send, clock);
     }
 
     // The one way to send a request to another origin: bare, with the headers

@@ -671,11 +671,12 @@ public class PrimaryUtilityTest
     private sealed record Arrival(string At, string Method, Dictionary<string, string> Headers, string Body);
 
     // An origin on a loopback port of its own, which keeps what reaches it
-    // and answers a moved path with its redirect.
+    // and answers a moved path with its redirect. That of /open never ends.
     private sealed class RedirectOrigin : IDisposable
     {
         private readonly System.Net.Sockets.TcpListener _listener =
             new(System.Net.IPAddress.Loopback, 0);
+        private readonly System.Threading.ManualResetEventSlim _ended = new();
         private readonly string _name;
         private readonly List<Arrival> _arrived;
         private readonly Func<string, string?> _moved;
@@ -692,7 +693,11 @@ public class PrimaryUtilityTest
             System.Threading.Tasks.Task.Run(Serve);
         }
 
-        public void Dispose() => _listener.Stop();
+        public void Dispose()
+        {
+            _listener.Stop();
+            _ended.Set();
+        }
 
         private void Serve()
         {
@@ -707,16 +712,19 @@ public class PrimaryUtilityTest
                 {
                     return;
                 }
-                using (conn)
+                System.Threading.Tasks.Task.Run(() =>
                 {
-                    try
+                    using (conn)
                     {
-                        Answer(conn.GetStream());
+                        try
+                        {
+                            Answer(conn.GetStream());
+                        }
+                        catch (System.IO.IOException)
+                        {
+                        }
                     }
-                    catch (System.IO.IOException)
-                    {
-                    }
-                }
+                });
             }
         }
 
@@ -752,8 +760,12 @@ public class PrimaryUtilityTest
             var answer = moved == null ? "{\"id\":\"r1\"}" : "";
             var reply = System.Text.Encoding.UTF8.GetBytes(
                 "HTTP/1.1 " + (moved ?? "200 X") + "\r\nContent-Type: application/json\r\n" +
-                "Content-Length: " + answer.Length + "\r\nConnection: close\r\n\r\n" + answer);
+                "Content-Length: " + ("/open" == path ? 1000 : answer.Length) + "\r\nConnection: close\r\n\r\n" + answer);
             stream.Write(reply, 0, reply.Length);
+            if ("/open" == path)
+            {
+                _ended.Wait(20000);
+            }
         }
     }
 
@@ -774,6 +786,7 @@ public class PrimaryUtilityTest
             "/in307" => "307 X\r\nLocation: /landed",
             "/in303" => "303 X\r\nLocation: /landed",
             "/round" => "302 X\r\nLocation: /round",
+            "/open" => "302 X\r\nLocation: /landed",
             _ => null,
         });
 
@@ -891,10 +904,21 @@ public class PrimaryUtilityTest
     }
 
     [Fact]
+    public void FetcherRedirectIsFollowedAtItsHeaders()
+    {
+        var began = System.Diagnostics.Stopwatch.StartNew();
+        var (res, arrived) = RedirectFetch("GET", "/open");
+        Assert.Equal(200, res["status"]);
+        Assert.Equal(new[] { "api /open", "api /landed" }, arrived.Select(a => a.At).ToArray());
+        Assert.True(began.ElapsedMilliseconds < 10000, "followed after " + began.ElapsedMilliseconds + " ms");
+    }
+
+    [Fact]
     public void FetcherRedirectPastTheHopLimitIsAnsweredByTheLastOne()
     {
         var (res, arrived) = RedirectFetch("GET", "/round");
         Assert.Equal(302, res["status"]);
+        Assert.IsType<string>(res["body"]);
         Assert.Equal(6, arrived.Count);
     }
 
