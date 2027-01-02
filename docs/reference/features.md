@@ -476,7 +476,7 @@ cancelled is never sent. What the signal is depends on the target:
 | `ts`, `js` | an `AbortSignal` | the request in flight, and every wait |
 | `go` | a `context.Context` | the request in flight (`http.NewRequestWithContext`), and every wait |
 | `csharp` | a `CancellationToken` | the request in flight, and every wait |
-| `java`, `kotlin`, `scala` | a `Future`, cancelled once it is done | the request in flight (the asynchronous send), and every wait |
+| `java`, `kotlin`, `scala` | a `Future`, cancelled once it is done | the request in flight, and every wait |
 | `swift` | a function answering `true` once cancelled; a `Task` bridges its own cancel to it with `withTaskCancellationHandler` | the request in flight, and every wait |
 | `py` | a `threading.Event`, or any object with `is_set()` | every wait |
 | `rb`, `php`, `perl`, `lua`, `elixir`, `clojure` | a function of no arguments answering `true` once cancelled | every wait |
@@ -2204,6 +2204,13 @@ the new refresh token is then lost. Set the limit with the [`timeout`](#timeout)
 feature instead, which lets a refresh finish. In Ruby, the refresh then runs on a
 thread of its own, so a `system.fetch` that carries it finds none of the calling
 thread's local values.
+
+A lookup of the chain, or a refresh, runs on a thread that its call starts in
+`java`, `kotlin`, `scala`, and `clojure`. A provider of your own, or a
+`system.fetch` that carries the refresh, finds no `ThreadLocal` value of the
+calling thread there. It does find that thread's context class loader, its
+inheritable thread-locals, and, in Clojure, its bindings. An interrupt of the
+calling thread reaches it too.
 
 By default the exchange follows no redirect. A `3xx` from the token
 endpoint is a failed exchange, reported as `secrets: token exchange failed:

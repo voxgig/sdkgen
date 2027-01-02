@@ -8958,6 +8958,42 @@ throws, such as an `IOException`, is now the error of the call, and `retry`
 repeats it as any other failed attempt. It passed through the client as it was
 before.
 
+### Expect calls from a shared thread pool to be answered
+
+A program can call an SDK from the pool of threads that all its code shares:
+with `supplyAsync` or a parallel stream on the JVM, with `Task.Run` in C#, or
+from `DispatchQueue.global()` in Swift. Once such calls held every thread of
+that pool, a part of the SDK could wait for one as well:
+
+| Target | What happened |
+| --- | --- |
+| `java`, `kotlin`, `scala`, `clojure` | With `secrets`, calls that started together could wait for each other forever while one of them looked up a credential or refreshed a token. |
+| `java`, `kotlin`, `scala` | With `timeout`, a call could fail although the server answered in time, or end long after its deadline. A cancel through `signal` could come late or do nothing, and a file transfer could go on past its limits. |
+| `clojure` | A download could fail with its `connect` limit although the server had answered. |
+| `csharp` | With `timeout`, calls could end long after their deadline, on whichever thread a program made them. A download could fail with its `connect` limit although the server had answered. |
+| `swift` on Linux | As many calls at once as the machine has cores took a second each, and forty of them took 37 seconds. |
+
+These SDKs now run such work on threads of their own. Two waits for a thread of
+the shared pool are left:
+
+- In `csharp`, .NET's `HttpClient` needs such threads itself. A program that
+  makes many calls at once from `Task.Run` still needs a pool that starts them
+  without delay, which `ThreadPool.SetMinThreads` asks for.
+- In `swift` on Linux, the lookup of a credential in a remote store, such as a
+  vault, still gets its answer through the global queue.
+
+In `java`, `kotlin`, `scala`, and `clojure`, a provider of your own for the
+`secrets` feature, or a `system.fetch` that carries a refresh, no longer runs on
+the calling thread, and finds none of its `ThreadLocal` values.
+[The `secrets` reference](../reference/features.md#secrets) says what it does
+find.
+
+### Expect a `swift` client on Linux to report a refused login
+
+On Linux, with Swift 6.3.1 or older, a call never ended when the server answered
+with `401` and `WWW-Authenticate: Basic`, as an API with HTTP Basic does for a
+wrong password. The call now fails with the status `401`, as on a Mac.
+
 ## The Python SDK sends with the standard library
 
 From the release after 4.52.0, a generated Python SDK sends its requests
