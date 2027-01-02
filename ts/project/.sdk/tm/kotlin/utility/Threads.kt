@@ -32,8 +32,8 @@ object Threads {
     try {
       own.execute(work)
     } catch (e: OutOfMemoryError) {
-      // No thread to be had.
-      work.run()
+      // No thread to be had, but the common pool has some.
+      ForkJoinPool.commonPool().execute(work)
     }
   }
 
@@ -43,14 +43,16 @@ object Threads {
     val wait = Wait(latch, TimeUnit.MILLISECONDS.toNanos(ms), signal)
     try {
       ForkJoinPool.managedBlock(wait)
-    } catch (e: RejectedExecutionException) {
+    } catch (e: Throwable) {
+      if (e !is RejectedExecutionException && e !is OutOfMemoryError) throw e
       // The pool has none left to give.
       wait.block()
     }
   }
 
   // What the work gives, from another thread, which is interrupted once the
-  // signal is done or this thread is.
+  // signal is done or this thread is. What it gave by then is taken, for the
+  // caller to let go.
   fun <T> call(signal: Future<*>?, work: Callable<T>): T {
     val task = Task(work)
     start(task)
@@ -59,7 +61,7 @@ object Threads {
     } finally {
       task.cancel(true)
     }
-    if (true == signal?.isDone) {
+    if (task.isCancelled) {
       throw CancellationException("request aborted")
     }
     try {
@@ -69,14 +71,16 @@ object Threads {
     }
   }
 
-  // Runs the work to its end, off a worker of a pool: an interrupt meant for
-  // the work would reach the task that such a worker runs on top of it.
+  // Runs the work to its end, off a worker of a pool: the tasks that such a
+  // worker runs on top of a wait could need the work's result, or get an
+  // interrupt meant for it. Any other caller runs it itself, and keeps its
+  // locks and its thread's values.
   fun <T> offPool(work: Callable<T>): T =
     if (ForkJoinTask.inForkJoinPool()) apart(work) else work.call()
 
   // Runs the work to its end on a thread of its own, which an interrupt of
   // this one is passed on to.
-  fun <T> apart(work: Callable<T>): T {
+  private fun <T> apart(work: Callable<T>): T {
     val task = Task(work)
     val thread = Thread(task, "sdk-call")
     thread.isDaemon = true

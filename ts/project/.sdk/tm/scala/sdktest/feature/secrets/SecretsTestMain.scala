@@ -32,8 +32,9 @@
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.util.{ArrayList, Base64, LinkedHashMap, List => JList, Map => JMap}
-import java.util.concurrent.{CountDownLatch, TimeUnit}
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.{CountDownLatch, ForkJoinPool, TimeUnit}
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
+import java.util.concurrent.locks.ReentrantLock
 import java.util.function.{BiFunction, Supplier}
 
 import scala.collection.mutable.ListBuffer
@@ -695,9 +696,31 @@ object SecretsTestMain {
     if (w.api().nonEmpty) credentialIs("recovery.fresh", w.authof(w.api().head), "RECOVERED01")
   }
 
+  // Makes a call on a thread of its own, or on a worker of a pool, as a
+  // parallel stream does. A lookup of the chain leaves only the second.
+  private def calling(pooled: Boolean)(call: => Unit): Thread =
+    if (!pooled) {
+      val thread = new Thread(() => call)
+      thread.start()
+      thread
+    } else {
+      val pool = new ForkJoinPool(1)
+      val worker = new AtomicReference[Thread]()
+      val begun = new CountDownLatch(1)
+      val task: Runnable = () => {
+        worker.set(Thread.currentThread())
+        begun.countDown()
+        try call
+        finally pool.shutdown()
+      }
+      pool.execute(task)
+      check("calling.begun", begun.await(10, TimeUnit.SECONDS), "the pool never ran the call")
+      worker.get()
+    }
+
   // A provider that hangs, as a child process can, ends with the call that
   // asked it once that call's thread is interrupted. The next call asks again.
-  private def testInterruptEndsLookup(): Unit = {
+  private def testInterruptEndsLookup(): Unit = for (pooled <- List(false, true)) {
     val asked = new CountDownLatch(1)
     val ended = new AtomicBoolean()
     val prov = new CodeProvider(name => {
@@ -718,12 +741,11 @@ object SecretsTestMain {
       "allow" -> jmap("op" -> jlist("direct")),
       "feature" -> secretsOpts(jlist(prov)))
 
-    val call = new Thread(() => { client.direct(jmap("path" -> "/one")); () })
-    call.start()
+    val call = calling(pooled) { client.direct(jmap("path" -> "/one")) }
     check("interrupt.asked", asked.await(10, TimeUnit.SECONDS), "the chain was not asked")
     call.interrupt()
     call.join(10000)
-    check("interrupt.ended", ended.get(), "the lookup outlived its call")
+    check("interrupt.ended", ended.get(), "the lookup outlived its call, on a worker of a pool: " + pooled)
     eqi("interrupt.silent", 0, w.api().length)
 
     client.direct(jmap("path" -> "/two"))
@@ -731,32 +753,65 @@ object SecretsTestMain {
     if (w.api().nonEmpty) credentialIs("interrupt.fresh", w.authof(w.api().head), "RECOVERED01")
   }
 
-  // A lookup runs on a thread that its call starts: a provider finds the class
-  // loader that a server set for the call, and its inheritable locals.
+  // A provider finds the class loader that a server set for the call, and its
+  // inheritable locals, on whatever thread it is asked.
   private def testProviderFindsClassLoader(): Unit = {
     val local = new InheritableThreadLocal[String]()
     val loader = new ClassLoader(getClass.getClassLoader) {}
-    val found = new AtomicBoolean()
-    val prov = new CodeProvider(name => {
-      found.set(loader eq Thread.currentThread().getContextClassLoader)
-      if (KEY == name) Some("KEY-" + local.get()) else None
-    }, "loading")
+    for (pooled <- List(false, true)) {
+      val found = new AtomicBoolean()
+      val prov = new CodeProvider(name => {
+        found.set(loader eq Thread.currentThread().getContextClassLoader)
+        if (KEY == name) Some("KEY-" + local.get()) else None
+      }, "loading")
 
+      val w = new Wire()
+      val client = secretsClient(w,
+        "allow" -> jmap("op" -> jlist("direct")),
+        "feature" -> secretsOpts(jlist(prov)))
+
+      calling(pooled) {
+        Thread.currentThread().setContextClassLoader(loader)
+        local.set("LOCAL01")
+        client.direct(jmap("path" -> "/one"))
+      }.join(10000)
+      check("loader.found", found.get(), "another class loader, on a worker of a pool: " + pooled)
+      if (w.api().nonEmpty) credentialIs("loader.local", w.authof(w.api().head), "KEY-LOCAL01")
+    }
+  }
+
+  // A program may hold a lock while it calls that its provider takes, or its
+  // own fetch during a refresh: both run on the call's thread.
+  private def testLockOfTheCall(): Unit = {
+    val held = new ReentrantLock()
+    val took = java.util.Collections.synchronizedList(new ArrayList[String]())
+    def take(who: String): Unit = if (held.tryLock(5, TimeUnit.SECONDS)) {
+      took.add(who)
+      held.unlock()
+    }
     val w = new Wire()
+    val fetch: BiFunction[String, JMap[String, Object], Object] = (url, fetchdef) => {
+      take(if (url.endsWith("/" + w.tokenpath)) "the refresh" else "the request")
+      w.fetch.apply(url, fetchdef)
+    }
+    val prov = new CodeProvider(name => {
+      take("the lookup")
+      if ("refresh_token" == name) Some("REFRESH01") else None
+    }, "locking")
     val client = secretsClient(w,
       "allow" -> jmap("op" -> jlist("direct")),
-      "feature" -> secretsOpts(jlist(prov)))
+      "system" -> jmap("fetch" -> fetch),
+      "feature" -> secretsOpts(jlist(prov), "name" -> "refresh_token",
+        "exchange" -> jmap("active" -> java.lang.Boolean.TRUE)))
 
-    val call = new Thread(() => {
-      local.set("LOCAL01")
-      client.direct(jmap("path" -> "/one"))
-      ()
-    })
-    call.setContextClassLoader(loader)
-    call.start()
-    call.join(10000)
-    check("loader.found", found.get(), "the provider found another class loader")
-    if (w.api().nonEmpty) credentialIs("loader.local", w.authof(w.api().head), "KEY-LOCAL01")
+    calling(pooled = false) {
+      held.lock()
+      try client.direct(jmap("path" -> "/one"))
+      finally held.unlock()
+    }.join(20000)
+    for (who <- List("the lookup", "the refresh", "the request"))
+      check("lock." + who.drop(4), took.contains(who), "it never got the lock that its call holds: " + took)
+    if (w.api().nonEmpty) credentialIs("lock.sent", w.authof(w.api().head), "ACCESS01")
   }
 
   // `cache: false` is documented as "every resolve asks the chain again", and
@@ -2717,6 +2772,7 @@ object SecretsTestMain {
       "transientRecovery" -> testTransientRecovery,
       "interruptEndsLookup" -> testInterruptEndsLookup,
       "providerFindsClassLoader" -> testProviderFindsClassLoader,
+      "lockOfTheCall" -> testLockOfTheCall,
       "uncachedMissRetracts" -> testUncachedMissRetracts,
       "cachedMissIsReasked" -> testCachedMissIsReasked,
       "cachedHitIsKept" -> testCachedHitIsKept,

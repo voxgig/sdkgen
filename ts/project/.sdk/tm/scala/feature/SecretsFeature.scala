@@ -136,8 +136,8 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
   // Held only to read or write this state, never across the provider chain
   // or a token exchange. A resolution and a refresh are each shared: a
   // request that needs one while it runs waits for it and takes its result,
-  // its error included. What it waits for runs apart: on a worker of the
-  // common pool, another call could run on top of it, and wait.
+  // its error included. Both run off a worker of a pool, where another call
+  // could run on top of them, and wait.
   private val lock = new Object()
   private var resolving: CompletableFuture[Unit] = null
   private var refreshing: CompletableFuture[String] = null
@@ -407,7 +407,7 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     }
     if (call == null) return
     if (mine) {
-      val result = try Right(Threads.apart(() => resolveonce())) catch { case err: Throwable => Left(err) }
+      val result = try Right(Threads.offPool(() => resolveonce())) catch { case err: Throwable => Left(err) }
       lock.synchronized {
         if (this.docache && result.getOrElse(false)) this.settled = true
         this.resolving = null
@@ -708,7 +708,7 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
       }
     }
     if (mine) {
-      val result = try Right(Threads.apart(() => refreshonce())) catch { case err: Throwable => Left(err) }
+      val result = try Right(Threads.offPool(() => refreshonce())) catch { case err: Throwable => Left(err) }
       lock.synchronized {
         this.refreshing = null
         this.last = shared

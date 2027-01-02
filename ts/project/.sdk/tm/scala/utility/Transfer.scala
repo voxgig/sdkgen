@@ -571,9 +571,12 @@ object Transfer {
   def timed(ctx: Context, fetchdef: JMap[String, Object],
       send: (Context, JMap[String, Object]) => Object): Object = {
     val (connect, idle) = limits(ctx)
-    if (fetchdef.isInstanceOf[TimedDef] || (connect <= 0 && idle <= 0)) return send(ctx, fetchdef)
+    if (fetchdef.isInstanceOf[TimedDef] || (connect <= 0 && idle <= 0)) send(ctx, fetchdef)
+    else Threads.offPool(() => timed(ctx, fetchdef, send, new Clock(ctx, connect, idle), idle))
+  }
 
-    val clock = new Clock(ctx, connect, idle)
+  private def timed(ctx: Context, fetchdef: JMap[String, Object],
+      send: (Context, JMap[String, Object]) => Object, clock: Clock, idle: Long): Object = {
     val defn = new TimedDef(fetchdef)
     defn.get("body") match {
       case in: InputStream => defn.put("body", new Ticking(in, clock))

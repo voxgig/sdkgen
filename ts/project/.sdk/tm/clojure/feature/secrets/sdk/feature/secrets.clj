@@ -195,22 +195,25 @@
     (.setDaemon true)
     (.start)))
 
-;; What the work gives, from a thread of its own, which an interrupt of this
-;; one is passed on to. On a worker of the common pool, another call could run
-;; on top of the work, and wait for it there.
-(defn- apart [work]
-  (let [ended (promise)
-        run (fn [] (deliver ended (try {:got (work)} (catch Throwable e {:err e}))))
-        thread (try (on-thread run)
-                    ;; No thread to be had.
-                    (catch OutOfMemoryError _ (run) nil))
-        {:keys [got err interrupted]}
-        (loop [interrupted false]
-          (if-let [end (try (core/wait-for ended) (catch InterruptedException _ nil))]
-            (assoc end :interrupted interrupted)
-            (do (some-> ^Thread thread .interrupt) (recur true))))]
-    (when interrupted (.interrupt (Thread/currentThread)))
-    (if err (throw err) got)))
+;; What the work gives. A worker of a pool has it run on a thread of its own,
+;; which an interrupt of this one is passed on to: another call could run there
+;; on top of the work, and wait for it. Any other thread runs it itself, and
+;; keeps its locks and its values.
+(defn- off-pool [work]
+  (if-not (java.util.concurrent.ForkJoinTask/inForkJoinPool)
+    (work)
+    (let [ended (promise)
+          run (fn [] (deliver ended (try {:got (work)} (catch Throwable e {:err e}))))
+          thread (try (on-thread run)
+                      ;; No thread to be had.
+                      (catch OutOfMemoryError _ (run) nil))
+          {:keys [got err interrupted]}
+          (loop [interrupted false]
+            (if-let [end (try (core/wait-for ended) (catch InterruptedException _ nil))]
+              (assoc end :interrupted interrupted)
+              (do (some-> ^Thread thread .interrupt) (recur true))))]
+      (when interrupted (.interrupt (Thread/currentThread)))
+      (if err (throw err) got))))
 
 ;; What a shared call ended with. An interrupt ends the wait, as it ends a
 ;; request.
@@ -499,7 +502,7 @@
           (try (on-thread #(run refresh-limited))
                ;; No thread to be had.
                (catch Throwable e (run (fn [_] (throw e)))))
-          (run #(apart (fn [] (refresh-once %))))))
+          (run #(off-pool (fn [] (refresh-once %))))))
       (let [{:keys [token err again]} (outcome shared)]
         (cond
           (and again (not starts)) (recur fa seen)
@@ -596,7 +599,7 @@
             (swap! fa (fn [s] (if (or (:resolved s) (:resolving s)) s (assoc s :resolving mine))))
             starts (identical? mine shared)]
         (when starts
-          (let [got (attempt (fn [] {:hit (apart #(resolve-once fa))}))]
+          (let [got (attempt (fn [] {:hit (off-pool #(resolve-once fa))}))]
             (swap! fa (fn [s] (assoc s :resolving nil :resolved (boolean (and (:cache s) (:hit got))))))
             (deliver mine got)))
         (when-not resolved

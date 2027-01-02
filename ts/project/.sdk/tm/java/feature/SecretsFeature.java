@@ -182,8 +182,8 @@ public class SecretsFeature extends BaseFeature {
   private static final String CLIENT_SECRET = "client.secret";
 
   // One shared in-flight resolution: late arrivals await the latch and
-  // read the outcome. What they wait for runs apart, as a refresh does: on a
-  // worker of the common pool, another call could run on top of it, and wait.
+  // read the outcome. Like a refresh, it runs off a worker of a pool, where
+  // another call could run on top of it, and wait.
   private static final class SecretsCall {
     final CountDownLatch done = new CountDownLatch(1);
     RuntimeException err;
@@ -553,7 +553,7 @@ public class SecretsFeature extends BaseFeature {
     RuntimeException err = null;
     boolean hit = false;
     try {
-      hit = Threads.apart(this::resolveonce);
+      hit = Threads.offPool(this::resolveonce);
     }
     catch (RuntimeException e) {
       err = e;
@@ -982,7 +982,7 @@ public class SecretsFeature extends BaseFeature {
     }
 
     try {
-      Threads.apart(() -> {
+      Threads.offPool(() -> {
         refreshonce(b);
         return b;
       });

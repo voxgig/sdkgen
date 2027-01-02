@@ -216,8 +216,8 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
   )
 
   // One shared in-flight resolution: late arrivals wait on `done` and read
-  // `err`. What they wait for runs apart, as a refresh does: on a worker of
-  // the common pool, another call could run on top of it, and wait.
+  // `err`. Like a refresh, it runs off a worker of a pool, where another call
+  // could run on top of it, and wait.
   private class SecretsCall {
     var done: Boolean = false
     var err: RuntimeException? = null
@@ -489,7 +489,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     var err: RuntimeException? = null
     var hit = false
     try {
-      hit = Threads.apart { resolveonce() }
+      hit = Threads.offPool { resolveonce() }
     } catch (e: RuntimeException) {
       err = e
     } catch (e: Exception) {
@@ -889,7 +889,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     val b = mine!!
     var err: RuntimeException? = null
     try {
-      Threads.apart { refreshonce(b) }
+      Threads.offPool { refreshonce(b) }
     } catch (e: RuntimeException) {
       err = e
     } catch (e: Exception) {

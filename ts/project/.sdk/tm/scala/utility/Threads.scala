@@ -1,7 +1,7 @@
 package SCALAPACKAGE.utility
 
 import java.util.concurrent.{CancellationException, CountDownLatch, ExecutionException, Executors,
-  ForkJoinPool, Future, FutureTask, RejectedExecutionException, TimeUnit}
+  ForkJoinPool, ForkJoinTask, Future, FutureTask, RejectedExecutionException, TimeUnit}
 
 // Threads of the SDK's own, and waits that run nothing else meanwhile. A
 // worker of the common pool that waits for a future runs other tasks of its
@@ -21,8 +21,8 @@ object Threads {
 
   def start(work: Runnable): Unit =
     try own.execute(work)
-    // No thread to be had.
-    catch { case _: OutOfMemoryError => work.run() }
+    // No thread to be had, but the common pool has some.
+    catch { case _: OutOfMemoryError => ForkJoinPool.commonPool().execute(work) }
 
   // Waits for the latch, for `ms` at most, or until the signal is done. A
   // pool gets another worker for the time.
@@ -30,23 +30,29 @@ object Threads {
     val wait = new Wait(latch, TimeUnit.MILLISECONDS.toNanos(ms), signal)
     try ForkJoinPool.managedBlock(wait)
     // The pool has none left to give.
-    catch { case _: RejectedExecutionException => wait.block() }
+    catch { case _: RejectedExecutionException | _: OutOfMemoryError => wait.block() }
   }
 
   // What the work gives, from another thread, which is interrupted once the
-  // signal is done or this thread is.
+  // signal is done or this thread is. What it gave by then is taken, for the
+  // caller to let go.
   def call[T](signal: Future[_], work: () => T): T = {
     val task = new Task(work)
     start(task)
     try await(task.ended, Long.MaxValue, signal)
     finally task.cancel(true)
-    if (signal != null && signal.isDone) throw new CancellationException("request aborted")
+    if (task.isCancelled) throw new CancellationException("request aborted")
     task.result()
   }
 
+  // Runs the work to its end, off a worker of a pool: the tasks that such a
+  // worker runs on top of a wait could need the work's result. Any other caller
+  // runs it itself, and keeps its locks and its thread's values.
+  def offPool[T](work: () => T): T = if (ForkJoinTask.inForkJoinPool()) apart(work) else work()
+
   // Runs the work to its end on a thread of its own, which an interrupt of
   // this one is passed on to.
-  def apart[T](work: () => T): T = {
+  private def apart[T](work: () => T): T = {
     val task = new Task(work)
     val thread = new Thread(task, "sdk-call")
     thread.setDaemon(true)

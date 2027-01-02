@@ -37,8 +37,8 @@ public final class Threads {
       OWN.execute(work);
     }
     catch (OutOfMemoryError e) {
-      // No thread to be had.
-      work.run();
+      // No thread to be had, but the common pool has some.
+      ForkJoinPool.commonPool().execute(work);
     }
   }
 
@@ -50,14 +50,15 @@ public final class Threads {
     try {
       ForkJoinPool.managedBlock(wait);
     }
-    catch (RejectedExecutionException e) {
+    catch (RejectedExecutionException | OutOfMemoryError e) {
       // The pool has none left to give.
       wait.block();
     }
   }
 
   // What the work gives, from another thread, which is interrupted once the
-  // signal is done or this thread is.
+  // signal is done or this thread is. What it gave by then is taken, for the
+  // caller to let go.
   static <T> T call(Callable<T> work, Future<?> signal) throws Exception {
     Task<T> task = new Task<>(work);
     start(task);
@@ -67,7 +68,7 @@ public final class Threads {
     finally {
       task.cancel(true);
     }
-    if (signal != null && signal.isDone()) {
+    if (task.isCancelled()) {
       throw new CancellationException("request aborted");
     }
     try {
@@ -78,15 +79,17 @@ public final class Threads {
     }
   }
 
-  // Runs the work to its end, off a worker of a pool: an interrupt meant for
-  // the work would reach the task that such a worker runs on top of it.
-  static <T> T offPool(Supplier<T> work) {
+  // Runs the work to its end, off a worker of a pool: the tasks that such a
+  // worker runs on top of a wait could need the work's result, or get an
+  // interrupt meant for it. Any other caller runs it itself, and keeps its
+  // locks and its thread's values.
+  public static <T> T offPool(Supplier<T> work) {
     return ForkJoinTask.inForkJoinPool() ? apart(work) : work.get();
   }
 
   // Runs the work to its end on a thread of its own, which an interrupt of
   // this one is passed on to.
-  public static <T> T apart(Supplier<T> work) {
+  private static <T> T apart(Supplier<T> work) {
     Task<T> task = new Task<>(work::get);
     Thread thread = new Thread(task, "sdk-call");
     thread.setDaemon(true);
@@ -113,16 +116,19 @@ public final class Threads {
       throw new IllegalStateException(e);
     }
     catch (ExecutionException e) {
-      if (e.getCause() instanceof Error) {
-        throw (Error) e.getCause();
-      }
-      throw (RuntimeException) e.getCause();
+      throw Threads.<RuntimeException>thrown(e.getCause());
     }
     finally {
       if (interrupted) {
         Thread.currentThread().interrupt();
       }
     }
+  }
+
+  // Throws it as it is: code in Kotlin throws checked exceptions undeclared.
+  @SuppressWarnings("unchecked")
+  private static <E extends Throwable> E thrown(Throwable cause) throws E {
+    throw (E) cause;
   }
 
   private static final class Task<T> extends FutureTask<T> {
