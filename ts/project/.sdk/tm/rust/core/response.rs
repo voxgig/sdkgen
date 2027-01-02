@@ -142,7 +142,7 @@ pub fn is_binary_response(point: &Value, ctype: &str) -> bool {
 }
 
 // Cleaned whole: a secret the bound would split could leave its prefix.
-fn preview(ctx: &Rc<Context>, text: &Value) -> String {
+pub(crate) fn preview(ctx: &Rc<Context>, text: &Value) -> String {
     let flat = clean_str(ctx, &text_of(text).split_whitespace().collect::<Vec<_>>().join(" "));
     match flat.char_indices().nth(PREVIEW_LENGTH) {
         Some((end, _)) => format!("{}...", &flat[..end]),

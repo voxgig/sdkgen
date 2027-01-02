@@ -775,6 +775,14 @@ pub(crate) fn node_ptr(val: &Value) -> Option<usize> {
     }
 }
 
+// What a link states for itself is secret, so its answer's text is not shown
+// until it is taken.
+fn untaken_link(ctx: &Context) -> bool {
+    let waits = ctx.transfer().map_or(false, |transfer| transfer.borrow().answered.is_some());
+    let result = ctx.result.borrow().clone();
+    waits && result.map_or(true, |result| result.borrow().body.is_nullish())
+}
+
 // The request body of a point the model marks binary, and a response body
 // that is bytes. A string or a list shorter than the registry accepts is not
 // told from ordinary data.
@@ -793,7 +801,8 @@ fn binary_body(ctx: &Context) -> Option<BinaryBody> {
     let sent = raw || encoded;
     let response = ctx.response.borrow().clone();
     let ctype = response.as_ref().map(|r| header_value(&r.borrow().headers, "content-type"));
-    let answered = ctype.as_deref().map_or(false, |t| is_binary_response(&point, t));
+    let answered =
+        untaken_link(ctx) || ctype.as_deref().map_or(false, |t| is_binary_response(&point, t));
     if !sent && !answered {
         return None;
     }

@@ -3,11 +3,13 @@
 // deadline, a retry that never replays a spent stream, and the count of bytes
 // it moved.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::rc::Rc;
 
 use crate::core::context::Context;
-use crate::core::control::ByteRange;
+use crate::core::control::{ByteRange, Transfer};
 use crate::core::error::ProjectNameError;
 use crate::core::helpers::{get_str, getp, jo};
 use crate::core::response::header_value;
@@ -23,12 +25,32 @@ const LOOPBACK: [&str; 3] = ["127.0.0.1", "[::1]", "localhost"];
 
 // The shortest text in a URL's query that is taken for a secret by its length.
 const SECRET_LENGTH: usize = 16;
+const STATED_LENGTH: usize = 8;
 
 const MEDIA_TYPE: [&str; 9] = [
     "application/", "audio/", "font/", "image/", "message/", "model/", "multipart/", "text/", "video/",
 ];
 
 const IDEMPOTENT: [&str; 6] = ["GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE"];
+
+/// The transfer record a request carries: that of an upload session's request
+/// on its way, else the call's own. A call by a link also sends the request that
+/// asks for the link, which carries none.
+pub fn transfer_of(ctx: &Context) -> Option<Rc<RefCell<Transfer>>> {
+    let at = ctx.leg.borrow().clone();
+    at.or_else(|| {
+        ctx.transfer().filter(|own| {
+            let own = own.borrow();
+            !own.linked || own.leg
+        })
+    })
+}
+
+/// Whether the call is given up on, by its signal or by its transfer's flag.
+pub fn call_cancelled(ctx: &Context) -> bool {
+    let signalled = ctx.ctrl.borrow().borrow().cancelled();
+    signalled || ctx.transfer().map_or(false, |transfer| transfer.borrow().cancelled())
+}
 
 fn binary_options(ctx: &Rc<Context>) -> Value {
     feature_options(ctx, "binary")
@@ -195,8 +217,14 @@ pub fn declared_type(point: &Value, answered: &str) -> bool {
 }
 
 // What a file answer must be before a byte of it is taken: uncoded where
-// `identity` holds, and of a type the operation declares. Its essence.
-pub fn answered_file(ctx: &Context, headers: &Value, identity: bool) -> Result<String, ProjectNameError> {
+// `identity` holds, and of a type the operation, or its link, declares. A link
+// that takes any type takes a file whose server states none. Its essence.
+pub fn answered_file(
+    ctx: &Context,
+    headers: &Value,
+    identity: bool,
+    linked: Option<&str>,
+) -> Result<String, ProjectNameError> {
     let coding = content_coding(headers);
     if !coding.is_empty() && identity {
         return Err(ctx.make_error(
@@ -208,13 +236,17 @@ pub fn answered_file(ctx: &Context, headers: &Value, identity: bool) -> Result<S
         ));
     }
     let ty = essence(&header_value(headers, "content-type"));
-    let point = ctx.point.borrow().clone();
-    if !declared_type(&point, &ty) {
+    let point = match linked {
+        Some(media) => jo(vec![("response", jo(vec![("media", Value::str(media))]))]),
+        None => ctx.point.borrow().clone(),
+    };
+    if Some("*/*") != linked && !declared_type(&point, &ty) {
         return Err(ctx.make_error(
             "binary_type_unexpected",
             &format!(
-                "The server answered {} where the operation declares {}.",
+                "The server answered {} where the {} declares {}.",
                 if ty.is_empty() { "no media type" } else { ty.as_str() },
+                if linked.is_some() { "link" } else { "operation" },
                 essence(&get_str(&getp(&point, "response"), "media").unwrap_or_default())
             ),
         ));
@@ -290,32 +322,75 @@ fn loopback(o: &Origin) -> bool {
     LOOPBACK.contains(&o.hostname.as_str())
 }
 
-// Why a file transfer may not take a redirect hop from `from` to `to`.
-pub fn hop_refusal(from: &str, to: &str, upload: bool, hosts: &[String]) -> Option<&'static str> {
-    let (from, to) = match (origin(from), origin(to)) {
-        (Some(f), Some(t)) => (f, t),
-        _ => return Some("it leaves http and https"),
-    };
+fn host_listed(hosts: &[String], at: &Origin) -> bool {
+    hosts.iter().any(|h| *h == at.hostname || *h == at.host)
+}
+
+// Why a file transfer may not go from one URL to another by its scheme.
+fn scheme_refusal(from: Option<&Origin>, to: &Origin) -> Option<&'static str> {
     if "http" != to.scheme && "https" != to.scheme {
         return Some("it leaves http and https");
     }
-    if "https" == from.scheme && "http" == to.scheme {
-        return Some("it leaves https for http");
-    }
-    if same_origin(&from, &to) {
-        return None;
-    }
-    let listed = hosts.iter().any(|h| *h == to.hostname || *h == to.host);
-    if upload && !listed {
-        return Some("an upload never follows a redirect to another origin");
-    }
+    let secure = from.map_or(false, |from| "https" == from.scheme);
+    (secure && "http" == to.scheme).then_some("it leaves https for http")
+}
+
+// Why a file transfer may not reach a URL on another origin.
+fn host_refusal(from: Option<&Origin>, to: &Origin, hosts: &[String]) -> Option<&'static str> {
+    let listed = host_listed(hosts, to);
     if !hosts.is_empty() && !listed {
         return Some("its host is not one the binary feature's hosts option names");
     }
-    if "http" == to.scheme && !listed && !(loopback(&from) && loopback(&to)) {
-        return Some("another origin is reached only over https");
+    let local = from.map_or(false, loopback) && loopback(to);
+    ("http" == to.scheme && !listed && !local).then_some("another origin is reached only over https")
+}
+
+// Why a file transfer may not take a redirect hop from `from` to `to`.
+pub fn hop_refusal(from: &str, to: &str, upload: bool, hosts: &[String]) -> Option<&'static str> {
+    let (Some(from), Some(to)) = (origin(from), origin(to)) else {
+        return Some("it leaves http and https");
+    };
+    let scheme = scheme_refusal(Some(&from), &to);
+    if scheme.is_some() || same_origin(&from, &to) {
+        return scheme;
     }
-    None
+    if upload && !host_listed(hosts, &to) {
+        return Some("an upload never follows a redirect to another origin");
+    }
+    host_refusal(Some(&from), &to, hosts)
+}
+
+// Why a file transfer may not go to the URL a link states. `from` is the request
+// that answered the link, where its URL can be read. An upload may go to another
+// origin: the API's own answer names it.
+pub fn link_refusal(ctx: &Rc<Context>, from: Option<&str>, to: &str) -> Option<&'static str> {
+    let Some(at) = origin(to) else {
+        return Some("it leaves http and https");
+    };
+    let from = from.and_then(origin);
+    scheme_refusal(from.as_ref(), &at).or_else(|| {
+        if url_parts(to).map_or(false, |parts| parts.credentials) {
+            return Some("it holds a user name or a password");
+        }
+        if from.as_ref().map_or(false, |from| same_origin(from, &at)) {
+            return None;
+        }
+        host_refusal(from.as_ref(), &at, &transfer_hosts(ctx))
+    })
+}
+
+// Whether a token's match is the call's. The token that an error carries is a
+// cleaned copy, its match too.
+pub fn same_match(
+    ctx: &Rc<Context>,
+    held: &BTreeMap<String, String>,
+    matched: &BTreeMap<String, String>,
+) -> bool {
+    let cleaned = || {
+        let given = Value::map_of(matched.iter().map(|(name, value)| (name.clone(), Value::str(value))));
+        crate::utility::binary::match_text(&ctx.util().clean(ctx, &given))
+    };
+    held == matched || *held == cleaned()
 }
 
 pub fn cross_origin(from: &str, to: &str) -> bool {
@@ -337,7 +412,7 @@ pub fn carries_file(ctx: &Context) -> bool {
 // A transfer, or a request that carries a file: held to the hop rule
 // whatever transport sends it.
 pub fn governed(ctx: &Context) -> bool {
-    ctx.transfer().is_some() || carries_file(ctx)
+    transfer_of(ctx).is_some() || carries_file(ctx)
 }
 
 // One answer of a governed request, as the hop rule reads it.
@@ -367,7 +442,7 @@ pub fn next_hop(ctx: &Rc<Context>, ask: &HopAsk) -> Hop {
     if ask.redirected || followed {
         return Hop::Refuse("the transport followed a redirect itself");
     }
-    let transfer = ctx.transfer();
+    let transfer = transfer_of(ctx);
     let file = carries_file(ctx);
     let filed = transfer.is_none() && file && FILE_REDIRECT.contains(&ask.status);
     let unfollowed = |why: &'static str| if filed { Hop::Refuse(why) } else { Hop::Answer };
@@ -396,16 +471,18 @@ pub fn next_hop(ctx: &Rc<Context>, ask: &HopAsk) -> Hop {
     } else {
         among(&["POST"]) && 307 != ask.status && 308 != ask.status
     };
-    if toget && 303 != ask.status && file {
-        return Hop::Refuse("it would send the request again without its file");
-    }
-
-    let cross = cross_origin(ask.url, &next);
     let direction = match &transfer {
         Some(t) => Some(t.borrow().direction.clone()),
         None if ask.body && file => Some("write".to_string()),
         None => None,
     };
+    // The body is a file, its operation's or one written by a link.
+    let sends = file || (ask.body && Some("write") == direction.as_deref());
+    if toget && 303 != ask.status && sends {
+        return Hop::Refuse("it would send the request again without its file");
+    }
+
+    let cross = cross_origin(ask.url, &next);
     match direction {
         Some(direction) => {
             if cross {
@@ -445,7 +522,7 @@ pub fn capability_forms(ctx: &Rc<Context>, url: &str) -> Vec<String> {
         for pair in query.split('&') {
             let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
             let value = percent_decode(value);
-            if secret_value(ctx, &percent_decode(name), &value) {
+            if secret_value(ctx, &percent_decode(name), &value, SECRET_LENGTH) {
                 forms.push(value);
             }
         }
@@ -461,11 +538,33 @@ pub fn register_capability(ctx: &Rc<Context>, url: &str) {
     }
 }
 
+// What a link states as a header or a form field is a secret of its call too,
+// but for a media type, a short word, or a number whose name does not say so.
+pub fn register_stated(ctx: &Rc<Context>, stated: &[(String, String)]) {
+    for (name, value) in stated {
+        let held = value.split_whitespace().filter(|part| {
+            let shortest = if is_number(part) { usize::MAX } else { STATED_LENGTH };
+            secret_value(ctx, name, part, shortest)
+        });
+        let held: Vec<&str> = held.collect();
+        if !held.is_empty() {
+            clean_add_call(ctx, value);
+            held.iter().for_each(|part| clean_add_call(ctx, part));
+        }
+    }
+}
+
+// Digits, with or without a fraction.
+pub fn is_number(text: &str) -> bool {
+    let (whole, part) = text.split_once('.').unwrap_or((text, "0"));
+    [whole, part].iter().all(|run| !run.is_empty() && run.bytes().all(|b| b.is_ascii_digit()))
+}
+
 // By its name, or as text too long for a word. A signed URL states plain values
 // too, such as `host` and `3600`, which a mask would hide wherever they occur.
-fn secret_value(ctx: &Rc<Context>, name: &str, value: &str) -> bool {
+fn secret_value(ctx: &Rc<Context>, name: &str, value: &str, shortest: usize) -> bool {
     clean_key(ctx, name)
-        || (SECRET_LENGTH <= value.chars().count()
+        || (shortest <= value.chars().count()
             && !value.contains(char::is_whitespace)
             && !MEDIA_TYPE.iter().any(|kind| value.starts_with(kind)))
 }
@@ -629,13 +728,23 @@ impl Read for IdleReader {
     }
 }
 
-// The bytes a transfer moved, for a record of it; never the bytes themselves.
-// A stream handed to the caller is read after the record: it has no count.
-pub fn transfer_moved(ctx: &Rc<Context>) -> Option<(String, String, Option<u64>)> {
+// What a transfer moved, for a record of it; never the bytes themselves. A
+// stream handed to the caller is read after the record: it has no count.
+pub struct Moved {
+    pub slot: String,
+    pub direction: String,
+    pub bytes: Option<u64>,
+    pub linked: bool,
+}
+
+pub fn transfer_moved(ctx: &Rc<Context>) -> Option<Moved> {
     let transfer = ctx.transfer()?;
     let t = transfer.borrow();
+    let moved = |bytes| {
+        Some(Moved { slot: t.slot.clone(), direction: t.direction.clone(), bytes, linked: t.linked })
+    };
     if t.streamed {
-        return Some((t.slot.clone(), t.direction.clone(), None));
+        return moved(None);
     }
     let bytes = if 0 < t.attempt || 0 < t.count {
         t.count
@@ -646,8 +755,12 @@ pub fn transfer_moved(ctx: &Rc<Context>) -> Option<(String, String, Option<u64>)
         spec.map(|s| crate::utility::media::body_bytes(&s.borrow().body).map(|b| b.len() as u64).unwrap_or(0))
             .unwrap_or(0)
     };
-    Some((t.slot.clone(), t.direction.clone(), Some(bytes)))
+    moved(Some(bytes))
 }
+
+// What a simulated answer holds where it has no body of its own. It is no
+// file, so no fault strikes it.
+pub const STAND_IN: &[u8] = b"not-used";
 
 // Faults inside an answer's body, for a simulated network: the body fails
 // after N bytes, waits T ms after N bytes, or has byte N flipped. Each kind
@@ -679,13 +792,13 @@ impl BodyFaults {
         got: Result<Value, ProjectNameError>,
     ) -> Result<Value, ProjectNameError> {
         let res = got?;
-        let transfer = ctx.transfer().is_some() || !getp(fetchdef, "transfer").is_nullish();
+        let transfer = transfer_of(ctx).is_some() || !getp(fetchdef, "transfer").is_nullish();
         let status = match getp(&res, "status") {
             Value::Num(n) => n,
             _ => 0.0,
         };
         let listed = crate::utility::media::body_bytes(&getp(&res, "body"))
-            .filter(|_| matches!(getp(&res, "body"), Value::List(_)));
+            .filter(|bytes| matches!(getp(&res, "body"), Value::List(_)) && STAND_IN != bytes.as_slice());
         let bodied = ctx.stream_in.borrow().is_some() || listed.is_some();
         if !matches!(self.spec, Value::Map(_)) || !transfer || !bodied || !(200.0..300.0).contains(&status) {
             return Ok(res);

@@ -6,7 +6,7 @@ use crate::core::context::Context;
 use crate::core::helpers::{get_str, setp};
 use crate::core::types::{Feature, OutVal};
 use crate::feature::support::*;
-use crate::utility::op_key::{op_action, op_keys};
+use crate::utility::op_key::{op_action, op_keys_of, ops_held};
 use crate::utility::voxgigstruct::Value;
 
 pub struct RbacFeature {
@@ -36,18 +36,11 @@ impl RbacFeature {
         }
     }
 
-    fn required(&self, ctx: &Rc<Context>) -> Option<String> {
+    // What the rules ask of each operation, None for one that has no rule.
+    fn required(&self, ctx: &Rc<Context>) -> Vec<Option<String>> {
         let rules = fopt_map(&self.options, "rules");
-        if !matches!(rules, Value::Map(_)) {
-            return None;
-        }
-
-        for key in op_keys(ctx) {
-            if let Some(r) = get_str(&rules, &key) {
-                return Some(r);
-            }
-        }
-        None
+        let rule = |held| op_keys_of(ctx, held).iter().find_map(|key| get_str(&rules, key));
+        ops_held(ctx).iter().map(rule).collect()
     }
 
     fn track(&mut self, ctx: &Rc<Context>, required: &str, allowed: bool) {
@@ -118,23 +111,20 @@ impl Feature for RbacFeature {
             return;
         }
 
-        let required = match self.required(ctx) {
-            None => {
-                if fopt_bool(&self.options, "deny", false) {
-                    self.reject(ctx, "<default-deny>");
-                }
-                return;
-            }
-            Some(r) => r,
+        let asked = self.required(ctx);
+        if fopt_bool(&self.options, "deny", false) && asked.contains(&None) {
+            return self.reject(ctx, "<default-deny>");
+        }
+        let required: Vec<String> = asked.into_iter().flatten().collect();
+        let Some(first) = required.first() else {
+            return;
         };
 
-        if self.granted.get("*").copied().unwrap_or(false)
-            || self.granted.get(&required).copied().unwrap_or(false)
-        {
-            self.track(ctx, &required, true);
-            return;
+        let granted = |permission: &str| self.granted.get(permission).copied().unwrap_or(false);
+        let missing = required.iter().find(|permission| !granted("*") && !granted(permission));
+        match missing {
+            Some(missing) => self.reject(ctx, missing),
+            None => self.track(ctx, first, true),
         }
-
-        self.reject(ctx, &required);
     }
 }

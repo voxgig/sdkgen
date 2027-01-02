@@ -182,29 +182,52 @@ pub fn is_bare(fetchdef: &Value) -> bool {
     matches!(getp(fetchdef, "bare"), Value::Func(_))
 }
 
-/// The client's own tls trust judges the API's origins, and where a request that is not bare began.
-pub fn trust_holds(ctx: &Context, url: &str, first: &str, fetchdef: &Value) -> bool {
-    (!is_bare(fetchdef) && origin_of(first) == origin_of(url)) || api_origin(ctx, url, &Value::Noval)
+/// The link fact whose URL a transfer is at: that of the request on its way.
+pub fn link_of(ctx: &Context) -> Value {
+    let at = ctx.leg.borrow().clone().or_else(|| ctx.transfer());
+    let link = at.and_then(|transfer| transfer.borrow().link.clone());
+    link.unwrap_or(Value::Noval)
 }
 
-/// The record of a bare request: its definition's, else its call's for the URL.
-/// While a call has one on its way, a request to neither its URL nor one of the
-/// API's origins is that request with its URL changed.
+/// The client's own tls trust judges the API's origins, and where a request that is not bare began.
+pub fn trust_holds(ctx: &Context, url: &str, first: &str, fetchdef: &Value) -> bool {
+    (!is_bare(fetchdef) && origin_of(first) == origin_of(url)) || api_origin(ctx, url, &link_of(ctx))
+}
+
+/// The record of a bare request: its definition's, else its call's latest for
+/// the URL, an ended one too: an attempt given up on can still come. One to
+/// neither such a URL nor one of the API's origins is bare with its URL changed.
 pub fn bare_of(ctx: &Context, url: &str, fetchdef: &Value) -> Option<Rc<BareRecord>> {
     if is_bare(fetchdef) {
         let record = call_vfn(&getp(fetchdef, "bare"), &Value::Noval);
         return Some(Rc::new(BareRecord::from_value(&record)));
     }
-    let calls = bare_calls(ctx);
-    let newest = || calls.last().filter(|_| !api_origin(ctx, url, &Value::Noval));
-    calls.iter().find(|record| url == record.url).or_else(newest).cloned()
+    let live = bare_calls(ctx);
+    let mut calls = bared_calls(ctx);
+    calls.extend(live.iter().cloned());
+    if let Some(same) = calls.iter().rev().find(|record| url == record.url) {
+        return Some(same.clone());
+    }
+    let ours = || {
+        api_origin(ctx, url, &link_of(ctx)) || (live.is_empty() && origin_of(url).is_empty())
+    };
+    calls.last().filter(|_| !ours()).cloned()
 }
 
-pub fn bare_calls(ctx: &Context) -> Vec<Rc<BareRecord>> {
-    match ctx.out_get("bare") {
+fn recorded(ctx: &Context, name: &str) -> Vec<Rc<BareRecord>> {
+    match ctx.out_get(name) {
         Some(OutVal::Bare(calls)) => calls,
         _ => Vec::new(),
     }
+}
+
+pub fn bare_calls(ctx: &Context) -> Vec<Rc<BareRecord>> {
+    recorded(ctx, "bare")
+}
+
+/// The last bare request a call sent to each URL, one that has ended too.
+pub fn bared_calls(ctx: &Context) -> Vec<Rc<BareRecord>> {
+    recorded(ctx, "bared")
 }
 
 fn method_of(fetchdef: &Value) -> String {

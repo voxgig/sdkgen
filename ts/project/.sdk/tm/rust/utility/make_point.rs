@@ -6,9 +6,9 @@ use crate::core::helpers::{get_str, getp, to_map};
 use crate::core::types::OutVal;
 use crate::utility::binary::{bytes_refused, lift_sources};
 use crate::utility::make_url::placeholders;
-use crate::utility::op_key::{op_action, op_keys};
+use crate::utility::op_key::{op_keys_of, ops_held};
 use crate::utility::option::{allow_text, allows, entry, option, path, DERIVED};
-use crate::utility::param::{declared_args, handle_arg, param_alias, param_value};
+use crate::utility::param::{declared_args, handle_arg, list_items, param_alias, param_value};
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
@@ -126,6 +126,39 @@ fn named(reqselector: &Value, point: &Value) -> usize {
         .count()
 }
 
+// A call without an action falls back to a point without one, as generation
+// does, and only to a route the call can fill.
+fn plain_point(
+    ctx: &Rc<Context>,
+    opname: &str,
+    points: &Value,
+    held: bool,
+) -> Result<Value, ProjectNameError> {
+    let plain: Vec<Value> = list_items(points)
+        .into_iter()
+        .filter(|cand| getp(&to_map(&getp(cand, "select")), "$action").is_noval())
+        .collect();
+    if plain.is_empty() {
+        return Err(ctx.make_error(
+            "point_action_required",
+            &format!("Operation \"{}\" has only action endpoints; pass $action to choose one.", opname),
+        ));
+    }
+    let fillable: Vec<Value> =
+        plain.iter().filter(|cand| held || unfilled(ctx, cand).is_empty()).cloned().collect();
+    if fillable.is_empty() {
+        return Err(ctx.make_error(
+            "point_no_match",
+            &format!(
+                "Operation \"{}\" has no endpoint whose path parameters are all given (missing: {}).",
+                opname,
+                unfilled(ctx, &own_point(&plain)).join(", ")
+            ),
+        ));
+    }
+    Ok(own_point(&fillable))
+}
+
 // Once the point is known, a body of bytes it answers is refused and the
 // sources its binary fields carry are lifted out of the data.
 pub fn make_point_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
@@ -153,10 +186,12 @@ fn select_point(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
     let op = ctx.op.borrow().clone();
 
     let allowop = option(ctx, &DERIVED.allowop);
-    if !op_keys(ctx).iter().any(|key| allows(&allowop, key)) {
-        let opname = match op_action(ctx) {
-            Some(action) => format!("{}:{}", op.name, action),
-            None => op.name.clone(),
+    let allowed = |keys: Vec<String>| keys.iter().any(|key| allows(&allowop, key));
+    let barred = ops_held(ctx).into_iter().find(|held| !allowed(op_keys_of(ctx, held)));
+    if let Some(barred) = barred {
+        let opname = match barred.action {
+            Some(action) => format!("{}:{}", barred.op, action),
+            None => barred.op,
         };
         let allow_op = allow_text(&option(ctx, entry("allow.op")));
         return Err(ctx.make_error(
@@ -168,15 +203,24 @@ fn select_point(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
         ));
     }
 
-    let points = op.points.clone();
-    let plen = vs::size(&points);
-
-    if plen == 0 {
+    if 0 == vs::size(&op.points) {
         return Err(ctx.make_error(
             "point_no_points",
             &format!("Operation \"{}\" has no endpoint definitions.", op.name),
         ));
     }
+
+    let (linking, held) = match ctx.transfer() {
+        Some(transfer) => (transfer.borrow().linking.clone(), transfer.borrow().held),
+        None => (None, false),
+    };
+    let points = match (linking, &op.points) {
+        (Some(linking), Value::List(all)) => {
+            Value::list(all.borrow().iter().filter(|point| linking(point)).cloned().collect())
+        }
+        _ => op.points.clone(),
+    };
+    let plen = vs::size(&points);
 
     let (reqselector, selector) = if op.input == "data" {
         (ctx.reqdata.borrow().clone(), ctx.data.borrow().clone())
@@ -246,7 +290,8 @@ fn select_point(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
                     acting.push(cand);
                 }
             }
-            if !acting.is_empty() {
+            // A link that a record or a token holds needs no request, so no route.
+            if !acting.is_empty() && !held {
                 let mut missing: Vec<String> = Vec::new();
                 for cand in &acting {
                     if let Value::List(el) = getp(&to_map(&getp(cand, "select")), "exist") {
@@ -273,7 +318,7 @@ fn select_point(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
                     ),
                 ));
             }
-            if !unmatched_action.is_noval() {
+            if !unmatched_action.is_noval() && acting.is_empty() {
                 return Err(ctx.make_error(
                     "point_action_invalid",
                     &format!(
@@ -284,40 +329,10 @@ fn select_point(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
                 ));
             }
 
-            // A call without an action falls back to a point without one, as
-            // generation does, and only to a route the call can fill.
-            let all: Vec<Value> = (0..plen)
-                .map(|i| vs::get_elem(&points, &Value::Num(i as f64), Value::Noval))
-                .collect();
-            let plain: Vec<Value> = all
-                .iter()
-                .filter(|cand| getp(&to_map(&getp(cand, "select")), "$action").is_noval())
-                .cloned()
-                .collect();
-            if plain.is_empty() {
-                return Err(ctx.make_error(
-                    "point_action_required",
-                    &format!(
-                        "Operation \"{}\" has only action endpoints; pass $action to choose one.",
-                        op.name
-                    ),
-                ));
-            }
-            let fillable: Vec<Value> =
-                plain.iter().filter(|cand| unfilled(ctx, cand).is_empty()).cloned().collect();
-
-            if fillable.is_empty() {
-                return Err(ctx.make_error(
-                    "point_no_match",
-                    &format!(
-                        "Operation \"{}\" has no endpoint whose path parameters are all given (missing: {}).",
-                        op.name,
-                        unfilled(ctx, &own_point(&plain)).join(", ")
-                    ),
-                ));
-            }
-
-            point = own_point(&fillable);
+            point = match acting.into_iter().next() {
+                Some(acting) => acting,
+                None => plain_point(ctx, &op.name, &points, held)?,
+            };
         }
 
         let req_action = getp(&reqselector, "$action");

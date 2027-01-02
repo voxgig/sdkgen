@@ -4,13 +4,15 @@ use std::rc::Rc;
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
 use crate::core::helpers::{call_json, getp, jo};
-use crate::core::response::{header_value, unreadable_body, Response};
+use crate::core::response::{header_value, is_binary_response, preview, unreadable_body, Response};
 use crate::core::result::SdkResult;
 use crate::utility::binary::{max_buffer, sdk_error};
 use crate::utility::jsonparse::json_parse;
 use crate::utility::media::{body_bytes, is_event_stream, is_raw_response, json_text, RAW_BODY};
 use crate::utility::option::path;
-use crate::utility::transfer::{body_failure, header_integer, length_failure, HeaderInt};
+use crate::utility::transfer::{
+    body_failure, content_coding, header_integer, length_failure, HeaderInt, ERROR_BODY_MAX,
+};
 use crate::utility::voxgigstruct::Value;
 
 pub fn result_body_util(ctx: &Rc<Context>) -> Option<Rc<RefCell<SdkResult>>> {
@@ -131,6 +133,55 @@ pub fn is_event_record(ctx: &Context) -> bool {
 pub fn read_text(ctx: &Context, response: &mut Response) -> Result<String, ProjectNameError> {
     let bytes = read_bounded(ctx, response, max_buffer(ctx), "response_too_large", false)?;
     Ok(String::from_utf8_lossy(&bytes).to_string())
+}
+
+/// The text of an answer that carries no file, from its first bytes: at most
+/// `max` of them as they came, and as many with their coding undone. Whatever
+/// ends the reading ends the text alone, and a body that is not coded as its
+/// headers say has none.
+pub fn bounded_text(headers: &Value, reader: Box<dyn std::io::Read>, max: u64) -> String {
+    use std::io::Read;
+    let coding = content_coding(headers);
+    let mut bytes = Vec::new();
+    if matches!(coding.as_str(), "" | "gzip" | "x-gzip" | "deflate") {
+        let plain = crate::utility::fetcher::decoded(Box::new(reader.take(max)), &coding);
+        let _ = plain.and_then(|plain| plain.take(max).read_to_end(&mut bytes));
+    }
+    String::from_utf8_lossy(&bytes).to_string()
+}
+
+/// The text of a transport's answer, which a body it holds unread ends with.
+pub fn answer_text(ctx: &Context, answer: &Value, max: u64) -> String {
+    let unread = ctx.stream_in.borrow_mut().take();
+    if let Some(reader) = unread {
+        return bounded_text(&getp(answer, "headers"), reader, max);
+    }
+    match getp(answer, "body") {
+        Value::Str(text) => crate::utility::binary::cut_utf8(&text, max as usize),
+        body => {
+            let bytes = body_bytes(&body).unwrap_or_default();
+            String::from_utf8_lossy(&bytes[..bytes.len().min(max as usize)]).to_string()
+        }
+    }
+}
+
+/// What an answer that carries no file says of it: the start of a text body, and
+/// none of any other.
+pub fn answer_detail(ctx: &Rc<Context>, answer: &Value) -> String {
+    let media = header_value(&getp(answer, "headers"), "content-type");
+    let quoted = !is_binary_response(&Value::Noval, &media);
+    let text = if quoted { answer_text(ctx, answer, ERROR_BODY_MAX) } else { String::new() };
+    *ctx.stream_in.borrow_mut() = None;
+    let status = match getp(answer, "status") {
+        Value::Num(n) => n as i64,
+        _ => -1,
+    };
+    let quote = if text.trim().is_empty() {
+        String::new()
+    } else {
+        format!(", body: {}", preview(ctx, &Value::str(text)))
+    };
+    format!("HTTP {}, content-type {}{}", status, if media.is_empty() { "none" } else { &media }, quote)
 }
 
 // A body that stopped before its end. Its message can carry a value, so the

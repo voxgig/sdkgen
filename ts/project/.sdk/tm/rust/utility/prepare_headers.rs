@@ -189,9 +189,10 @@ fn names_in(headers: &Value, query: &Value, path: &str) -> Vec<String> {
 }
 
 /// The names a call passes itself: in its headers, in the header and cookie
-/// arguments its operation declares, and in the query of a direct call or of
-/// the path. A query argument gives way to the client's credential: the types
-/// name it, so a call may pass a placeholder there.
+/// arguments its operation declares, in the query of a direct call or of the
+/// path, and in the headers that its link states. A query argument gives way to
+/// the client's credential: the types name it, so a call may pass a placeholder
+/// there.
 pub fn own_names(ctx: &Rc<Context>) -> Vec<String> {
     let point = ctx.point.borrow().clone();
     let mut own: Vec<String> = Vec::new();
@@ -207,6 +208,7 @@ pub fn own_names(ctx: &Rc<Context>) -> Vec<String> {
     let direct = ctx.out_val("direct");
     let path = get_str(&direct, "path").or_else(|| get_str(&point, "orig")).unwrap_or_default();
     own.extend(names_in(&call_headers(ctx), &getp(&direct, "query"), &path));
+    own.extend(names_in(&getp(&direct, "headers"), &Value::Noval, ""));
     own
 }
 

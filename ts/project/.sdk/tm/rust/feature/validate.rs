@@ -232,7 +232,10 @@ impl Feature for ValidateFeature {
     }
 
     fn pre_spec(&mut self, ctx: &Rc<Context>) {
-        if !self.active || !self.request {
+        // A link that the entity's record holds is used with no request of its
+        // own.
+        let held = ctx.transfer().map_or(false, |transfer| transfer.borrow().held);
+        if !self.active || !self.request || held {
             return;
         }
 

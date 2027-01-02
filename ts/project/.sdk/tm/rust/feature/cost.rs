@@ -8,8 +8,8 @@ use crate::core::error::ProjectNameError;
 use crate::core::helpers::{get_f64, get_str, getp, getpath, jo, setp};
 use crate::core::types::{Feature, FetcherFn, OutVal};
 use crate::feature::support::*;
-use crate::utility::op_key::{op_action, op_file_key, op_keys};
-use crate::utility::origin::{api_origin, bare_of, origin_of};
+use crate::utility::op_key::{op_file_key, op_filed, op_keys};
+use crate::utility::origin::{api_origin, bare_of, link_of, origin_of};
 use crate::utility::voxgigstruct::Value;
 
 const COST_PENDING_KEY: &str = "cost_pending";
@@ -89,7 +89,7 @@ impl CostFeature {
 fn price(options: &Value, ctx: &Rc<Context>, res: &Value, url: &str) -> (f64, String) {
     let answered = get_str(res, "url").filter(|from| !from.is_empty());
     let answered = answered.as_deref().unwrap_or(url);
-    let foreign = !origin_of(answered).is_empty() && !api_origin(ctx, answered, &Value::Noval);
+    let foreign = !origin_of(answered).is_empty() && !api_origin(ctx, answered, &link_of(ctx));
     let header = fopt_str(options, "header", "");
     if !header.is_empty() && !foreign {
         if let Some(s) = fres_header(res, &header) {
@@ -454,14 +454,12 @@ impl CostFeature {
             return;
         }
 
-        let call = {
-            let op = ctx.op.borrow();
-            CostCall {
-                key: op_file_key(ctx),
-                entity: op.entity.clone(),
-                op: op.name.clone(),
-                action: op_action(ctx),
-            }
+        let filed = op_filed(ctx);
+        let call = CostCall {
+            key: op_file_key(ctx),
+            entity: ctx.op.borrow().entity.clone(),
+            op: filed.op,
+            action: filed.action,
         };
 
         commit(&self.track, &self.options, ctx, &pending, &call);

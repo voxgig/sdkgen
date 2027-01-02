@@ -120,6 +120,9 @@ pub struct Context {
     // A response body a transport hands over unread, as the transport
     // contract's `stream`: the closed value union cannot carry a reader.
     pub stream_in: RefCell<Option<Box<dyn std::io::Read>>>,
+    // The record of an upload session's request while it is on its way: the
+    // call's own is that of the whole upload.
+    pub leg: RefCell<Option<Rc<RefCell<Transfer>>>>,
     // When the SDK's own transport must have read the answer, body included.
     pub until: Cell<Option<Instant>>,
 }
@@ -307,6 +310,7 @@ impl Context {
             sources: RefCell::new(None),
             plan: RefCell::new(None),
             stream_in: RefCell::new(None),
+            leg: RefCell::new(None),
             until: Cell::new(None),
         });
 

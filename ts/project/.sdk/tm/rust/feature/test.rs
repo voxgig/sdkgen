@@ -10,6 +10,7 @@ use crate::feature::support::*;
 use crate::utility::binary::wire_text;
 use crate::utility::media::bytes_value;
 use crate::utility::param::param_value;
+use crate::utility::transfer::STAND_IN;
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
@@ -127,7 +128,7 @@ fn respond(ctx: &Rc<Context>, status: i64, data: Value, extra: Vec<(&str, Value)
         ("statusText", Value::str("OK")),
         ("json", json_thunk(payload)),
         // Bytes, not text: the mock offers no text.
-        ("body", bytes_value(b"not-used")),
+        ("body", bytes_value(STAND_IN)),
     ]);
     for (k, v) in extra {
         setp(&out, k, v);
@@ -613,7 +614,7 @@ fn make_netsim(net: Value, inner: FetcherFn) -> FetcherFn {
             return Ok(jo(vec![
                 ("status", Value::Num(status as f64)),
                 ("statusText", Value::str("Simulated Failure")),
-                ("body", bytes_value(b"not-used")),
+                ("body", bytes_value(STAND_IN)),
                 ("json", json_thunk(Value::Noval)),
                 ("headers", Value::empty_map()),
             ]));

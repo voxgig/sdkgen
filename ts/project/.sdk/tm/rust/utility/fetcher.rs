@@ -13,11 +13,13 @@ use crate::core::error::ProjectNameError;
 use crate::core::helpers::{call_vfn, get_str, getp, ja, jo, json_thunk, setp};
 use crate::core::response::header_value;
 use crate::core::types::OutVal;
-use crate::utility::binary::BodyPlan;
+use crate::utility::binary::{aborted, io_error, BodyPlan};
 use crate::utility::option::{entry, feature_option, option, path};
-use crate::utility::origin::{api_origin, bare_calls, bare_checked, is_bare, mark_bare, trust_holds};
+use crate::utility::origin::{
+    api_origin, bare_calls, bare_checked, bared_calls, is_bare, link_of, mark_bare, trust_holds,
+};
 use crate::utility::prepare_headers::header_text;
-use crate::utility::transfer::{next_hop, redirect_refused, Hop, HopAsk};
+use crate::utility::transfer::{call_cancelled, next_hop, redirect_refused, transfer_of, Hop, HopAsk};
 use crate::utility::voxgigstruct::Value;
 
 // One agent per `proxy` annotation (set by the proxy feature), TLS trust
@@ -264,7 +266,8 @@ fn is_credential(ctx: &Rc<Context>, name: &str, value: &str) -> bool {
 
 // A credential crosses origins only between two of the API's own.
 fn leaves_api(ctx: &Rc<Context>, url: &str, next: &str) -> bool {
-    !(api_origin(ctx, url, &Value::Noval) && api_origin(ctx, next, &Value::Noval))
+    let link = link_of(ctx);
+    !(api_origin(ctx, url, &link) && api_origin(ctx, next, &link))
 }
 
 // The method a hop is made with, by ureq's own rule. After a 301, 302 or
@@ -325,6 +328,30 @@ fn sign_hop(
 }
 
 
+// A file held in memory goes as it is read, so that the call's signal ends it
+// on its way.
+struct Pieces<'a> {
+    ctx: &'a Context,
+    left: &'a [u8],
+}
+
+impl std::io::Read for Pieces<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if call_cancelled(self.ctx) {
+            return Err(io_error(aborted()));
+        }
+        self.left.read(buf)
+    }
+}
+
+fn send_pieces(ctx: &Context, req: ureq::Request, bytes: &[u8]) -> Result<ureq::Response, ureq::Error> {
+    let req = match req.header("content-length") {
+        Some(_) => req,
+        None => req.set("content-length", &bytes.len().to_string()),
+    };
+    req.send(Pieces { ctx, left: bytes })
+}
+
 // Default live transport: ureq (blocking, minimal). A redirect is followed
 // here: another origin is sent no credential, no hop carries the body, each
 // hop passes the GET-only guard, and past REDIRECT_MAX hops the 3xx is the
@@ -342,7 +369,7 @@ fn default_http_fetch(
     }
 
     let trust = tls_trust(ctx)?;
-    let transfer = ctx.transfer();
+    let transfer = transfer_of(ctx);
     let limits = transfer.as_ref().map(|_| crate::utility::transfer::transfer_limits(ctx));
     let manual = get_str(fetchdef, "redirect").as_deref() == Some("manual");
     let governed = crate::utility::transfer::governed(ctx);
@@ -403,6 +430,7 @@ fn default_http_fetch(
         }
         let sent = match (&body, plan.take()) {
             (_, Some(plan)) => req.send(plan.open(ctx)),
+            (Some(bytes), None) if transfer.is_some() => send_pieces(ctx, req, bytes),
             (Some(bytes), None) => req.send_bytes(bytes),
             // A server may refuse a write that does not state its body's length.
             (None, None) if matches!(method.as_str(), "POST" | "PUT" | "PATCH") => {
@@ -416,6 +444,7 @@ fn default_http_fetch(
         let resp = match sent {
             Ok(r) => r,
             Err(ureq::Error::Status(_code, r)) => r,
+            Err(_) if call_cancelled(ctx) => return Err(aborted()),
             Err(e) => {
                 if let Some(lapse) = lapse_of(ctx, &e, limits) {
                     return Err(lapse);
@@ -524,11 +553,13 @@ fn default_http_fetch(
         }
     }
 
-    // A file the binary feature reads is handed over unread, encoding and
-    // all, with its headers: the transport contract's response stream.
-    let streamed = ctx
-        .transfer()
-        .map_or(false, |t| t.borrow().receive.is_some() && "read" == t.borrow().direction);
+    // A file the binary feature reads, and whatever a link's URL answers, is
+    // handed over unread, encoding and all, with its headers: the transport
+    // contract's response stream.
+    let streamed = transfer.as_ref().map_or(false, |transfer| {
+        let transfer = transfer.borrow();
+        transfer.linked || (transfer.receive.is_some() && "read" == transfer.direction)
+    });
     if streamed {
         let reader = resp.into_reader();
         let reader: Box<dyn std::io::Read> = match limits {
@@ -608,7 +639,7 @@ fn raw_response(
             }
             _ => resp.into_reader(),
         };
-        let file = ctx.transfer().is_some()
+        let file = transfer_of(ctx).is_some()
             && getp(&getp(&ctx.point.borrow(), "response"), "binary") == Value::Bool(true);
         let read = decoded(reader, &encoding).and_then(|r| r.take(max as u64 + 1).read_to_end(&mut bytes));
         if let Err(e) = read {
@@ -645,7 +676,7 @@ fn raw_response(
 }
 
 // The body with its coding undone as it is read. An empty one is empty.
-fn decoded(
+pub(crate) fn decoded(
     mut reader: Box<dyn std::io::Read>,
     encoding: &str,
 ) -> std::io::Result<Box<dyn std::io::Read>> {
@@ -923,7 +954,7 @@ pub fn bare_request(
         ("headers", headers),
         ("credentials", Value::str("omit")),
     ]);
-    for key in ["body", "signal"] {
+    for key in ["body", "signal", "transfer", "reopen"] {
         let given = getp(spec, key);
         if !given.is_nullish() {
             setp(&fetchdef, key, given);
@@ -933,6 +964,11 @@ pub fn bare_request(
     let mut calls = bare_calls(ctx);
     calls.push(record.clone());
     ctx.out_set("bare", OutVal::Bare(calls));
+    // What bare_of asks once this has returned: the last request to each URL.
+    let mut sent = bared_calls(ctx);
+    sent.retain(|one| url != one.url);
+    sent.push(record.clone());
+    ctx.out_set("bared", OutVal::Bare(sent));
     // The operation's own streamed body is no part of it.
     let held = ctx.plan.replace(plan);
     let answer = ctx.util().fetch(ctx, url, &fetchdef);

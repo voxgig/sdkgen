@@ -48,7 +48,7 @@ pub fn read_raw(ctx: &Rc<Context>) -> Result<(), ProjectNameError> {
                     e.status = status;
                     return Err(e);
                 }
-                if let Err(e) = answered_file(ctx, &headers, true) {
+                if let Err(e) = answered_file(ctx, &headers, true, None) {
                     response.borrow_mut().stream = None;
                     return Err(e);
                 }

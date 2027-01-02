@@ -4,10 +4,11 @@ use std::rc::Rc;
 
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
-use crate::core::helpers::{now_ms, rand_int};
+use crate::core::helpers::{get_str, now_ms, rand_int};
 use crate::core::types::{Feature, FetcherFn};
 use crate::feature::support::*;
-use crate::utility::transfer::{body_spent, idempotent};
+use crate::utility::media::retry_after_ms;
+use crate::utility::transfer::{body_spent, idempotent, transfer_of};
 use crate::utility::voxgigstruct::Value;
 
 #[derive(Default)]
@@ -92,7 +93,13 @@ fn with_retry(
         }
 
         // A streamed body is sent again only from a fresh open of its plan,
-        // and only where the method may be repeated; nothing buffers it.
+        // and only where the method may be repeated; nothing buffers it. A file
+        // sent to a link by a POST or a PATCH could be there twice, and an append
+        // to an upload session is sent again from the offset that the session
+        // reads.
+        if moves_once(ctx, fetchdef) {
+            return out;
+        }
         let plan = ctx.plan.borrow().clone();
         if let Some(plan) = plan {
             if !idempotent(ctx, fetchdef) {
@@ -116,8 +123,17 @@ fn with_retry(
     }
 }
 
+fn moves_once(ctx: &Rc<Context>, fetchdef: &Value) -> bool {
+    let method = get_str(fetchdef, "method").unwrap_or_default().to_uppercase();
+    transfer_of(ctx).map_or(false, |transfer| {
+        let transfer = transfer.borrow();
+        transfer.linked && (transfer.append || ["PATCH", "POST"].contains(&method.as_str()))
+    })
+}
+
 /// The SDK's own refusals: another attempt would be refused the same way.
-const REFUSED: [&str; 14] = [
+const REFUSED: [&str; 15] = [
+    "binary_link_refused",
     "binary_redirect_refused",
     "binary_source_refused",
     "binary_source_spent",
@@ -186,64 +202,6 @@ fn backoff(
 
 fn retry_after(res: &Value) -> Option<i64> {
     retry_after_ms(&fres_header(res, "retry-after")?, now_ms())
-}
-
-/// RFC 9110 Retry-After: delay-seconds or an IMF-fixdate, else None.
-pub fn retry_after_ms(value: &str, now: i64) -> Option<i64> {
-    let s = value.trim_matches(|c| c == ' ' || c == '\t').as_bytes();
-    if !s.is_empty() && s.iter().all(u8::is_ascii_digit) {
-        let seconds = s.iter().fold(0i64, |n, c| {
-            (n * 10 + (c - b'0') as i64).min(i64::MAX / 10_000)
-        });
-        return Some(seconds * 1000);
-    }
-    let text = |from: usize, to: usize| std::str::from_utf8(&s[from..to]).unwrap_or("");
-    let num = |from: usize, to: usize| -> i64 {
-        if s[from..to].iter().all(u8::is_ascii_digit) {
-            text(from, to).parse().unwrap_or(-1)
-        } else {
-            -1
-        }
-    };
-    if s.len() != 29
-        || text(3, 5) != ", "
-        || s[7] != b' '
-        || s[11] != b' '
-        || s[16] != b' '
-        || s[19] != b':'
-        || s[22] != b':'
-        || text(25, 29) != " GMT"
-        || !["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].contains(&text(0, 3))
-    {
-        return None;
-    }
-    let months = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let m = months.iter().position(|&m| m == text(8, 11))? as i64 + 1;
-    let (day, year, hour, min, sec) = (
-        num(5, 7),
-        num(12, 16),
-        num(17, 19),
-        num(20, 22),
-        num(23, 25),
-    );
-    if !(1..=31).contains(&day)
-        || year < 0
-        || !(0..=23).contains(&hour)
-        || !(0..=59).contains(&min)
-        || !(0..=60).contains(&sec)
-    {
-        return None;
-    }
-    let y = if m <= 2 { year - 1 } else { year };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * ((m + 9) % 12) + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146097 + doe - 719468;
-    let at = (((days * 24 + hour) * 60 + min) * 60 + sec) * 1000;
-    Some((at - now).max(0))
 }
 
 fn track_attempt(

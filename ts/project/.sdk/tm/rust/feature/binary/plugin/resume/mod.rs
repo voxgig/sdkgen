@@ -462,7 +462,8 @@ impl ResumePlugin for Plugin {
                     run.total = Some(end);
                     transfer.borrow_mut().total = run.total;
                     run.body = Some((env.body)(&mut next));
-                    if let Err(e) = answered_file(ctx, &next.headers, identity) {
+                    let linked = transfer.borrow().media.clone();
+                    if let Err(e) = answered_file(ctx, &next.headers, identity, linked.as_deref()) {
                         return Err(run.fail(e));
                     }
                     run.part_of(&next.headers)?;

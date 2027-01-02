@@ -7,6 +7,7 @@ use std::sync::Arc;
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
 use crate::core::response::Response;
+use crate::utility::binary::BinarySource;
 use crate::utility::voxgigstruct::Value;
 
 pub struct Control {
@@ -64,7 +65,45 @@ pub struct Transfer {
     pub resume_from: Option<ResumeToken>,
     // An upload session's run: the dialect's headers, and the answer's.
     pub session: Option<SessionRun>,
+    // A move by a link: the operation that its slot has, whether the entity's
+    // record holds the link already, and the points that state one.
+    pub linked: bool,
+    pub filed: Option<Filed>,
+    pub held: bool,
+    pub linking: Option<Rc<dyn Fn(&Value) -> bool>>,
+    // A request by the link on its way: the model's link fact, the names of the
+    // headers that are the call's own, whether it adds to an upload session.
+    pub leg: bool,
+    pub link: Option<Value>,
+    pub names: Option<Vec<String>>,
+    pub append: bool,
+    // What the link states of its file: the type, and the digest in base64.
+    pub media: Option<String>,
+    pub digest: Option<(String, String)>,
+    pub source: Option<BinarySource>,
+    pub before: Option<StepFn>,
+    pub answered: Option<StepFn>,
+    pub ready: Option<ReadyFn>,
+    pub waits: u64,
 }
+
+// The operation, and its action, that a call by a link counts as.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Filed {
+    pub op: String,
+    pub action: Option<String>,
+}
+
+pub type StepFn = Rc<dyn Fn(&Rc<Context>) -> Result<(), ProjectNameError>>;
+
+// Sends a request by its method, again while its answer is not ready.
+pub type ReadyFn = Rc<
+    dyn Fn(
+        &Rc<Context>,
+        &str,
+        &dyn Fn() -> Result<Value, ProjectNameError>,
+    ) -> Result<Value, ProjectNameError>,
+>;
 
 // The headers ride here as strings: the request data is a closed value union.
 #[derive(Clone, Debug, Default)]

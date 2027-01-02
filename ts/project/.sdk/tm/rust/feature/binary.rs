@@ -858,7 +858,8 @@ impl BinaryCore {
             return refuse(info, e);
         }
 
-        let ty = match answered_file(ctx, headers, self.identity()) {
+        let linked = transfer.borrow().media.clone();
+        let ty = match answered_file(ctx, headers, self.identity(), linked.as_deref()) {
             Ok(ty) => ty,
             Err(e) => return refuse(info, e),
         };

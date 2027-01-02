@@ -3,10 +3,12 @@ use std::rc::Rc;
 
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
-use crate::core::helpers::{get_str, setp};
+use crate::core::helpers::{get_str, getp, setp};
 use crate::core::response::Response;
 use crate::core::result::SdkResult;
 use crate::core::types::OutVal;
+use crate::utility::result_body::bounded_text;
+use crate::utility::transfer::{call_cancelled, register_location, ERROR_BODY_MAX};
 use crate::utility::voxgigstruct::Value;
 
 pub fn make_request_util(
@@ -60,11 +62,16 @@ pub fn make_request_util(
     spec.borrow_mut().step = "prerequest".to_string();
 
     let url = get_str(&fetchdef, "url").unwrap_or_default();
-    let cancelled = || ctx.ctrl.borrow().clone().borrow().cancelled();
+    let cancelled = || call_cancelled(ctx);
+    let ask = || ctx.util().fetch(ctx, &url, &fetchdef);
+    let method = spec.borrow().method.clone();
+    let ready = ctx.transfer().and_then(|transfer| transfer.borrow().ready.clone());
     let fetched = if cancelled() {
         Err(ctx.make_error("request_aborted", "request aborted"))
+    } else if let Some(ready) = ready {
+        ready(ctx, &method, &ask)
     } else {
-        ctx.util().fetch(ctx, &url, &fetchdef)
+        ask()
     };
 
     // The transport runs to its end: a request whose signal cancelled
@@ -81,8 +88,10 @@ pub fn make_request_util(
         }
         Ok(Value::Map(fm)) => {
             let fetched = Value::Map(fm);
-            crate::utility::transfer::register_location(
-                ctx, &url, &crate::core::helpers::getp(&fetched, "headers"));
+            let answered = get_str(&fetched, "url").filter(|url| !url.is_empty());
+            let answered = answered.unwrap_or_else(|| url.clone());
+            ctx.out_set("answerurl", OutVal::Val(Value::str(answered)));
+            register_location(ctx, &url, &getp(&fetched, "headers"));
             Rc::new(RefCell::new(Response::new(&fetched)))
         }
         Ok(Value::Noval) | Ok(Value::Null) => {
@@ -121,16 +130,14 @@ pub fn make_request_util(
 // A failed answer to a file transfer is read to a small bound for the
 // error's preview; the rest of its body is let go.
 fn bound_error_body(ctx: &Rc<Context>, response: &Rc<RefCell<Response>>) {
-    use std::io::Read;
     if ctx.transfer().is_none() || response.borrow().status < 400 {
         return;
     }
     let Some(stream) = response.borrow_mut().stream.take() else {
         return;
     };
-    let mut bytes = Vec::new();
-    let _ = stream.take(crate::utility::transfer::ERROR_BODY_MAX).read_to_end(&mut bytes);
-    let text = String::from_utf8_lossy(&bytes).to_string();
+    let headers = response.borrow().headers.clone();
+    let text = bounded_text(&headers, stream, ERROR_BODY_MAX);
     let json = crate::utility::media::json_text(&text);
     let parsed = crate::utility::jsonparse::json_parse(json).unwrap_or(Value::Noval);
     let mut r = response.borrow_mut();

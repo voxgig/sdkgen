@@ -7,6 +7,7 @@ use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
 use crate::core::types::{Feature, FetcherFn};
 use crate::feature::support::*;
+use crate::utility::transfer::transfer_of;
 use crate::utility::voxgigstruct::Value;
 
 #[derive(Default)]
@@ -77,7 +78,7 @@ fn with_timeout(
     let ms = fopt_int(options, "ms", 30000);
     // A file transfer is held to its connect and idle limits by the
     // transport itself, never to a deadline on the whole exchange.
-    if ms <= 0 || ctx.transfer().is_some() {
+    if ms <= 0 || transfer_of(ctx).is_some() {
         return inner(ctx, url, fetchdef);
     }
 

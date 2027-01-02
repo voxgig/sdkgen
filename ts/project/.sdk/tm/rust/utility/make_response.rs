@@ -43,6 +43,15 @@ pub fn make_response_util(
 
     crate::utility::transform_response::transform_response_util(ctx);
 
+    // A transfer that goes on from what this answer holds, such as a link.
+    let answered = ctx.transfer().and_then(|transfer| transfer.borrow().answered.clone());
+    let clear = result.borrow().err.is_none();
+    if let (Some(answered), true) = (answered, clear) {
+        if let Err(failed) = answered(ctx) {
+            result.borrow_mut().err = Some(failed);
+        }
+    }
+
     {
         let mut res = result.borrow_mut();
         if res.err.is_none() {

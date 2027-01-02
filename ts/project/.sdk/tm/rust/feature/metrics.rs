@@ -7,6 +7,7 @@ use crate::core::helpers::{getp, jo, setp, to_int};
 use crate::core::types::{Feature, OutVal};
 use crate::feature::support::*;
 use crate::utility::op_key::op_file_key;
+use crate::utility::transfer::transfer_moved;
 use crate::utility::voxgigstruct::Value;
 
 const METRICS_START_KEY: &str = "metrics_start";
@@ -20,6 +21,8 @@ pub struct MetricsBucket {
     pub max_ms: i64,
     // Bytes file transfers moved, (read, written); none until one is recorded.
     pub bytes: Option<(u64, u64)>,
+    // How many of the calls moved their file by a link.
+    pub linked: i64,
 }
 
 impl MetricsBucket {
@@ -36,6 +39,9 @@ impl MetricsBucket {
                 ("read", Value::Num(read as f64)),
                 ("written", Value::Num(written as f64)),
             ]));
+        }
+        if 0 < self.linked {
+            setp(&out, "via", jo(vec![("link", Value::Num(self.linked as f64))]));
         }
         out
     }
@@ -86,13 +92,17 @@ impl MetricsFeature {
         bump(self.ops.entry(key.clone()).or_default(), ok, dur);
 
         // Bytes a file transfer moved, beside the counts; never the bytes.
-        if let Some((_, direction, Some(moved))) = crate::utility::transfer::transfer_moved(ctx) {
+        if let Some(moved) = transfer_moved(ctx) {
             for bucket in [&mut self.total, self.ops.entry(key).or_default()] {
+                bucket.linked += i64::from(moved.linked);
+                let Some(bytes) = moved.bytes else {
+                    continue;
+                };
                 let (read, written) = bucket.bytes.get_or_insert((0, 0));
-                if "read" == direction {
-                    *read += moved;
+                if "read" == moved.direction {
+                    *read += bytes;
                 } else {
-                    *written += moved;
+                    *written += bytes;
                 }
             }
         }

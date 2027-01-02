@@ -223,3 +223,65 @@ pub fn first_non_byte(body: &Value) -> Option<(usize, Value)> {
         _ => None,
     }
 }
+
+/// RFC 9110 Retry-After: delay-seconds or an IMF-fixdate, else None.
+pub fn retry_after_ms(value: &str, now: i64) -> Option<i64> {
+    let s = value.trim_matches(|c| c == ' ' || c == '\t').as_bytes();
+    if !s.is_empty() && s.iter().all(u8::is_ascii_digit) {
+        let seconds = s.iter().fold(0i64, |n, c| {
+            (n * 10 + (c - b'0') as i64).min(i64::MAX / 10_000)
+        });
+        return Some(seconds * 1000);
+    }
+    let text = |from: usize, to: usize| std::str::from_utf8(&s[from..to]).unwrap_or("");
+    let num = |from: usize, to: usize| -> i64 {
+        if s[from..to].iter().all(u8::is_ascii_digit) {
+            text(from, to).parse().unwrap_or(-1)
+        } else {
+            -1
+        }
+    };
+    if s.len() != 29
+        || text(3, 5) != ", "
+        || s[7] != b' '
+        || s[11] != b' '
+        || s[16] != b' '
+        || s[19] != b':'
+        || s[22] != b':'
+        || text(25, 29) != " GMT"
+        || !["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].contains(&text(0, 3))
+    {
+        return None;
+    }
+    let months = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let m = months.iter().position(|&m| m == text(8, 11))? as i64 + 1;
+    let (day, year, hour, min, sec) = (
+        num(5, 7),
+        num(12, 16),
+        num(17, 19),
+        num(20, 22),
+        num(23, 25),
+    );
+    if !(1..=31).contains(&day)
+        || year < 0
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&min)
+        || !(0..=60).contains(&sec)
+    {
+        return None;
+    }
+    let at = (((epoch_days(year, m, day) * 24 + hour) * 60 + min) * 60 + sec) * 1000;
+    Some((at - now).max(0))
+}
+
+/// The days from 1 January 1970 to a date of the Gregorian calendar.
+pub fn epoch_days(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}

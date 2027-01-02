@@ -3,10 +3,13 @@ use std::rc::Rc;
 
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
-use crate::core::helpers::{jo, setp};
+use crate::core::helpers::{getp, jo, setp, vfn};
 use crate::core::result::SdkResult;
 use crate::core::spec::Spec;
+use crate::utility::binary::BodyPlan;
+use crate::utility::media::bytes_value;
 use crate::utility::prepare_headers::{drop_headers, own_names, placed};
+use crate::utility::transfer::transfer_of;
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
@@ -39,9 +42,9 @@ pub fn make_fetch_def_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError>
         }
     }
 
-    // A transport wrapper reads the record itself from ctx.transfer(); the
-    // fetch definition names it, as a description.
-    if let Some(t) = ctx.transfer() {
+    // A transport wrapper reads the record itself by transfer_of; the fetch
+    // definition names it, as a description.
+    if let Some(t) = transfer_of(ctx) {
         let t = t.borrow();
         setp(&fetchdef, "transfer", jo(vec![
             ("slot", Value::str(t.slot.clone())),
@@ -61,9 +64,6 @@ pub fn make_fetch_def_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError>
         }
     }
 
-    // A body that streams stays beside the definition, in ctx.plan, as the
-    // closed value union cannot carry a reader: the transport opens it there,
-    // and opens it again for another attempt only when it is replayable.
     let plan = ctx.plan.borrow().clone();
     if let Some(plan) = plan {
         if plan.spent() {
@@ -72,41 +72,7 @@ pub fn make_fetch_def_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError>
                 "A stream source is read once, and this one has been: build a new one to send it again.",
             ));
         }
-        let headers = spec.borrow().headers.clone();
-        if let Value::Map(m) = &headers {
-            let named: Vec<String> =
-                m.borrow().keys().filter(|k| k.eq_ignore_ascii_case("content-length")).cloned().collect();
-            for k in named {
-                m.borrow_mut().shift_remove(&k);
-            }
-            if let Some(size) = plan.size() {
-                setp(&headers, "content-length", Value::str(size.to_string()));
-            }
-        }
-        setp(&fetchdef, "headers", headers);
-        setp(&fetchdef, "body", plan.to_value());
-        // A fresh body for another attempt, only where every source can be
-        // read again. Values hold no reader, so it answers the body read
-        // whole, which only a supplied fetch needs.
-        if plan.replayable() {
-            let weak = Rc::downgrade(ctx);
-            let again = plan.clone();
-            setp(&fetchdef, "reopen", crate::core::helpers::vfn(move |_| {
-                use std::io::Read;
-                let ctx = match weak.upgrade() {
-                    Some(c) => c,
-                    None => return Value::Noval,
-                };
-                let mut bytes = Vec::new();
-                match again.open(&ctx).read_to_end(&mut bytes) {
-                    Ok(_) => match String::from_utf8(bytes) {
-                        Ok(text) => Value::str(text),
-                        Err(e) => crate::utility::media::bytes_value(e.as_bytes()),
-                    },
-                    Err(_) => Value::Noval,
-                }
-            }));
-        }
+        plan_body(ctx, &plan, &fetchdef);
         return Ok(fetchdef);
     }
 
@@ -133,6 +99,44 @@ pub fn make_fetch_def_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError>
     }
 
     Ok(fetchdef)
+}
+
+// A body that streams stays beside the definition, in ctx.plan, as the closed
+// value union cannot carry a reader: the transport opens it there, and opens it
+// again for another attempt only when it is replayable. Its length is stated
+// where every part has one.
+pub fn plan_body(ctx: &Rc<Context>, plan: &Rc<BodyPlan>, fetchdef: &Value) {
+    let headers = match getp(fetchdef, "headers") {
+        Value::Map(m) => Value::Map(m),
+        _ => Value::empty_map(),
+    };
+    drop_headers(&headers, &["content-length".to_string()]);
+    if let Some(size) = plan.size() {
+        setp(&headers, "content-length", Value::str(size.to_string()));
+    }
+    setp(fetchdef, "headers", headers);
+    setp(fetchdef, "body", plan.to_value());
+    // A fresh body for another attempt, only where every source can be read
+    // again. Values hold no reader, so it answers the body read whole, which
+    // only a supplied fetch needs.
+    if plan.replayable() {
+        let weak = Rc::downgrade(ctx);
+        let again = plan.clone();
+        setp(fetchdef, "reopen", vfn(move |_| {
+            use std::io::Read;
+            let Some(ctx) = weak.upgrade() else {
+                return Value::Noval;
+            };
+            let mut bytes = Vec::new();
+            match again.open(&ctx).read_to_end(&mut bytes) {
+                Ok(_) => match String::from_utf8(bytes) {
+                    Ok(text) => Value::str(text),
+                    Err(e) => bytes_value(e.as_bytes()),
+                },
+                Err(_) => Value::Noval,
+            }
+        }));
+    }
 }
 
 // A server may refuse a content type without a body. None does for a GET or a

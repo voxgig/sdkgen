@@ -25,7 +25,7 @@ use crate::utility::origin::bare_of;
 use crate::utility::prepare_headers::{
     drop_caller, drop_headers, own_names, register_query, scheme_names, sent_cookies, set_cookies,
 };
-use crate::utility::transfer::body_spent;
+use crate::utility::transfer::{body_spent, transfer_of};
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::{JsonFlags, Value};
 
@@ -775,7 +775,8 @@ fn transport(
     if bare_of(ctx, url, fetchdef).is_some() {
         return inner(ctx, url, fetchdef);
     }
-    let own = own_names(ctx);
+    let given = transfer_of(ctx).and_then(|transfer| transfer.borrow().names.clone());
+    let own = given.unwrap_or_else(|| own_names(ctx));
     let (owned, alone, exchanging) = {
         let s = state.borrow();
         let owned = s.target.map_or(false, |i| owns(&s, &own, &s.schemes[i]));

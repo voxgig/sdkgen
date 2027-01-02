@@ -15,6 +15,7 @@ use crate::utility::jsonparse::json_parse;
 use crate::utility::media::{bytes_value, is_json_media, is_unread_text, json_text};
 use crate::utility::origin::bare_of;
 use crate::utility::prepare_headers::header_text;
+use crate::utility::transfer::STAND_IN;
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::{JsonFlags, Value};
 
@@ -313,10 +314,12 @@ fn scope_under(scope: &str, prefix: &str) -> bool {
     scope == prefix || scope.starts_with(&format!("{}/", prefix))
 }
 
+// An answer that says when to ask again is none for the request that does.
 // A body the transport could not read as JSON passes through, for the operation to report.
 // A body that declares another type than JSON, or is too long, passes by unread.
 fn storable(res: &Value, size_max: f64) -> bool {
-    matches!(fres_status(res), Some(status) if (200..300).contains(&status))
+    matches!(fres_status(res), Some(status) if (200..300).contains(&status)
+        && !(202 == status && fres_header(res, "retry-after").is_some()))
         && !matches!(getp(res, "unreadable"), Value::Bool(true))
         && json(res)
         && !matches!(getp(res, "body"), Value::Str(text) if size_max < text.len() as f64)
@@ -425,7 +428,7 @@ fn replay(snap: &CacheSnapshot, data: Value) -> Value {
             match &snap.text {
                 Some(text) => Value::str(text.clone()),
                 None if snap.empty => Value::Null,
-                None => bytes_value(b"not-used"),
+                None => bytes_value(STAND_IN),
             },
         ),
         ("json", json_thunk(data)),

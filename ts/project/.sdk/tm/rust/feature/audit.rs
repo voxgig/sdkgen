@@ -5,7 +5,8 @@ use crate::core::context::Context;
 use crate::core::helpers::{getp, setp};
 use crate::core::types::{Feature, OutVal};
 use crate::feature::support::*;
-use crate::utility::op_key::op_action;
+use crate::utility::op_key::op_filed;
+use crate::utility::transfer::transfer_moved;
 use crate::utility::voxgigstruct::Value;
 
 const AUDIT_SEEN_KEY: &str = "audit_seen";
@@ -60,10 +61,8 @@ impl AuditFeature {
             }
         }
 
-        let (entity, opname) = {
-            let op = ctx.op.borrow();
-            (op.entity.clone(), op.name.clone())
-        };
+        let entity = ctx.op.borrow().entity.clone();
+        let filed = op_filed(ctx);
 
         let record = Value::empty_map();
         setp(&record, "seq", Value::Num(self.seq as f64));
@@ -74,20 +73,23 @@ impl AuditFeature {
         );
         setp(&record, "actor", Value::str(actor));
         setp(&record, "entity", Value::str(entity));
-        setp(&record, "op", Value::str(opname));
+        setp(&record, "op", Value::str(filed.op));
         setp(&record, "outcome", Value::str(outcome));
         setp(&record, "correlationId", Value::str(ctx.id.clone()));
         if let Some(r) = ctx.result.borrow().clone() {
             setp(&record, "status", Value::Num(r.borrow().status as f64));
         }
 
-        if let Some(action) = op_action(ctx) {
+        if let Some(action) = filed.action {
             setp(&record, "action", Value::str(action));
         }
-        if let Some((slot, _, moved)) = crate::utility::transfer::transfer_moved(ctx) {
-            setp(&record, "slot", Value::str(slot));
-            match moved {
-                Some(moved) => setp(&record, "bytes", Value::Num(moved as f64)),
+        if let Some(moved) = transfer_moved(ctx) {
+            setp(&record, "slot", Value::str(moved.slot));
+            if moved.linked {
+                setp(&record, "via", Value::str("link"));
+            }
+            match moved.bytes {
+                Some(bytes) => setp(&record, "bytes", Value::Num(bytes as f64)),
                 None => setp(&record, "streamed", Value::Bool(true)),
             }
         }
