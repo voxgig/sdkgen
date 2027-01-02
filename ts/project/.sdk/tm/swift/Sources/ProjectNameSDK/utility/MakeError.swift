@@ -46,6 +46,7 @@ func makeErrorUtil(_ ctx: Context, _ err: Error?) throws -> Value {
   sdkErr.status = result.status
 
   if let explain = ctx.ctrl.explain {
+    cleanExplain(ctx)
     let em = VMap()
     em.entries["code"] = .string(sdkErr.code)
     em.entries["message"] = .string(sdkErr.message)

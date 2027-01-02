@@ -1,8 +1,8 @@
 // ProjectName SDK binary feature plugin: digest - SHA-256 and SHA-512, fed
 // chunk by chunk and read once as base64. MD5 is not one. Foundation has no
-// SHA-2 on every platform the package builds for, so the hashes are here
-// (FIPS 180-4); SHA-256 is in utility/HashUtility.swift, which the fs plugin
-// also needs.
+// hash on every platform the package builds for, so they are here (FIPS 180-4,
+// and RFC 1321 for MD5); SHA-256 is in utility/HashUtility.swift, which the fs
+// plugin also needs.
 
 import Foundation
 
@@ -17,8 +17,139 @@ extension BinaryPlugin {
       let state = BinarySource.Sha256()
       return (update: { chunk in state.update(chunk) }, digest: { state.finish() })
     }
+
+    // The hashes that an upload in parts states, by their names in the model.
+    // SHA-1 and MD5 are for an API that asks for one, and verify no file.
+    plugin.checksum = { name in
+      let update: (Data) -> Void
+      // The hash so far, which goes on.
+      let sum: () -> String
+      switch name {
+      case "md5", "sha1":
+        let state = OldHash("md5" == name)
+        (update, sum) = (state.update, { state.copy().finish() })
+      case "sha512":
+        let state = Sha512()
+        (update, sum) = (state.update, { state.copy().finish() })
+      default:
+        let state = BinarySource.Sha256()
+        (update, sum) = (state.update, { state.copy().finish() })
+      }
+      return (update: update, digest: { hex in hex ? hexText(sum()) : sum() })
+    }
     return plugin
   }()
+
+  private static func hexText(_ base64: String) -> String {
+    return (Data(base64Encoded: base64) ?? Data())
+      .map { String($0 >> 4, radix: 16) + String($0 & 15, radix: 16) }.joined()
+  }
+
+  // MD5 or SHA-1, which share their blocks and their padding but for the order of
+  // a word's bytes.
+  final class OldHash {
+    private static let sines = (1...64).map { UInt32(4294967296 * abs(sin(Double($0)))) }
+    private static let shifts: [[UInt32]] = [[7, 12, 17, 22], [5, 9, 14, 20], [4, 11, 16, 23], [6, 10, 15, 21]]
+
+    private let md5: Bool
+    private var h: [UInt32]
+    private var pending: [UInt8] = []
+    private var length: UInt64 = 0
+
+    init(_ md5: Bool) {
+      self.md5 = md5
+      h = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476] + (md5 ? [] : [0xc3d2e1f0])
+    }
+
+    func copy() -> OldHash {
+      let other = OldHash(md5)
+      other.h = h
+      other.pending = pending
+      other.length = length
+      return other
+    }
+
+    func update(_ chunk: Data) {
+      pending.append(contentsOf: chunk)
+      length = length &+ UInt64(chunk.count)
+      var at = 0
+      while 64 <= pending.count - at {
+        block(at)
+        at += 64
+      }
+      if 0 < at {
+        pending.removeFirst(at)
+      }
+    }
+
+    func finish() -> String {
+      let bits: UInt64 = length &* 8
+      pending.append(0x80)
+      while pending.count % 64 != 56 {
+        pending.append(0)
+      }
+      pending += bytes(md5 ? bits.littleEndian : bits.bigEndian)
+      for at in stride(from: 0, to: pending.count, by: 64) {
+        block(at)
+      }
+      pending = []
+      return Data(h.flatMap { bytes(md5 ? $0.littleEndian : $0.bigEndian) }).base64EncodedString()
+    }
+
+    private func bytes<T: FixedWidthInteger>(_ word: T) -> [UInt8] {
+      return withUnsafeBytes(of: word) { Array($0) }
+    }
+
+    private static func rotl(_ x: UInt32, _ n: UInt32) -> UInt32 {
+      return (x << n) | (x >> (32 - n))
+    }
+
+    private func block(_ at: Int) {
+      var w = [UInt32](repeating: 0, count: md5 ? 16 : 80)
+      for i in 0..<16 {
+        var word: UInt32 = 0
+        for j in 0..<4 {
+          word |= UInt32(pending[at + 4 * i + j]) << UInt32(8 * (md5 ? j : 3 - j))
+        }
+        w[i] = word
+      }
+      var (a, b, c, d) = (h[0], h[1], h[2], h[3])
+      if md5 {
+        for i in 0..<64 {
+          let f: UInt32
+          let g: Int
+          switch i / 16 {
+          case 0: (f, g) = ((b & c) | (~b & d), i)
+          case 1: (f, g) = ((d & b) | (~d & c), 5 * i + 1)
+          case 2: (f, g) = (b ^ c ^ d, 3 * i + 5)
+          default: (f, g) = (c ^ (b | ~d), 7 * i)
+          }
+          let sum: UInt32 = f &+ a &+ OldHash.sines[i] &+ w[g % 16]
+          (a, d, c) = (d, c, b)
+          b = b &+ OldHash.rotl(sum, OldHash.shifts[i / 16][i % 4])
+        }
+      } else {
+        for i in 16..<80 {
+          w[i] = OldHash.rotl(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1)
+        }
+        var e = h[4]
+        for i in 0..<80 {
+          let f: UInt32
+          let k: UInt32
+          switch i / 20 {
+          case 0: (f, k) = ((b & c) | (~b & d), 0x5a827999)
+          case 1: (f, k) = (b ^ c ^ d, 0x6ed9eba1)
+          case 2: (f, k) = ((b & c) | (b & d) | (c & d), 0x8f1bbcdc)
+          default: (f, k) = (b ^ c ^ d, 0xca62c1d6)
+          }
+          let sum: UInt32 = OldHash.rotl(a, 5) &+ f &+ e &+ k &+ w[i]
+          (e, d, c, b, a) = (d, c, OldHash.rotl(b, 30), a, sum)
+        }
+        h[4] = h[4] &+ e
+      }
+      (h[0], h[1], h[2], h[3]) = (h[0] &+ a, h[1] &+ b, h[2] &+ c, h[3] &+ d)
+    }
+  }
 
   final class Sha512 {
     private static let k: [UInt64] = [
@@ -50,6 +181,14 @@ extension BinaryPlugin {
     ]
     private var pending: [UInt8] = []
     private var length: UInt64 = 0
+
+    func copy() -> Sha512 {
+      let other = Sha512()
+      other.h = h
+      other.pending = pending
+      other.length = length
+      return other
+    }
 
     func update(_ chunk: Data) {
       pending.append(contentsOf: chunk)

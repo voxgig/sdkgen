@@ -36,20 +36,42 @@ const CodecEntities = cmp(function CodecEntities(props: any) {
       named < slots.length ? 'binary(slot)' : 'binary(slot ?? "")'
     return [
       `    if let ent = entity as? ${entityClassName(e, entityColl)} {`,
-      `      let handle = ent.${call}`,
-      '      return AnyHandle(',
-      '        bytes: { try handle.bytes($0, $1) },',
-      '        put: { try handle.put($0, $1, $2) as ' + Name + 'EntityBase },',
-      '        stream: { try handle.stream($0, $1) },',
-      '        pipe: { try handle.pipe($0, $1, $2) as ' + Name + 'EntityBase },',
-      '        save: { try handle.save($0, $1, $2) as ' + Name + 'EntityBase },',
-      '        saveInto: { try handle.saveInto($0, $1, $2) as ' + Name + 'EntityBase },',
-      '        link: { try handle.link($0, $1, $2) },',
-      '        info: { try handle.info() },',
-      '        token: { try handle.token() })',
+      `      return held(ent.${call})`,
       '    }',
     ].join('\n')
   })
+
+  // Of a model without a slot, no file holds the handle.
+  const made = 0 < handles.length ? `
+  // A handle of a slot by the links that a case states for it.
+  static func linked(_ entity: ${Name}EntityBase, _ ctx: Context, _ slot: String, _ links: [String: Link],
+    read: String? = nil, write: String? = nil, max: Int64? = nil) -> AnyHandle?
+  {
+    typealias Handle = BinaryHandle<${Name}EntityBase>
+    let def = Handle.Slot(action: slot, read: read, write: write, max: max,
+      link: links.mapValues { Handle.Link(op: $0.op, action: $0.action, session: $0.session) })
+    return held(Handle(entity, ctx, [slot: def], slot))
+  }
+
+  private static func held<E: ${Name}EntityBase>(_ handle: BinaryHandle<E>) -> AnyHandle {
+    return AnyHandle(
+      bytes: { try handle.bytes($0, $1) },
+      put: { try handle.put($0, $1, $2) as ${Name}EntityBase },
+      stream: { try handle.stream($0, $1) },
+      pipe: { try handle.pipe($0, $1, $2) as ${Name}EntityBase },
+      save: { try handle.save($0, $1, $2) as ${Name}EntityBase },
+      saveInto: { try handle.saveInto($0, $1, $2) as ${Name}EntityBase },
+      link: { try handle.link($0, $1, $2) },
+      info: { try handle.info() },
+      token: { try handle.token() })
+  }
+` : `
+  static func linked(_ entity: ${Name}EntityBase, _ ctx: Context, _ slot: String, _ links: [String: Link],
+    read: String? = nil, write: String? = nil, max: Int64? = nil) -> AnyHandle?
+  {
+    return nil
+  }
+`
 
   const sessions = entities.filter((e: any) => null != entitySession(e, slotOptions)).map((e: any) => [
     `    if let ent = entity as? ${entityClassName(e, entityColl)} {`,
@@ -88,6 +110,8 @@ enum CodecEntities {
     let resume: (VMap) throws -> ${Name}EntityBase
   }
 
+  typealias Link = (op: String, action: String, session: [String]?)
+
   static let entities: [String: (${Name}SDK) -> ${Name}EntityBase] = ${0 === accessors.length ? '[:]' :
     '[\n' + accessors.join('\n') + '\n  ]'}
 
@@ -95,6 +119,7 @@ enum CodecEntities {
 ${handles.join('\n')}${0 < handles.length ? '\n' : ''}    return nil
   }
 
+${made.slice(1)}
   static func session(_ entity: ${Name}EntityBase) -> AnySession? {
 ${sessions.join('\n')}${0 < sessions.length ? '\n' : ''}    return nil
   }

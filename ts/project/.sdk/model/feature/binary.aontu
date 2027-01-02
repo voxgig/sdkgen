@@ -184,6 +184,7 @@ main: kit: feature: binary: {
         'feature/binary/IndirectPlugin.go'
         'feature/binary/LinkRequest.go'
         'feature/binary/LinkSession.go'
+        'Sources/ProjectNameSDK/feature/binary/plugin/indirect/'
       ]
       def: ts: { binaryIndirect: 'src/feature/binary/plugin/indirect/IndirectPlugin.ts' }
       def: js: { binaryIndirect: 'src/feature/binary/plugin/indirect/IndirectPlugin.js' }
@@ -194,6 +195,7 @@ main: kit: feature: binary: {
       def: perl: { binaryIndirect: 'feature/binary/plugin/indirect/indirect_plugin.pm' }
       def: lua: { binaryIndirect: 'feature/binary/plugin/indirect/indirect_plugin.lua' }
       def: csharp: { 'BinaryIndirectPlugin.Instance': 'feature/binary/plugin/indirect/IndirectPlugin.cs' }
+      def: swift: { 'BinaryPlugin.indirect': 'Sources/ProjectNameSDK/feature/binary/plugin/indirect/IndirectPlugin.swift' }
     }
 
     'session-tus': {
@@ -272,6 +274,7 @@ main: kit: feature: binary: {
         'feature/binary/plugin/session-graph/'
         'pkg/feature/binary/plugin/session_graph/'
         'feature/binary/plugin/session_graph/'
+        'Sources/ProjectNameSDK/feature/binary/plugin/session-graph/'
       ]
       def: ts: { binarySessionGraph: 'src/feature/binary/plugin/session-graph/GraphPlugin.ts' }
       def: js: { binarySessionGraph: 'src/feature/binary/plugin/session-graph/GraphPlugin.js' }
@@ -282,6 +285,7 @@ main: kit: feature: binary: {
       def: perl: { binarySessionGraph: 'feature/binary/plugin/session-graph/graph_plugin.pm' }
       def: lua: { binarySessionGraph: 'feature/binary/plugin/session-graph/graph_plugin.lua' }
       def: csharp: { 'BinarySessionGraphPlugin.Instance': 'feature/binary/plugin/session-graph/GraphPlugin.cs' }
+      def: swift: { 'BinaryPlugin.sessionGraph': 'Sources/ProjectNameSDK/feature/binary/plugin/session-graph/GraphPlugin.swift' }
     }
 
     'session-google': {
@@ -292,6 +296,7 @@ main: kit: feature: binary: {
         'feature/binary/plugin/session-google/'
         'pkg/feature/binary/plugin/session_google/'
         'feature/binary/plugin/session_google/'
+        'Sources/ProjectNameSDK/feature/binary/plugin/session-google/'
       ]
       def: ts: { binarySessionGoogle: 'src/feature/binary/plugin/session-google/GooglePlugin.ts' }
       def: js: { binarySessionGoogle: 'src/feature/binary/plugin/session-google/GooglePlugin.js' }
@@ -302,6 +307,7 @@ main: kit: feature: binary: {
       def: perl: { binarySessionGoogle: 'feature/binary/plugin/session-google/google_plugin.pm' }
       def: lua: { binarySessionGoogle: 'feature/binary/plugin/session-google/google_plugin.lua' }
       def: csharp: { 'BinarySessionGooglePlugin.Instance': 'feature/binary/plugin/session-google/GooglePlugin.cs' }
+      def: swift: { 'BinaryPlugin.sessionGoogle': 'Sources/ProjectNameSDK/feature/binary/plugin/session-google/GooglePlugin.swift' }
     }
 
     'session-parts': {

@@ -11,7 +11,7 @@ extension BinaryPlugin {
 
   public static let sessionTus: BinaryPlugin = {
     var plugin = BinaryPlugin(name: "session-tus")
-    plugin.session = Dialect(
+    let wire = Dialect(
       dialect: "tus",
       revision: "tus 1.0.0",
       offsetHeaders: { ["tus-resumable": BinaryPlugin.tusVersion] },
@@ -26,6 +26,52 @@ extension BinaryPlugin {
       sizeOf: { headers in headerInteger(.map(headers), "upload-length") },
       limitOf: nil,
       completeOf: nil)
+    plugin.session = wire
+    plugin.linkDialect = TusLink(wire: wire)
     return plugin
   }()
+
+  // The dialect at a URL that an answer hands out.
+  private struct TusLink: BinaryLinkDialect {
+    let wire: Dialect
+    let signals = false
+
+    var dialect: String { wire.dialect }
+    var revision: String { wire.revision }
+
+    func offset(_ size: Int64?) -> BinaryAsked {
+      return BinaryAsked(method: "HEAD", headers: wire.offsetHeaders())
+    }
+
+    func append(_ offset: Int64, _ length: Int64, _ size: Int64?, _ last: Bool) -> BinaryAsked {
+      return BinaryAsked(method: "PATCH", headers: wire.appendHeaders(offset, length, last))
+    }
+
+    func abandon() -> BinaryAsked {
+      return BinaryAsked(method: "DELETE", headers: wire.offsetHeaders())
+    }
+
+    func told(_ answer: BinaryAnswer) -> BinaryTold {
+      return BinaryTold(offset: wire.offsetOf(answer.headers), size: wire.sizeOf(answer.headers))
+    }
+
+    func asked(_ method: String, _ headers: [String: String]) -> FarAsked? {
+      if "PATCH" == method {
+        return FarAsked(phase: "append", offset: (wholeNumber(headers["upload-offset"] ?? "") ?? nil) ?? -1)
+      }
+      return FarAsked(phase: "HEAD" == method ? "offset" : "abandon")
+    }
+
+    func answer(_ held: FarHeld) -> FarAnswer {
+      let headers = vm(("tus-resumable", .string(BinaryPlugin.tusVersion)))
+      if "abandon" != held.phase {
+        headers.entries["upload-offset"] = .string(String(held.offset))
+      }
+      let asked = "offset" == held.phase
+      if asked, let size = held.size {
+        headers.entries["upload-length"] = .string(String(size))
+      }
+      return FarAnswer(status: asked ? 200 : 204, headers: headers)
+    }
+  }
 }

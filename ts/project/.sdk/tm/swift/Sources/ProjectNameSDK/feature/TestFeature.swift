@@ -51,20 +51,6 @@ private func testEnvelope(_ ctx: Context, _ data: Value) -> Value {
   return out
 }
 
-private func testRespond(_ ctx: Context, _ status: Int, _ data: Value, _ extra: VMap?) -> Value {
-  let res = VMap()
-  res.entries["status"] = .int(Int64(status))
-  res.entries["statusText"] = .string("OK")
-  let captured = testEnvelope(ctx, data)
-  res.entries["json"] = .nat({ () -> Value in captured } as NativeCall0)
-  // Bytes, not text: the mock offers no text.
-  res.entries["body"] = .nat(Data("not-used".utf8))
-  if let extra = extra {
-    for (k, v) in extra.entries { res.entries[k] = v }
-  }
-  return .map(res)
-}
-
 private func testHeld(_ src: VMap, _ key: String) -> Bool {
   let v = gp(src, key)
   return !isNil(v) && v != .string("__UNDEFINED__")
@@ -330,6 +316,13 @@ private func testSeedBytes(_ value: Value) -> Data {
   return bytesOf(value) ?? Data()
 }
 
+private func testMintId() -> String {
+  return String(
+    format: "%04x%04x%04x%04x",
+    Int.random(in: 0..<0x10000), Int.random(in: 0..<0x10000),
+    Int.random(in: 0..<0x10000), Int.random(in: 0..<0x10000))
+}
+
 // The whole request body as bytes, copied: the caller keeps its own buffer.
 private func testBodyBytes(_ body: Value) throws -> Data {
   if let reader = body.asNative as? () throws -> Data? {
@@ -424,6 +417,10 @@ private func testSha(_ algorithm: String, _ data: Data) -> Data {
   return Data(base64Encoded: state.finish()) ?? Data()
 }
 
+private func testTextAnswer(_ status: Int, _ statusText: String, _ text: String) -> Value {
+  return testBytesAnswer(status, statusText, vm(("content-type", .string("text/plain"))), Data(text.utf8))
+}
+
 // An upload's `Repr-Digest` in SHA-256 or SHA-512, where it sends one, must
 // match what arrived.
 private func testDigestHolds(_ header: String, _ data: Data) -> Bool {
@@ -498,7 +495,13 @@ private func testMultipartParts(_ bytes: Data, _ type: String) -> [(name: String
   }
 }
 
-public final class TestFeature: BaseFeature {
+public final class TestFeature: BaseFeature, BinaryMock {
+  // Where the links that the mock hands out point, and how long one lasts.
+  private static let linkOrigin = "https://files.test.invalid"
+  private static let linkLasts: Int64 = 3_600_000
+
+  private static let octets = "application/octet-stream"
+
   private weak var client: ProjectNameSDK?
   private var options: VMap?
   // Requests at once share the records and the call count, under mockLock.
@@ -521,14 +524,34 @@ public final class TestFeature: BaseFeature {
     }
   }
 
+  // A file at a URL that a caller gave is none of an entity's.
   private struct SlotKey: Hashable {
     let entity: String
     let id: String
     let slot: String
+
+    init(_ entity: String, _ id: Value, _ slot: String?) {
+      self.entity = entity
+      self.id = wireText(id)
+      self.slot = slot ?? ""
+    }
   }
 
   private let lock = NSLock()
   private var stored: [SlotKey: StoredSlot] = [:]
+
+  // An upload session's bytes as they come in, until the slot has the file.
+  private final class HeldUpload {
+    var data = Data()
+    var size: Int64 = 0
+    var complete = false
+  }
+
+  // By URL. Nil where the session was ended.
+  private var uploads: [String: HeldUpload?] = [:]
+  var parts: [String: [VMap?]?] = [:]
+  private let secret = testMintId()
+  private var seeded = VMap()
 
   public override init() {
     super.init()
@@ -543,12 +566,15 @@ public final class TestFeature: BaseFeature {
 
     // The records are a copy, since every request clones the client's options.
     let entity = clone(gp(options, "entity")).asMap ?? VMap()
+    seeded = entity
 
     client?.mode = "test"
 
     lock.lock()
     stored = [:]
     lock.unlock()
+    uploads = [:]
+    parts = [:]
     seedSlots(gp(options, "binary"))
 
     // Ensure entity ids are correct.
@@ -565,130 +591,135 @@ public final class TestFeature: BaseFeature {
       return val
     }, nil)
 
-    // Answers nil where it needs the request's body and was not given it.
-    let answer: (Context, VMap, Data?) -> Value? = { ctx2, _fetchdef, body in
-      let op = ctx2.op!
-      // A record created for an entity nothing seeded is kept for the next call.
-      let entmap: VMap
-      if let found = gp(entity, op.entity).asMap {
-        entmap = found
-      } else {
-        entmap = VMap()
-        entity.entries[op.entity] = .map(entmap)
-      }
-
-      let loads = gpath(ctx2.config, "entity", op.entity, "op", "load", "points").asList?.items ?? []
-      let slotkind = testSlotKind(ctx2.point, op.name, loads)
-      if slotkind == "read" || slotkind == "write" {
-        return self.slotAnswer(ctx2, op, entmap, _fetchdef, slotkind!, body)
-      }
-      let unread = slotkind == "parts" && body == nil
-
-      if op.name == "load" {
-        let found = testMatching(ctx2, op, entmap, ctx2.reqmatch)
-        let ent = getelem(found, .int(0))
-        if isNil(ent) {
-          let extra = VMap()
-          extra.entries["statusText"] = .string("Not found")
-          return testRespond(ctx2, 404, .noval, extra)
-        }
-        _ = try? delprop(ent, .string("$KEY"))
-        return testRespond(ctx2, 200, clone(ent), nil)
-      } else if op.name == "list" {
-        let found = testMatching(ctx2, op, entmap, ctx2.reqmatch)
-        if isNil(found) {
-          let extra = VMap()
-          extra.entries["statusText"] = .string("Not found")
-          return testRespond(ctx2, 404, .noval, extra)
-        }
-        if let fl = found.asList {
-          for item in fl.items { _ = try? delprop(item, .string("$KEY")) }
-        }
-        return testRespond(ctx2, 200, clone(found), nil)
-      } else if op.name == "update" || op.name == "patch" {
-        let found = testMatching(ctx2, op, entmap, testRecord(ctx2.reqdata))
-        let ent = getelem(found, .int(0))
-        if isNil(ent) {
-          // update miss: 404, never another record
-          let extra = VMap()
-          extra.entries["statusText"] = .string("Not found")
-          return testRespond(ctx2, 404, .noval, extra)
-        }
-        if unread {
-          return nil
-        }
-        if ent.isMap {
-          _ = testTakeOver(ent, .map(testRecord(ctx2.reqdata)))
-        }
-        _ = try? delprop(ent, .string("$KEY"))
-        if slotkind == "parts" {
-          return self.partsAnswer(ctx2, op.entity, gp(ent, "id"), _fetchdef, body!) {
-            testRespond(ctx2, 200, clone(ent), nil)
-          }
-        }
-        return testRespond(ctx2, 200, clone(ent), nil)
-      } else if op.name == "remove" {
-        let found = testMatching(ctx2, op, entmap, ctx2.reqmatch)
-        let ent = getelem(found, .int(0))
-        // An action has an endpoint of its own, which leaves the record.
-        if let entm2 = ent.asMap, nil == testActionOf(ctx2.point) {
-          let id = gp(entm2, "id")
-          _ = try? delprop(.map(entmap), id)
-        }
-        return testRespond(ctx2, 200, .noval, nil)
-      } else if op.name == "create" {
-        if unread {
-          return nil
-        }
-        _ = testBuildArgs(ctx2, op, ctx2.reqdata)
-        var id = knownNumber(paramValue(ctx2, ctx2.point, "id"))
-        if isNil(id) {
-          id = .string(String(
-            format: "%04x%04x%04x%04x",
-            Int.random(in: 0..<0x10000), Int.random(in: 0..<0x10000),
-            Int.random(in: 0..<0x10000), Int.random(in: 0..<0x10000)))
-        }
-        let made = clone(.map(testRecord(ctx2.reqdata)))
-        let stored: Value = nil == testActionOf(ctx2.point) ? .noval : gp(entmap, wireText(id))
-        let ent = stored.isMap ? testTakeOver(stored, made) : made
-        if let entm = ent.asMap {
-          entm.entries["id"] = id
-          for idField in testOwnIdFields(ctx2.config, op.entity) where isNil(gp(entm, idField)) {
-            entm.entries[idField] = id
-          }
-          entmap.entries[wireText(id)] = .map(entm)
-          _ = try? delprop(.map(entm), .string("$KEY"))
-          if slotkind == "parts" {
-            return self.partsAnswer(ctx2, op.entity, id, _fetchdef, body!) {
-              testRespond(ctx2, 200, clone(.map(entm)), nil)
-            }
-          }
-          return testRespond(ctx2, 200, clone(.map(entm)), nil)
-        }
-        return testRespond(ctx2, 200, ent, nil)
-      }
-
-      let extra = VMap()
-      extra.entries["statusText"] = .string("Unknown operation")
-      return testRespond(ctx2, 404, .noval, extra)
-    }
-
     // Requests at once read and write the records one at a time. A body is
     // read only for a record that is there, and outside the lock, as its
     // source can make a request of its own; the answer then looks the record
     // up again.
-    let testFetcher: FetcherFunc = { ctx2, _fullurl, _fetchdef in
+    let testFetcher: FetcherFunc = { ctx2, fullurl, fetchdef in
       let held = { (body: Data?) -> Value? in
         self.mockLock.lock()
         defer { self.mockLock.unlock() }
-        return answer(ctx2, _fetchdef, body)
+        return self.serve(ctx2, fullurl, fetchdef, body)
       }
-      return try held(nil) ?? held(testBodyBytes(gp(_fetchdef, "body")))!
+      return try held(nil) ?? held(testBodyBytes(gp(fetchdef, "body")))!
     }
 
     // Optional network behaviour simulation over the mock transport.
     let net = gp(options, "net").asMap
     ctx.utility!.fetcher = net == nil ? testFetcher : makeNetsim(net!, testFetcher)
+  }
+
+  // Answers nil where it needs the request's body and was not given it.
+  private func serve(_ ctx: Context, _ url: String, _ fetchdef: VMap, _ body: Data?) -> Value? {
+    if url.hasPrefix(TestFeature.linkOrigin) || true == transferOf(ctx, fetchdef)?.entries["leg"]?.asBool {
+      return linkAnswer(ctx, url, fetchdef, body)
+    }
+
+    let op = ctx.op!
+    let entmap = records(op.entity)
+    if let told = far(ctx)?.answer(self, ctx, fetchdef, body) {
+      return told.answer
+    }
+
+    let loads = gpath(ctx.config, "entity", op.entity, "op", "load", "points").asList?.items ?? []
+    let slotkind = testSlotKind(ctx.point, op.name, loads)
+    if slotkind == "read" || slotkind == "write" {
+      return slotAnswer(ctx, op, entmap, fetchdef, slotkind!, body)
+    }
+    let unread = slotkind == "parts" && body == nil
+
+    if op.name == "load" {
+      let found = testMatching(ctx, op, entmap, ctx.reqmatch)
+      let ent = getelem(found, .int(0))
+      if isNil(ent) {
+        return failed(ctx, 404, "Not found")
+      }
+      _ = try? delprop(ent, .string("$KEY"))
+      return answer(ctx, clone(ent))
+    } else if op.name == "list" {
+      let found = testMatching(ctx, op, entmap, ctx.reqmatch)
+      if isNil(found) {
+        return failed(ctx, 404, "Not found")
+      }
+      if let fl = found.asList {
+        for item in fl.items { _ = try? delprop(item, .string("$KEY")) }
+      }
+      return answer(ctx, clone(found))
+    } else if op.name == "update" || op.name == "patch" {
+      let found = testMatching(ctx, op, entmap, testRecord(ctx.reqdata))
+      let ent = getelem(found, .int(0))
+      if isNil(ent) {
+        // update miss: 404, never another record
+        return failed(ctx, 404, "Not found")
+      }
+      if unread {
+        return nil
+      }
+      if ent.isMap {
+        _ = testTakeOver(ent, .map(testRecord(ctx.reqdata)))
+      }
+      _ = try? delprop(ent, .string("$KEY"))
+      if slotkind == "parts" {
+        return partsAnswer(ctx, op.entity, gp(ent, "id"), fetchdef, body!) { self.answer(ctx, clone(ent)) }
+      }
+      return answer(ctx, clone(ent))
+    } else if op.name == "remove" {
+      let found = testMatching(ctx, op, entmap, ctx.reqmatch)
+      let ent = getelem(found, .int(0))
+      // An action has an endpoint of its own, which leaves the record.
+      if let entm2 = ent.asMap, nil == testActionOf(ctx.point) {
+        let id = gp(entm2, "id")
+        _ = try? delprop(.map(entmap), id)
+      }
+      return respond(ctx, 200, .noval, nil)
+    } else if op.name == "create" {
+      if unread {
+        return nil
+      }
+      _ = testBuildArgs(ctx, op, ctx.reqdata)
+      var id = knownNumber(paramValue(ctx, ctx.point, "id"))
+      if isNil(id) {
+        id = .string(testMintId())
+      }
+      let made = clone(.map(testRecord(ctx.reqdata)))
+      let stored: Value = nil == testActionOf(ctx.point) ? .noval : gp(entmap, wireText(id))
+      let ent = stored.isMap ? testTakeOver(stored, made) : made
+      if let entm = ent.asMap {
+        entm.entries["id"] = id
+        for idField in testOwnIdFields(ctx.config, op.entity) where isNil(gp(entm, idField)) {
+          entm.entries[idField] = id
+        }
+        far(ctx)?.opened(self, ctx, entm)
+        entmap.entries[wireText(id)] = .map(entm)
+        _ = try? delprop(.map(entm), .string("$KEY"))
+        if slotkind == "parts" {
+          return partsAnswer(ctx, op.entity, id, fetchdef, body!) { self.answer(ctx, clone(.map(entm))) }
+        }
+        return answer(ctx, clone(.map(entm)))
+      }
+      return respond(ctx, 200, ent, nil)
+    }
+
+    return failed(ctx, 404, "Unknown operation")
+  }
+
+  func respond(_ ctx: Context, _ status: Int, _ data: Value, _ extra: VMap?) -> Value {
+    let captured = testEnvelope(ctx, data)
+    let res = vm(
+      ("status", .int(Int64(status))), ("statusText", .string("OK")),
+      ("json", .nat({ () -> Value in captured } as NativeCall0)), ("body", standIn))
+    for (k, v) in extra?.entries ?? [:] { res.entries[k] = v }
+    return .map(res)
+  }
+
+  private func failed(_ ctx: Context, _ status: Int, _ statusText: String) -> Value {
+    return respond(ctx, status, .noval, vm(("statusText", .string(statusText))))
+  }
+
+  // What an operation answers, with the links that its point hands out.
+  private func answer(_ ctx: Context, _ data: Value) -> Value {
+    let links = gp(ctx.point, "links").asList?.items ?? []
+    return respond(ctx, 200, data, links.isEmpty ? nil : vm(("headers", .map(linked(ctx, data)))))
   }
 
   private static func describeSlot(_ slot: StoredSlot) -> VMap {
@@ -707,11 +738,12 @@ public final class TestFeature: BaseFeature {
   }
 
   // Slots described, never their bytes: `{ entity: { id: { slot: { size, type, etag } } } }`.
+  // A file at a URL that a caller gave is in none.
   public func slots() -> VMap {
     lock.lock()
     defer { lock.unlock() }
     let out = VMap()
-    for (key, slot) in stored {
+    for (key, slot) in stored where !key.entity.isEmpty {
       let ids = out.entries[key.entity]?.asMap ?? VMap()
       let byslot = ids.entries[key.id]?.asMap ?? VMap()
       byslot.entries[key.slot] = .map(TestFeature.describeSlot(TestFeature.tagged(slot)))
@@ -738,10 +770,10 @@ public final class TestFeature: BaseFeature {
           let type = plain.flatMap { gp($0, "type").asString }
           let seeded = StoredSlot(
             testSeedBytes(plain.map { gp($0, "data") } ?? seed),
-            type ?? "application/octet-stream",
+            type ?? TestFeature.octets,
             plain.flatMap { gp($0, "digest").asString })
           seeded.untyped = type == nil
-          stored[SlotKey(entity: entity, id: id, slot: slot == rawBodyKey ? "" : slot)] = seeded
+          stored[SlotKey(entity, .string(id), slot == rawBodyKey ? "" : slot)] = seeded
         }
       }
     }
@@ -773,55 +805,66 @@ public final class TestFeature: BaseFeature {
   private func slotAnswer(_ ctx: Context, _ op: Operation, _ entmap: VMap, _ fetchdef: VMap,
     _ way: String, _ body: Data?) -> Value?
   {
-    let notFound = vm(("statusText", .string("Not found")))
     let ent = slotRecord(ctx, op, entmap)
     if isNil(ent) {
-      return testRespond(ctx, 404, .noval, notFound)
+      return failed(ctx, 404, "Not found")
     }
 
-    let slot = testActionOf(ctx.point) ?? ""
-    let idv = gp(ent, "id")
-    let key = SlotKey(entity: op.entity, id: wireText(idv), slot: slot)
+    let key = SlotKey(op.entity, gp(ent, "id"), testActionOf(ctx.point))
     let headers = gp(fetchdef, "headers")
-    lock.lock()
-    let found = stored[key].map { TestFeature.tagged($0) }
-    lock.unlock()
+    let found = held(key)
 
     if way == "write" {
       guard let data = body else {
         return nil
       }
       if precondition(found, headers, false) != nil {
-        return testRespond(ctx, 412, .noval, vm(("statusText", .string("Precondition Failed"))))
+        return failed(ctx, 412, "Precondition Failed")
       }
       if !testDigestHolds(testHeader(headers, "repr-digest"), data) {
-        return testRespond(ctx, 400, .noval, vm(("statusText", .string("Digest Mismatch"))))
+        return failed(ctx, 400, "Digest Mismatch")
       }
       let type = testHeader(headers, "content-type").trimmingCharacters(in: .whitespaces)
-      let slotted = TestFeature.tagged(StoredSlot(data, type.isEmpty ? "application/octet-stream" : type))
-      lock.lock()
-      stored[key] = slotted
-      lock.unlock()
+      let slotted = keep(key, StoredSlot(data, type.isEmpty ? TestFeature.octets : type))
       explainSlot(ctx, slotted)
-      return testRespond(ctx, 200, clone(ent),
-        vm(("headers", .map(vm(("etag", .string(slotted.etag ?? "")))))))
+      return respond(ctx, 200, clone(ent), vm(("headers", .map(vm(("etag", .string(slotted.etag ?? "")))))))
     }
 
     guard let slotted = found else {
-      return testRespond(ctx, 404, .noval, notFound)
+      return failed(ctx, 404, "Not found")
     }
+    return readAnswer(ctx, slotted, headers, gpath(ctx.point, "response", "media"))
+  }
+
+  private func held(_ key: SlotKey) -> StoredSlot? {
+    lock.lock()
+    defer { lock.unlock() }
+    return stored[key].map { TestFeature.tagged($0) }
+  }
+
+  @discardableResult
+  private func keep(_ key: SlotKey, _ slot: StoredSlot) -> StoredSlot {
+    lock.lock()
+    defer { lock.unlock() }
+    stored[key] = TestFeature.tagged(slot)
+    return slot
+  }
+
+  // A stored slot, whole or a range of it, as the request's conditions ask.
+  private func readAnswer(_ ctx: Context, _ slotted: StoredSlot, _ headers: Value, _ media: Value) -> Value {
     explainSlot(ctx, slotted)
 
     let size = slotted.data.count
-    let failed = precondition(slotted, headers, true)
-    if failed == 412 {
+    let unmet = precondition(slotted, headers, true)
+    if unmet == 412 {
       return testBytesAnswer(412, "Precondition Failed", VMap(), nil)
     }
-    if failed == 304 {
+    if unmet == 304 {
       return testBytesAnswer(304, "Not Modified", vm(("etag", .string(slotted.etag ?? ""))), nil)
     }
 
-    let type = slotted.untyped ? gpath(ctx.point, "response", "media").asString ?? slotted.type : slotted.type
+    // What has no type is served as the one the model declares.
+    let type = slotted.untyped ? media.asString ?? slotted.type : slotted.type
     let tags = vm(
       ("etag", .string(slotted.etag ?? "")), ("accept-ranges", .string("bytes")),
       ("repr-digest", .string(slotted.digest ?? "")), ("content-type", .string(type)))
@@ -864,16 +907,225 @@ public final class TestFeature: BaseFeature {
       .filter { gp($0, "binary").asBool == true }
       .compactMap { gp($0, "name").asString }
     guard let parts = testMultipartParts(body, testHeader(gp(fetchdef, "headers"), "content-type")) else {
-      return testRespond(ctx, 400, .noval, vm(("statusText", .string("Bad Request"))))
+      return failed(ctx, 400, "Bad Request")
     }
-    let idText = wireText(id)
-    lock.lock()
     for part in parts where binary.contains(part.name) {
-      stored[SlotKey(entity: entity, id: idText, slot: part.name)] = TestFeature.tagged(StoredSlot(
-        part.data, (part.type ?? "").isEmpty ? "application/octet-stream" : part.type!))
+      keep(SlotKey(entity, id, part.name),
+        StoredSlot(part.data, (part.type ?? "").isEmpty ? TestFeature.octets : part.type!))
     }
-    lock.unlock()
     return answer()
+  }
+
+  // A record created for an entity nothing seeded is kept for the next call.
+  func records(_ entity: String) -> VMap {
+    if let found = seeded.entries[entity]?.asMap {
+      return found
+    }
+    let made = VMap()
+    seeded.entries[entity] = .map(made)
+    return made
+  }
+
+  func store(_ entity: String, _ id: Value, _ slot: String, _ data: Data) {
+    let made = StoredSlot(data, TestFeature.octets)
+    made.untyped = true
+    keep(SlotKey(entity, id, slot), made)
+  }
+
+  // The far end of uploads in parts, where this SDK has their plugin.
+  private func far(_ ctx: Context) -> PartsFar? { ctx.client?.binaryTransfers?.partsFar }
+
+  private static func now() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
+
+  // Puts a link into the record, or its headers, for each slot the point names,
+  // and with one to write by what its form and its completion take. An action's
+  // is always new. Any other record keeps the one it states, and has none for
+  // a slot that holds nothing to read.
+  func linked(_ ctx: Context, _ answer: Value) -> VMap {
+    let headers = VMap()
+    for record in answer.asList?.items ?? [answer] {
+      let put = { (path: String, value: Value) in
+        if path.hasPrefix("header:") {
+          headers.entries[path.dropFirst(7).lowercased()] = .string(wireText(value))
+        } else {
+          _ = try? setpath(record, .string(path), value)
+        }
+      }
+      let lacks = { (path: String) -> Bool in isNil(getpath(record, .string(path))) }
+
+      for fact in gp(ctx.point, "links").asList?.items ?? [] {
+        let said = { (name: String) -> String? in gp(fact, name).asString }
+        let (url, dir, session) = (said("url")!, said("dir")!, said("session"))
+        let key = SlotKey(ctx.op!.entity, gp(record, "id"), said("slot"))
+        if let session = session, "write" != dir || nil == ctx.client?.binaryTransfers?.spoken(.string(session)) {
+          continue
+        }
+        if nil == testActionOf(ctx.point) && (!lacks(url) || ("read" == dir && nil == held(key))) {
+          continue
+        }
+        let at = TestFeature.now() + TestFeature.linkLasts
+        put(url, .string(minted(key, session ?? dir, at, session == nil ? "" : testMintId())))
+        if let expires = said("expires") {
+          put(expires, TestFeature.endStated(expires, TestFeature.typeOf(ctx, expires), at))
+        }
+        if let fields = said("fields") {
+          put(fields, mapv(("key", .string(testMintId()))))
+        }
+        for taken in gpath(fact, "complete", "fields").asMap?.entries.values ?? [] {
+          if let path = taken.asString, lacks(path) {
+            put(path, .string(testMintId()))
+          }
+        }
+      }
+    }
+    return headers
+  }
+
+  private static func typeOf(_ ctx: Context, _ name: String) -> String {
+    let fields = gpath(ctx.config, "entity", ctx.op!.entity, "fields").asList?.items ?? []
+    return gp(fields.first { gp($0, "name").asString == name } ?? .noval, "type").asString ?? ""
+  }
+
+  // When a link ends, as an answer states it there: how many seconds are left
+  // where the name says so, else a time, as a number where the field holds one.
+  private static func endStated(_ path: String, _ type: String, _ at: Int64) -> Value {
+    if ["in", "seconds", "ttl"].contains(where: { path.lowercased().hasSuffix($0) }) {
+      return .int((at - now() + 999) / 1000)
+    }
+    return type.contains("NUMBER") || type.contains("INTEGER") ? .int(at / 1000) : .string(timeText(at))
+  }
+
+  // The link to a slot, for a direction or a kind of upload session, until a
+  // time: signed, as storage signs one. Each session has a name of its own.
+  private func minted(_ key: SlotKey, _ use: String, _ at: Int64, _ upload: String) -> String {
+    let path = "/" + [key.entity, key.id, key.slot].map { escurl(.string($0)) }.joined(separator: "/")
+    let sum = testSha("sha-256", Data([secret, use, path, String(at), upload].joined(separator: " ").utf8))
+    let named = upload.isEmpty ? "" : "upload=" + upload + "&"
+    return TestFeature.linkOrigin + path + "?" + named + "expires=" + String(at) + "&signature="
+      + sum.prefix(16).map { String(format: "%02x", $0) }.joined()
+  }
+
+  // The slot that a link of the mock's names, when it ends, and its session.
+  private static func minting(_ url: String) -> (key: SlotKey, ends: Int64, upload: String) {
+    let parts = url.split(separator: "?", omittingEmptySubsequences: false).map(String.init)
+    var asked: [String: String] = [:]
+    for pair in (parts.count > 1 ? parts[1] : "").split(separator: "&") {
+      let named = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+      asked[named[0]] = named.count > 1 ? named[1] : ""
+    }
+    let at = parts[0].split(separator: "/", omittingEmptySubsequences: false).dropFirst(3)
+      .map { $0.removingPercentEncoding ?? String($0) }
+    let key = 3 == at.count ? SlotKey(at[0], .string(at[1]), at[2]) : SlotKey("", .string(""), "")
+    return (key, Int64(asked["expires"] ?? "") ?? 0, asked["upload"] ?? "")
+  }
+
+  // What storage beside the API answers at a link: a minted one for the slot
+  // it was signed for, one that an answer held for the slot of its call, and
+  // one that the caller gave for what was put there.
+  private func linkAnswer(_ ctx: Context, _ url: String, _ fetchdef: VMap, _ body: Data?) -> Value? {
+    let transfer = transferOf(ctx, fetchdef)
+    let fact = gp(transfer, "link")
+    if let session = gp(fact, "session").asString {
+      return sessionAnswer(ctx, url, fetchdef, session, gp(transfer, "size").asInt, body)
+    }
+    let writes = "GET" != gp(fetchdef, "method").asString ?? "GET"
+    var key = SlotKey("", .string(url), "")
+    if let entity = ctx.entity as? ProjectNameEntityBase {
+      let data = ctx.result?.resdata ?? .noval
+      key = SlotKey(ctx.op!.entity, gp(isNil(data) ? entity.data : data, "id"), gp(fact, "slot").asString)
+    }
+    if url.hasPrefix(TestFeature.linkOrigin) {
+      let minting = TestFeature.minting(url)
+      key = minting.key
+      if url != minted(key, writes ? "write" : "read", minting.ends, "") {
+        return testTextAnswer(403, "Forbidden", "The signature does not match.")
+      }
+      if minting.ends <= TestFeature.now() {
+        return testTextAnswer(403, "Forbidden", "The link has expired.")
+      }
+    }
+    if writes {
+      return body.map { linkTakes(ctx, key, gpath(fact, "send", "file").asString, fetchdef, $0) }
+    }
+    guard let slotted = held(key) else {
+      return testTextAnswer(404, "Not found", "The link names no file.")
+    }
+    return readAnswer(ctx, slotted, gp(fetchdef, "headers"), gp(fact, "media"))
+  }
+
+  // What the far end of an upload session answers, at a URL that the mock handed
+  // out for one: the plugin of its dialect reads the request and words the answer.
+  // The slot gets its file once the whole size is here.
+  private func sessionAnswer(_ ctx: Context, _ url: String, _ fetchdef: VMap, _ dialect: String, _ size: Int64?,
+    _ body: Data?) -> Value?
+  {
+    let (key, ends, named) = TestFeature.minting(url)
+    var sent: [String: String] = [:]
+    for (name, value) in gp(fetchdef, "headers").asMap?.entries ?? [:] { sent[name.lowercased()] = wireText(value) }
+    guard let upload = uploads[url] ?? HeldUpload(), !named.isEmpty, TestFeature.now() < ends,
+      url == minted(key, dialect, ends, named), let far = ctx.client?.binaryTransfers?.spoken(.string(dialect)),
+      let asked = far.asked(gp(fetchdef, "method").asString ?? "GET", sent)
+    else {
+      return testTextAnswer(404, "Not found", "The URL names no upload session.")
+    }
+
+    let append = "append" == asked.phase
+    if append && !upload.complete && body == nil {
+      return nil
+    }
+    uploads[url] = .some("abandon" == asked.phase ? nil : upload)
+    if append && !upload.complete {
+      if asked.offset != upload.size {
+        return testTextAnswer(409, "Conflict", "The session holds " + String(upload.size) + " bytes.")
+      }
+      upload.data.append(body!)
+      upload.size += Int64(body!.count)
+    }
+    if !upload.complete && size == upload.size && (append || !far.signals) {
+      upload.complete = true
+      store(key.entity, .string(key.id), key.slot, upload.data)
+      upload.data = Data()
+    }
+
+    let answer = far.answer(FarHeld(
+      phase: asked.phase, offset: upload.size, size: size, complete: upload.complete, expires: timeText(ends),
+      record: clone(gp(records(key.entity), key.id))))
+    let headers = isNil(answer.json) ? VMap() : vm(("content-type", .string("application/json")))
+    for (name, value) in answer.headers?.entries ?? [:] { headers.entries[name] = value }
+    let told = testBytesAnswer(
+      answer.status, "", headers, isNil(answer.json) ? nil : Data(jsonify(answer.json, indent: 0).utf8))
+    told.asMap!.entries["json"] = .nat({ () -> Value in answer.json } as NativeCall0)
+    return told
+  }
+
+  func sent(_ fetchdef: VMap, _ body: Data, _ field: String?) -> FarFile? {
+    let media = testHeader(gp(fetchdef, "headers"), "content-type").trimmingCharacters(in: .whitespaces)
+    var data = body
+    var type: String? = media
+    if media.lowercased().hasPrefix("multipart/form-data") {
+      let named = (field ?? "").isEmpty ? "file" : field!
+      guard let part = testMultipartParts(body, media)?.first(where: { named == $0.name }) else {
+        return nil
+      }
+      (data, type) = (part.data, part.type)
+    }
+    return FarFile(
+      data: data, type: (type ?? "").isEmpty ? TestFeature.octets : type!,
+      etag: TestFeature.tagged(StoredSlot(data, "")).etag!)
+  }
+
+  // Keeps the file that a write at a link carries, or the part of one.
+  private func linkTakes(_ ctx: Context, _ key: SlotKey, _ field: String?, _ fetchdef: VMap, _ body: Data) -> Value {
+    guard let file = sent(fetchdef, body, field) else {
+      return testTextAnswer(400, "Bad Request", "The form holds no file.")
+    }
+    let headers = vm(("etag", .string(file.etag)))
+    if let taken = far(ctx)?.takes(self, ctx, file) {
+      for (name, value) in taken.entries { headers.entries[name] = value }
+    } else {
+      keep(key, StoredSlot(file.data, file.type))
+    }
+    return testBytesAnswer(200, "OK", headers, nil)
   }
 
   private func explainSlot(_ ctx: Context, _ slot: StoredSlot) {
@@ -932,7 +1184,7 @@ public final class TestFeature: BaseFeature {
         let r = VMap()
         r.entries["status"] = .int(Int64(status))
         r.entries["statusText"] = .string("Simulated Failure")
-        r.entries["body"] = .nat(Data("not-used".utf8))
+        r.entries["body"] = standIn
         r.entries["json"] = .nat({ () -> Value in .noval } as NativeCall0)
         r.entries["headers"] = .map(VMap())
         return .map(r)

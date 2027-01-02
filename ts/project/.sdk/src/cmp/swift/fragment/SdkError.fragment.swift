@@ -54,6 +54,9 @@ public final class ProjectNameError: Error {
     if let resume = resume {
       out.entries["resume"] = .map(resume)
     }
+    if let timeout = timeout {
+      out.entries["timeout"] = .map(timeout)
+    }
     return out
   }
 }

@@ -12,7 +12,7 @@ extension BinaryPlugin {
 
   public static let sessionRufh: BinaryPlugin = {
     var plugin = BinaryPlugin(name: "session-rufh")
-    plugin.session = Dialect(
+    let wire = Dialect(
       dialect: "ietf",
       revision: BinaryPlugin.rufhRevision,
       offsetHeaders: { ["upload-draft-interop-version": BinaryPlugin.rufhInterop] },
@@ -28,8 +28,56 @@ extension BinaryPlugin {
       sizeOf: { headers in BinaryPlugin.rufhInteger(headers, "upload-length") },
       limitOf: { headers in BinaryPlugin.rufhLimit(headers) },
       completeOf: { headers in BinaryPlugin.rufhComplete(headers) })
+    plugin.session = wire
+    plugin.linkDialect = RufhLink(wire: wire)
     return plugin
   }()
+
+  // The dialect at a URL that an answer hands out.
+  private struct RufhLink: BinaryLinkDialect {
+    let wire: Dialect
+    let signals = true
+
+    var dialect: String { wire.dialect }
+    var revision: String { wire.revision }
+
+    func offset(_ size: Int64?) -> BinaryAsked {
+      return BinaryAsked(method: "HEAD", headers: wire.offsetHeaders())
+    }
+
+    func append(_ offset: Int64, _ length: Int64, _ size: Int64?, _ last: Bool) -> BinaryAsked {
+      return BinaryAsked(method: "PATCH", headers: wire.appendHeaders(offset, length, last))
+    }
+
+    func abandon() -> BinaryAsked {
+      return BinaryAsked(method: "DELETE", headers: wire.offsetHeaders())
+    }
+
+    func told(_ answer: BinaryAnswer) -> BinaryTold {
+      let headers = answer.headers
+      return BinaryTold(offset: wire.offsetOf(headers), size: wire.sizeOf(headers),
+        limit: wire.limitOf?(headers), complete: wire.completeOf?(headers))
+    }
+
+    func asked(_ method: String, _ headers: [String: String]) -> FarAsked? {
+      if "PATCH" == method {
+        return FarAsked(phase: "append", offset: (wholeNumber(headers["upload-offset"] ?? "") ?? nil) ?? -1)
+      }
+      return FarAsked(phase: "HEAD" == method ? "offset" : "abandon")
+    }
+
+    func answer(_ held: FarHeld) -> FarAnswer {
+      let headers = vm(("upload-draft-interop-version", .string(BinaryPlugin.rufhInterop)))
+      if "abandon" != held.phase {
+        headers.entries["upload-offset"] = .string(String(held.offset))
+        headers.entries["upload-complete"] = .string(held.complete ? "?1" : "?0")
+      }
+      if "offset" == held.phase, let size = held.size {
+        headers.entries["upload-length"] = .string(String(size))
+      }
+      return FarAnswer(status: "append" == held.phase && held.complete ? 200 : 204, headers: headers)
+    }
+  }
 
   // A value without the parameters a structured field may carry.
   private static func bareItem(_ text: String) -> String {

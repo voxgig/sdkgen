@@ -313,7 +313,7 @@ enum SdkRunner {
   // The options of a client that sets none, read once.
   private static let STARTED: VMap? = (try? ProjectNameSDK.testSDK(nil, nil))?.options()
 
-  private static func turnedOn(_ opts: VMap, _ name: String) -> Bool {
+  static func turnedOn(_ opts: VMap, _ name: String) -> Bool {
     let path = pathOf("feature." + name + ".active")
     let given = optionWalk(.map(opts), path)
     if !isNil(given) { return Value.bool(true) == given }
@@ -690,6 +690,12 @@ enum SdkRunner {
       .appendingPathComponent("SDKREL")  // project (holds .sdk)
     return dir.appendingPathComponent(".sdk").appendingPathComponent("test")
       .appendingPathComponent("test.json").path
+  }
+
+  // What that file holds, for a suite of any folder, or nil where the project has none.
+  static func testSpec() throws -> Value? {
+    return try FileManager.default.contents(atPath: testJsonPath())
+      .map { try JSON.parse(String(decoding: $0, as: UTF8.self)) }
   }
 
   // Canonical sorted-key JSON with .noval/.null unification, for the

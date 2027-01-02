@@ -336,7 +336,7 @@ func registerCapability(_ ctx: Context?, _ url: String) {
 }
 
 // Digits, with a fraction or without one.
-private func plainNumber(_ text: Substring) -> Bool {
+func plainNumber(_ text: Substring) -> Bool {
   let parts = text.utf8.split(separator: UInt8(ascii: "."), maxSplits: 1, omittingEmptySubsequences: false)
   return parts.allSatisfy { part in !part.isEmpty && part.allSatisfy { 0x30 <= $0 && $0 <= 0x39 } }
 }

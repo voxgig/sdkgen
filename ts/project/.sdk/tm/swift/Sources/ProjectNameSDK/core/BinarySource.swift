@@ -471,30 +471,36 @@ protocol BinaryLinks: AnyObject {
 }
 
 // A file at a URL the caller holds, moved as a slot handle moves an entity's.
-public final class BinaryFar {
+// The plugin that moves files by links says where each call goes.
+public class BinaryFar {
+  let ctx: Context
   let url: String
   let held = BinaryHeld()
-  private let feature: BinaryTransfers
-  private let makeCall: (BinaryFar, String) throws -> BinaryCall
 
-  init(_ feature: BinaryTransfers, _ url: String, _ makeCall: @escaping (BinaryFar, String) throws -> BinaryCall) {
-    self.feature = feature
+  init(_ ctx: Context, _ url: String) {
+    self.ctx = ctx
     self.url = url
-    self.makeCall = makeCall
+  }
+
+  private var feature: BinaryTransfers { ctx.client!.binaryTransfers! }
+
+  private func call(_ direction: String) -> BinaryCall {
+    return BinaryCall(entity: nil, ctx: ctx, slot: "", direction: direction, select: VMap(),
+      run: { _, _ in .noval }, op: "direct", far: self, filed: Filed("", nil))
   }
 
   public func bytes(_ opts: VMap? = nil, _ ctrl: VMap? = nil) throws -> Data {
-    return try feature.bytes(makeCall(self, "read"), opts, ctrl)
+    return try feature.bytes(call("read"), opts, ctrl)
   }
 
   @discardableResult
   public func put(_ source: Any, _ opts: VMap? = nil, _ ctrl: VMap? = nil) throws -> BinaryFar {
-    try feature.put(makeCall(self, "write"), source, opts, ctrl)
+    try feature.put(call("write"), source, opts, ctrl)
     return self
   }
 
   public func stream(_ opts: VMap? = nil, _ ctrl: VMap? = nil) throws -> BinaryReadStream {
-    return try feature.stream(makeCall(self, "read"), opts, ctrl)
+    return try feature.stream(call("read"), opts, ctrl)
   }
 
   public func open(_ opts: VMap? = nil, _ ctrl: VMap? = nil) throws -> BinaryReadStream {
@@ -503,19 +509,19 @@ public final class BinaryFar {
 
   @discardableResult
   public func pipe(_ sink: Any, _ opts: VMap? = nil, _ ctrl: VMap? = nil) throws -> BinaryFar {
-    try feature.pipe(makeCall(self, "read"), sink, opts, ctrl)
+    try feature.pipe(call("read"), sink, opts, ctrl)
     return self
   }
 
   @discardableResult
   public func save(_ path: String, _ opts: VMap? = nil, _ ctrl: VMap? = nil) throws -> BinaryFar {
-    try feature.save(makeCall(self, "read"), path, opts, ctrl)
+    try feature.save(call("read"), path, opts, ctrl)
     return self
   }
 
   @discardableResult
   public func saveInto(_ dir: String, _ opts: VMap? = nil, _ ctrl: VMap? = nil) throws -> BinaryFar {
-    try feature.saveInto(makeCall(self, "read"), dir, opts, ctrl)
+    try feature.saveInto(call("read"), dir, opts, ctrl)
     return self
   }
 
@@ -530,7 +536,7 @@ public final class BinaryFar {
 
 // The URL is a capability, so the file is described and its URL never shown.
 extension BinaryFar: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-  public var description: String { "BinaryFar" }
+  public var description: String { "{\"binary$\":\"link\"}" }
   public var debugDescription: String { description }
   public var customMirror: Mirror { Mirror(self, children: [:]) }
 }

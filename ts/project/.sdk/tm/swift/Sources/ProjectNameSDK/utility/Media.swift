@@ -120,6 +120,10 @@ private let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
 
 private let days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 
+func monthOf(_ name: String) -> Int64? {
+  months.firstIndex { $0.lowercased() == name.lowercased() }.map { Int64($0 + 1) }
+}
+
 // RFC 9110 Retry-After in milliseconds: delay-seconds or an IMF-fixdate, else -1.
 func retryAfterMs(_ value: String, _ now: Int64) -> Int64 {
   let s = Array(value.trimmingCharacters(in: CharacterSet(charactersIn: " \t")).utf8)
