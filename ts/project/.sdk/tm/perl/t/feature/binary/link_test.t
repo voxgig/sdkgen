@@ -608,7 +608,7 @@ add(read => 'a link that states a host is asked under that of its URL', [], sub 
   is("http://$got->{headers}{host}", $s->{far}, 'from where it leads');
 });
 
-add(read => 'a refusal of the credential that a link states for itself buys no token', [':secrets'], sub {
+add(read => 'a refusal of the credential that a link states for itself refreshes no token', [':secrets'], sub {
   my (undef, $s) = @_;
   my $client = $s->client({}, { secrets => { active => $TRUE, exchange => {
     active => $TRUE, url => "$s->{api}/token", statuses => [401] } } }, { refresh => 'cred-w8Vz4Cs6' });

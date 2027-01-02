@@ -799,7 +799,9 @@ function LinkCall:_read(ctx, record, headers, from)
     local out = {}
     for name, path in pairs(paths or {}) do
       local value = stated(path)
-      out[name] = plainmod.given(value) and value or nil
+      if plainmod.given(value) then
+        out[name] = value
+      end
     end
     return out
   end

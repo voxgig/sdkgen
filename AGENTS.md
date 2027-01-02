@@ -912,6 +912,9 @@ Debugging a failing target: [debug-generation](./docs/how-to/debug-generation.md
   prefer them over bare `any` at function boundaries.
 - `each(...)` iterates objects in **sorted-key order** for deterministic,
   byte-stable output. Do not rely on insertion order.
+- **A request for an access token is a *refresh***, the first one and the
+  client credentials grant included: in code, tests, printed lines and pages.
+  `ts/test/refreshword.test.ts` fails on a word for buying.
 - **The `ts`/`js` targets are the reference implementation.** When fixing
   one language, check — and fix — the others against `ts`/`js`. Language
   parity is a hard requirement, not a nicety: see

@@ -542,7 +542,7 @@ module ProjectNameBinaryLinkCases
     refused("binary_digest_mismatch") { s.on(s.client)[1].bytes }
   end
 
-  add("read", "a refusal of the credential that a link states for itself buys no token", :secrets) do |_, s|
+  add("read", "a refusal of the credential that a link states for itself refreshes no token", :secrets) do |_, s|
     client = s.client({}, { "secrets" => { "active" => true, "exchange" => {
       "active" => true, "url" => "#{s.api}/token", "statuses" => [401] } } }, { "refresh" => "cred-w8Vz4Cs6" })
     s.hands = lambda do |_, got|

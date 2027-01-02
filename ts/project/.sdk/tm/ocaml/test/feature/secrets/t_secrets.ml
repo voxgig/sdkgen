@@ -754,7 +754,7 @@ let () =
       check ("without one: " ^ came) (came = "binary_source_spent FILE 2");
       check ("its cause: " ^ failed) (contains failed "(status 401)");
       ignore (direct client);
-      check_int "the next call buys no token" (List.length (token_calls r)) 2;
+      check_int "the next call refreshes no token" (List.length (token_calls r)) 2;
       check "the next call carries the new token" (credential_is (auth_of r 1) "ACCESS2");
 
       let (_, _, came, _) = sent [] in

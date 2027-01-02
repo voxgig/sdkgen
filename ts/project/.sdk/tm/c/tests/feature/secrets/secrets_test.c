@@ -903,7 +903,7 @@ static void t_exchange_refused_stream(void) {
   CHECK_STR_EQ(came, "binary_source_spent FILE 2", "refused stream: not sent again without one");
   CHECK(NULL != err && NULL != strstr(err->msg, "(status 401)"), "refused stream: its cause");
   direct(sdk);
-  CHECK_INT_EQ(s.rec->token, 2, "refused stream: the next call buys no token");
+  CHECK_INT_EQ(s.rec->token, 2, "refused stream: the next call refreshes no token");
   CHECK(credential_is(call_auth(s.rec, 3, NULL), "ACCESS02"), "refused stream: the next call carries it");
 
   came = sent_again(&s, &sdk, v_undef(), v_undef(), &err);

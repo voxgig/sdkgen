@@ -100,8 +100,11 @@ local function prepare_body_util(ctx)
     end
 
     if media.is_raw_request(ctx.point) then
-      -- A source's stream is never buffered.
-      local raw = type(ctx.sources) == "table" and ctx.sources[media.RAW_BODY] or nil
+      -- A source's stream is never buffered. A body of `false` is its text.
+      local raw
+      if type(ctx.sources) == "table" then
+        raw = ctx.sources[media.RAW_BODY]
+      end
       if media.chunk_reader(raw) ~= nil then
         return binary.stream_bytes(ctx, raw)
       end

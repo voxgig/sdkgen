@@ -199,7 +199,7 @@ sub code_of { return Scalar::Util::blessed($_[0]) && $_[0]->can('code') ? $_[0]-
 sub signature { return 'Zq8tLmW2xYb4Rk0c' . $_[0] }
 
 our $CANARY = 'canary-t7Yh3Kq9';
-our @SECRETS = ('cred-t5Rw8Zp1', 'cred-u6Sx9Aq2', 'cred-bought-m3Nj7', $CANARY);
+our @SECRETS = ('cred-t5Rw8Zp1', 'cred-u6Sx9Aq2', 'cred-access-m3Nj7', $CANARY);
 # The credential the client's scheme sends, as the scheme places it.
 our $BASIC = MIME::Base64::encode_base64("$SECRETS[0]:$SECRETS[1]", '');
 my $AUTH = defined((ProjectNameTestRunner::at_home($CONFIG->{options} || {}) || {})->{auth});

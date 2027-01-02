@@ -788,26 +788,26 @@ describe('binary: indirect', {
 
 
   if (featured('secrets') && AUTH && undefined !== keyed({})) {
-    add('a refusal at another origin buys no token', async () => {
+    add('a refusal at another origin refreshes no token', async () => {
       const token = { headers: { 'content-type': 'application/json' },
         body: '{"access_token":"' + SECRETS[2] + '"}' }
       plan = { api: (req) => '/token' === req.url ? token : undefined, far: () => ({ status: 403 }) }
       const { h } = await holding(client(base, {}, keyed(held({ refresh: 'cred-w8Vz4Cs6' })), turnedOn({ secrets: {
         exchange: { active: true, url: base + '/token', statuses: [401, 403] },
       } })))
-      const bought = () => asked.filter((req) => '/token' === req.url).length
+      const refreshed = () => asked.filter((req) => '/token' === req.url).length
       strictEqual((await refused(h.bytes())).code, 'binary_link_expired')
-      deepStrictEqual([bought(), asked.length], 'record' === current.kind ? [0, 0] : [0, 2])
+      deepStrictEqual([refreshed(), asked.length], 'record' === current.kind ? [0, 0] : [0, 2])
       if ('record' !== current.kind) {
-        // The API's own refusal buys one, which goes to the API alone.
+        // The API's own refusal refreshes the token, which goes to the API alone.
         plan = { api: (req, n) => '/token' === req.url ? token : 3 === n ? { status: 403 } : undefined }
         await h.bytes()
-        deepStrictEqual([bought(), asked.length], [1, 5])
+        deepStrictEqual([refreshed(), asked.length], [1, 5])
       }
       gets.forEach((req) => deepStrictEqual([strange(req), carries(req)], [[], []]))
     })
 
-    add('a link\'s own credential is sent as it states it, and its refusal buys no token', async () => {
+    add('a link\'s own credential is sent as it states it, and its refusal refreshes no token', async () => {
       const token = { headers: { 'content-type': 'application/json' },
         body: '{"access_token":"' + SECRETS[2] + '"}' }
       const sdk = client(base, {}, keyed(held({ refresh: 'cred-w8Vz4Cs6' })), turnedOn({ secrets: {
@@ -1712,7 +1712,7 @@ describe('binary: indirect', {
   })
 
   if (featured('secrets') && AUTH && undefined !== keyed({})) {
-    put('a refusal at another origin buys no token', async () => {
+    put('a refusal at another origin refreshes no token', async () => {
       plan = { far: () => ({ status: 403 }) }
       const { h } = await holding(client(base, {}, keyed(held({ refresh: 'cred-w8Vz4Cs6' })), turnedOn({ secrets: {
         exchange: { active: true, url: base + '/token', statuses: [401, 403] },

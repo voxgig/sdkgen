@@ -303,7 +303,7 @@ function M.signature(n) return "Zq8tLmW2xYb4Rk0c" .. n end
 
 
 M.CANARY = "canary-t7Yh3Kq9"
-M.SECRETS = { "cred-t5Rw8Zp1", "cred-u6Sx9Aq2", "cred-bought-m3Nj7", M.CANARY }
+M.SECRETS = { "cred-t5Rw8Zp1", "cred-u6Sx9Aq2", "cred-access-m3Nj7", M.CANARY }
 -- The credential the client's scheme sends, as the scheme places it.
 M.BASIC = sha.base64(M.SECRETS[1] .. ":" .. M.SECRETS[2])
 local AUTH = (runner.at_home(CONFIG.options or {}) or {}).auth ~= nil

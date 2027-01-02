@@ -6300,7 +6300,7 @@ main: kit: info: requirement: [ [ 'header_key', 'query_key', 'page_key' ] ]
 main: kit: config: auth: active: true
 `
 
-// An OAuth scheme alone, which buys its token with the client's credentials.
+// An OAuth scheme alone, which refreshes its token with the client's credentials.
 const SET_GRANT = `
 main: kit: info: scheme: oauth: {
   type: 'oauth2', in: 'header', name: 'Authorization', prefix: 'Bearer'
@@ -24915,7 +24915,7 @@ const tryit = async (fn) => {
 
 
 // What a link's leg carries is each feature's to keep out, so the suites run
-// beside all of them: with a credential that is bought, with one that signs, and
+// beside all of them: with a credential that is refreshed, with one that signs, and
 // in an SDK that moves or retires the options its suites set.
 describe('a file moves by its link beside every other feature', () => {
 
@@ -24930,7 +24930,7 @@ describe('a file moves by its link beside every other feature', () => {
   })
 
   for (const lane of BINARY_LANES.filter((l) => INDIRECT_TARGETS.includes(l.target))) {
-    for (const [scheme, dir, auth] of [['a bought credential', 'bought', () => SECRETS_MODEL],
+    for (const [scheme, dir, auth] of [['a refreshed credential', 'refreshed', () => SECRETS_MODEL],
       ['a scheme that signs', 'signing', () => SIGNING_ASIDE],
       ['options that moved', 'moved', () => SECRETS_MODEL + MOVED_OPTIONS + MOVED_AUDIT + MOVED_REQUIRED],
     ] as [string, string, () => string][]) {
