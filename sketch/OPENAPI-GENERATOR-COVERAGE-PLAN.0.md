@@ -1,8 +1,8 @@
 # Covering what OpenAPI Generator generates
 
 **Status:** Ruled, 2027-01-01. The maintainer answered every question under
-[Rulings](#rulings), and F# (L01) is started. The other items follow in the
-order under [Suggested order](#suggested-order).
+[Rulings](#rulings), and F# (L01) is written, each of its parts on a branch.
+The other items follow in the order under [Suggested order](#suggested-order).
 **Basis:** a comparison of what sdkgen generates with what
 [OpenAPI Generator](https://github.com/OpenAPITools/openapi-generator)
 generates, read at the commits under [What was measured](#what-was-measured).
@@ -96,10 +96,11 @@ The content is in docgen's core: `ts/src/content.ts` is 742 lines and
 
 A language at the pack's bar was therefore some 30,000 to 60,000 lines
 across five repositories: struct, omni, plugin, sekreto and the pack. At
-the sizes of sdkgen 5.14.0, a complete one is nearer 75,000, and F# about
-80,000. Seventeen of them come to over a million lines. That is why this
-plan stages the work, orders the languages, and asked for a ruling before
-the expensive or doubtful ones.
+the sizes of sdkgen 5.14.0, a complete one is nearer 75,000. F#, the first
+written, came to 67,000: about 47,300 in the pack and 19,700 in its four
+library ports. Seventeen of them come to over a million lines. That is why
+this plan stages the work, orders the languages, and asked for a ruling
+before the expensive or doubtful ones.
 
 Sizes below use this scale.
 

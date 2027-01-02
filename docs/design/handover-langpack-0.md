@@ -95,6 +95,11 @@ Main at `7a8b321e` is merged in, which moves the `csharp` target that F# is
 ported from: voxgig/sdkgen#1099 changed its streams, its retries and its
 secrets feature. Next step 6 says what each port waits for.
 
+Updated again on 2027-01-02: the four ports are level with that day's main
+branches, and the `fsharp` target is written in the language pack, stages A
+to D. Nothing has a pull request yet. Main at `f7d1ee78` is merged in. Next
+step 6 says what is left.
+
 ## Read first
 
 - `sketch/OPENAPI-GENERATOR-COVERAGE-PLAN.0.md` (on main): what is assigned
@@ -160,7 +165,8 @@ does not. The maintainer has ruled:
 | docgen's example table | voxgig/docgen#46, merge commit `3121ba7` | Merged at 18:24 UTC on 2026-12-23, on sdkgen 4.81.0: the table is gone, and docgen reads `example.bind` from the target's module. Released in docgen 0.32.0 on 2026-12-26. See next step 4. |
 | The infrastructure pack's calls by name | voxgig/sdkgen-infrapack#41, merge commit `4bda41a` | Merged at 15:54 UTC on 2026-12-22: `postman` and `seneca-provider` each carry their language in a module of their own. Ships in the pack's next release. See next step 4. |
 | A target names the features it carries (P2) | sdkgen, `feature.carries`, voxgig/sdkgen#879, merge commit `ad6a4f3c` | Merged at 12:33 UTC on 2026-12-23, once every lane passed. Released in 4.81.0, published at 17:48 UTC that day. See next step 6. |
-| F#'s ports of the four libraries | voxgig/omni, voxgig/struct, voxgig/plugin and voxgig/sekreto, each `fsharp/`, on branch `claude/pensive-ride-09ve7m` | Written on 2027-01-01, with no pull request yet. See next step 6. |
+| F#'s ports of the four libraries | voxgig/omni, voxgig/struct, voxgig/plugin and voxgig/sekreto, each `fsharp/`, on branch `claude/pensive-ride-09ve7m` | Written on 2027-01-01 and level with each main since 2027-01-02, with no pull request yet. See next step 6. |
+| The `fsharp` target | voxgig/sdkgen-langpack, `.sdk/tm/fsharp` and `.sdk/src/cmp/fsharp`, on branch `claude/pensive-ride-09ve7m` | Written by 2027-01-02, stages A to D, with no pull request yet. See next step 6. |
 | The frozen tables | sdkgen, `ts/src/legacy/` | Kept for a target that supplies no module and a caller that passes a name, until 6.0.0, when they go. |
 | A question to the maintainer | the session that built next step 1 | Its chain was approved, with next step 3's: open each pull request, run every target's lanes, answer the automated review, and merge once all of it passes. Asked since, and answered on 2026-12-17: merge voxgig/sdkgen#851 with its CodeQL alert open, and file an issue on struct for the expression, which is voxgig/struct#227. Both are done. Asked on 2026-12-22: the chain for next step 4's three pull requests, approved the same day, and next step 5's ten rulings, answered by 2027-01-01. |
 
@@ -472,22 +478,23 @@ does not. The maintainer has ruled:
    new language, it is listed in the pack only when complete, and it has its
    own ports of the four libraries. The order:
    1. The ports, each as `fsharp/` on its repository's branch
-      `claude/pensive-ride-09ve7m`. **Written on 2027-01-01**, with no pull
-      request yet. Each is translated from the canonical TypeScript rather
-      than from `csharp`, targets .NET 8, has no package reference, and is
-      in its repository's CI, gates and documents. Each was compared with the
-      canonical on random input, and tested against single faults put into
-      its source. What is left open, and the order in which they can merge:
-      - **omni**, first, since the others test through it. Its suite is
-        csharp's and seventeen tests more, and on 24,000 specs drawn at
-        random it gives the canonical's verdict and failure text but for
-        six, which omni's register explains. csharp parts from the
-        canonical on 1,913 of the same specs, by six causes that the
-        register lists as work not started.
-      - **plugin**, on its own, since its runner does not use omni. Row 6.28
-        of its register asks for a decision: in six places the canonical
-        does not do what its design says. The worst: a host that renames its
-        document keys loses every option the document states.
+      `claude/pensive-ride-09ve7m`. **Written on 2027-01-01**, level with
+      each main since 2027-01-02, and with no pull request yet. Each is
+      translated from the canonical TypeScript rather than from `csharp`,
+      targets .NET 8, has no package reference, and is in its repository's
+      CI, gates and documents. Each was compared with the canonical on random
+      input, and tested against single faults put into its source. What is
+      left open, and the order in which they can merge:
+      - **omni**, first, since the others test through it. On 24,000 specs
+        drawn at random it gives the canonical's verdict and failure text
+        but for six, which row 4.45 of omni's register explains. csharp parts
+        from the canonical on 1,913 of the same specs, by six causes that row
+        4.46 lists as work not started.
+      - **plugin**, on its own, since its runner does not use omni. Row 6.32
+        of its register is the port. Row 6.33 asks for a decision: in six
+        places the canonical does not do what its design says. The worst: a
+        host that renames its document keys loses every option the document
+        states.
       - **struct**, after omni. Its CI pins omni by commit in `build.yml`,
         `lint.yml` and `publish.yml`, and the pinned commit has no F# port,
         so its pull request moves the pin in all three.
@@ -498,9 +505,21 @@ does not. The maintainer has ruled:
         in it shows the token.
    2. A checkpoint tag that holds all four, cut by the maintainer, and the
       routes to them in the pack's `vendor/routes.json`.
-   3. The target in the language pack, stages A to D of the plan. It is
-      ported from `csharp`, which at 5.14.0 is 63,392 lines of its own code
-      and 17,228 vendored.
+   3. The target in the language pack, stages A to D of the plan.
+      **Written by 2027-01-02**, on the pack's branch. It has the structure
+      of ts and answers .NET's questions as `csharp` does, in about 47,300
+      lines of its own code, where `csharp` has 63,392 at 5.14.0. What it
+      provides is what `csharp` provides: the vault chain, `validate`,
+      `hmac` with sha256 and sha512, the codec tier `resumable`, and the
+      option records of 5.0. It carries every feature but `station`, whose
+      library has no F# port. Its suite runs the whole shared corpus, and
+      runs the examples of its documents as well.
+
+      Left for its pull request: the vendored copies still come from the
+      ports' branches, without a provenance header, so step 2 comes first,
+      then `make vendor` in the pack, then the pack's 0.24.0. Once that is
+      released, the pages of this repository that list the pack's targets
+      name `fsharp` too: `AGENTS.md`, `README.md` and `docs/`.
 
    The C# ports pin .NET 8, whose support ended on 2026-11-10. The F# ports
    follow them, so moving both is one decision for the maintainer. They also
