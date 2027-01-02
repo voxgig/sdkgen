@@ -654,7 +654,7 @@ object SdkBinaryTestMain {
         val (ent, h) = handle(client(net.base), slot)
         check(call(h, "save", file.toString, null, null) eq ent, "save did not resolve to the entity")
         same("file", net.file(url), Files.readAllBytes(file))
-        if (Files.getFileStore(dir).supportsFileAttributeView("posix")) {
+        if (dir.getFileSystem.supportedFileAttributeViews.contains("posix")) {
           same("mode", "rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(file)))
         }
         Files.write(file, "mine".getBytes)

@@ -350,7 +350,7 @@ object FsPlugin extends BinaryFsPlugin {
     val (partPath, channel, id) = if (kept != null) (kept.part, kept.channel, kept.id) else {
       val made = partName(file)
       try {
-        val posix = Files.getFileStore(file.getParent).supportsFileAttributeView("posix")
+        val posix = made.getFileSystem.supportedFileAttributeViews.contains("posix")
         if (posix) Files.createFile(made, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
         else Files.createFile(made)
       }
