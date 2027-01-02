@@ -38,7 +38,9 @@ internal abstract class PartsUploads : CorpusSupport
     }
 
     // The API's own signature can hold a hash of the body, which a form has none of.
-    protected override bool Open => "form".Equals(KindOf(Entity)["bytes"]) &&
+    protected override bool Open => "form".Equals(KindOf(Entity)["bytes"]) && BodyHashed();
+
+    internal static bool BodyHashed() =>
         ListOf(Config.GetValueOrDefault("schemes")).Take(1).Select(scheme => MapOf(scheme, "hmac"))
             .Any(signer => Text(new List<object?> { signer.GetValueOrDefault("sign"), signer.GetValueOrDefault("value") })
                 .Contains("bodyhash"));
@@ -47,13 +49,13 @@ internal abstract class PartsUploads : CorpusSupport
 
     internal static Dictionary<string, object?> FactsOf(string entity) => MapOf(ModelOf(entity), "session");
 
-    protected static List<string> TextsOf(object? item) =>
+    internal static List<string> TextsOf(object? item) =>
         item is string text ? new() { text } : Merged(item).Values.Select(Written).ToList();
 
     // A value as a request has it in a path, a query or a header.
-    protected static string Written(object? value) => Convert.ToString(value, CultureInfo.InvariantCulture) ?? "";
+    internal static string Written(object? value) => Convert.ToString(value, CultureInfo.InvariantCulture) ?? "";
 
-    private static object? Inside(object? from, string path) => path.Split('.').Aggregate(from, Member);
+    internal static object? Inside(object? from, string path) => path.Split('.').Aggregate(from, Member);
 
     private static object? PartSize(Dictionary<string, object?> held)
     {
@@ -65,7 +67,7 @@ internal abstract class PartsUploads : CorpusSupport
         new[] { "params", "query", "header", "cookie" }.SelectMany(kind => ListOf(MapOf(point, "args").GetValueOrDefault(kind)));
 
     // The names of what a load is to be given, which the model's facts leave out.
-    protected static List<object?> ArgumentsFor(string entity, string role) => "load" != role ? new()
+    internal static List<object?> ArgumentsFor(string entity, string role) => "load" != role ? new()
         : PointsOf(entity, Map(("op", role))).SelectMany(ArgumentsOf).Select(arg => Member(arg, "name")).ToList();
 
     internal static (string Name, string Field) KeyOf(string entity)
@@ -129,7 +131,7 @@ internal abstract class PartsUploads : CorpusSupport
         };
     }
 
-    private static long First(string entity) =>
+    internal static long First(string entity) =>
         MapOf(FactsOf(entity), "part").GetValueOrDefault("first") is { } first ? Count(first) : 1;
 
     // What opens an upload: what its endpoint needs, the size of its parts where the API
@@ -179,7 +181,7 @@ internal abstract class PartsUploads : CorpusSupport
 
     // What a text of the model stands for: a value alone in braces keeps its type, and a
     // text without braces is a path.
-    protected static object? ValueOf(string text, Dictionary<string, object?> values, object? from)
+    internal static object? ValueOf(string text, Dictionary<string, object?> values, object? from)
     {
         if (!text.Contains('{'))
         {

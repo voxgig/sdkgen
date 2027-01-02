@@ -736,6 +736,7 @@ public class HmacFeatureTest
             headers.Add(sent[0].Headers["authorization"]?.ToString());
         }
         Assert.Equal(headers[0], headers[1]);
+        Assert.Null(HmacFeature.KeyBytes("4a656665\n", "hex"));
     }
 
     [Fact]

@@ -716,7 +716,7 @@ describe('generate', () => {
     // Each section of an upload in parts in a reference, by its entity.
     const sections = (out: Record<string, string>, target: string) => Object.fromEntries(
       out[target + '/REFERENCE.md'].split(/^## /m).filter((text) => /^connection, in numbered parts\.$/m.test(text))
-        .map((text) => [text.split(/ ?entity\n/i)[0], text.slice(text.indexOf('### Upload session'))]))
+        .map((text) => [text.split(/( ?entity)?\n/i)[0], text.slice(text.indexOf('### Upload session'))]))
     const all = ['Batch', 'Bundle', 'Crate', 'Relay', 'Tape']
 
     test('is one in a target that ships its plugin, and an ordinary entity in every other', async () => {

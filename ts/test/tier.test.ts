@@ -280,7 +280,7 @@ describe('codec tier', () => {
   }
 
   test('the targets that move a file by a link', () => {
-    deepStrictEqual(Object.keys(BINARY_FEATURE.plugin[INDIRECT_PLUGIN].def).sort(), ['go', 'js', 'lua', 'perl', 'php', 'py', 'rb', 'ts'])
+    deepStrictEqual(Object.keys(BINARY_FEATURE.plugin[INDIRECT_PLUGIN].def).sort(), ['csharp', 'go', 'js', 'lua', 'perl', 'php', 'py', 'rb', 'ts'])
   })
 
   for (const t of SDK_TARGETS) {

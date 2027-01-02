@@ -112,7 +112,11 @@ public sealed class OriginListeners : IDisposable
         while (true)
         {
             var b = stream.ReadByte();
-            if (b < 0 || b == '\n')
+            if (b < 0)
+            {
+                throw new IOException("the client went before its request was whole");
+            }
+            if (b == '\n')
             {
                 break;
             }
@@ -308,6 +312,18 @@ public class OriginTest : IClassFixture<OriginListeners>
 
         var link = Map("origins", new List<object?> { "https://files.example.test" });
         Assert.True(SdkUtility.ApiOrigin(none, "https://files.example.test/a/b", link));
+    }
+
+    [Fact]
+    public void AnInternationalHostIsOneOriginInEitherOfItsForms()
+    {
+        foreach (var (held, asked) in new[] { ("b\u00fccher", "xn--bcher-kva"), ("xn--bcher-kva", "B\u00dcCHER") })
+        {
+            var client = ProjectNameSDK.TestSDK(null, TestRunner.AtPath(Map("base", "https://" + held + ".example.test/v1")));
+            Assert.True(SdkUtility.ApiOrigin(Ctx(client, null), "https://" + asked + ".example.test/f"), asked);
+            Assert.True(SdkUtility.SameOrigin(new Uri("https://" + held + ".example.test"),
+                new Uri("https://" + asked + ".example.test:443/f")), asked);
+        }
     }
 
     [Fact]
@@ -909,6 +925,29 @@ public class OriginTest : IClassFixture<OriginListeners>
         Assert.Equal("binary_link_refused", err.Code);
         Assert.True(err.Message.Contains("authorization") && !err.Message.Contains(Bearer), err.Message);
         Assert.Empty(_at.All());
+    }
+
+    [Fact]
+    public void BareRequestsThatOneCallSendsAtOnceAreAllKept()
+    {
+        var client = Wrapping(_ => (_, _, _) => Map("status", 200));
+        for (var round = 0; round < 100; round++)
+        {
+            var ctx = Ctx(client, null);
+            using var start = new Barrier(8);
+            var urls = Enumerable.Range(0, 8).Select(n => _at.Declared + "/" + n).ToList();
+            var calls = urls.Select(url => new Thread(() =>
+            {
+                start.SignalAndWait();
+                SdkUtility.BareRequest(ctx, url, Map("method", "GET"));
+            })).ToList();
+            calls.ForEach(call => call.Start());
+            calls.ForEach(call => call.Join());
+            foreach (var url in urls)
+            {
+                Assert.NotNull(SdkUtility.BareOf(ctx, url, Map()));
+            }
+        }
     }
 
     // A signer as the hmac feature is one, which not every SDK carries: it

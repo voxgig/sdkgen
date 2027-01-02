@@ -22,6 +22,12 @@ internal sealed record LinkSlot(BinaryTest.Slot At, string Way, string Kind, Dic
 
 internal static class LinkSupport
 {
+    // The plugin of each dialect of an upload session that a link opens.
+    internal static readonly Dictionary<string, string> SessionPlugin = new()
+    {
+        ["graph"] = "session-graph", ["google"] = "session-google", ["ietf"] = "session-rufh", ["tus"] = "session-tus",
+    };
+
     private static readonly string[] Ops = { "load", "list", "create", "update", "patch", "remove" };
 
     private static readonly string[] Writing = { "create", "update", "patch" };

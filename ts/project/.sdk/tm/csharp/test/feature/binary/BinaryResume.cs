@@ -404,7 +404,8 @@ public partial class BinaryTest
 
                 var (_, other) = HandleOf(Live(net.Base), read);
                 foreach (var bad in new[] { With(token, "slot", "other"), With(token, "offset", 4000L),
-                    With(token, "etag", "W/\"r1\""), With(token, "part", "../x.part") })
+                    With(token, "etag", "W/\"r1\""), With(token, "part", "../x.part"),
+                    With(token, "part", token["part"] + "\n"), With(token, "sha256", token["sha256"] + "\n") })
                 {
                     RefusedAs("binary_resume_invalid", () => other.Save(file, Map(("resume", bad))));
                 }

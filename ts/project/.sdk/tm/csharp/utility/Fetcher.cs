@@ -922,7 +922,12 @@ public static partial class SdkUtility
                         req.Content.Headers.TryAddWithoutValidation("Content-Type", sv);
                         continue;
                     }
-                    req.Headers.TryAddWithoutValidation(kv.Key, sv);
+                    if (!req.Headers.TryAddWithoutValidation(kv.Key, sv))
+                    {
+                        // One that .NET counts to the content, as `content-range`.
+                        req.Content ??= new ByteArrayContent(Array.Empty<byte>());
+                        req.Content.Headers.TryAddWithoutValidation(kv.Key, sv);
+                    }
                 }
             }
         }

@@ -12,12 +12,7 @@ namespace ProjectNameSdk.Test;
 
 public class LinkCorpus
 {
-    private static readonly Dictionary<string, string> SessionPlugin = new()
-    {
-        ["graph"] = "session-graph", ["google"] = "session-google", ["ietf"] = "session-rufh", ["tus"] = "session-tus",
-    };
-
-    private static readonly List<LinkSlot> Slots = LinkSupport.LinkSlots(SessionPlugin.Keys.ToArray());
+    private static readonly List<LinkSlot> Slots = LinkSupport.LinkSlots(LinkSupport.SessionPlugin.Keys.ToArray());
 
     private readonly ITestOutputHelper _out;
 
@@ -211,7 +206,7 @@ public class LinkCorpus
                     {
                         args["$action"] = action;
                     }
-                    var answer = Operate(_ref.Op, args, ctrl);
+                    var answer = Operate(Ent!, _ref.Op, args, ctrl);
                     Ent = (ProjectNameEntityBase)(answer is List<object?> list ? list[0] : answer)!;
                     return null;
             }
@@ -277,7 +272,7 @@ public class LinkCorpus
     {
         var want = MapOf(held, "slot");
         var session = want.GetValueOrDefault("session") as string;
-        return CorpusSupport.LacksOf(held, session == null ? new[] { "indirect" } : new[] { "indirect", SessionPlugin[session] }) ??
+        return CorpusSupport.LacksOf(held, session == null ? new[] { "indirect" } : new[] { "indirect", LinkSupport.SessionPlugin[session] }) ??
             (SlotOf(want) == null ? "a slot like " + Text(want) : null);
     }
 

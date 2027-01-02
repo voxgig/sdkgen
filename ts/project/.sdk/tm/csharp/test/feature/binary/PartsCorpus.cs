@@ -78,7 +78,7 @@ public class PartsCorpus
                     return null;
                 case "give up":
                     var abort = MapOf(FactsOf(Entity), "abort");
-                    Operate((string)abort["op"]!, Merged(Named(ListOf(abort.GetValueOrDefault("args"))),
+                    Operate(Ent!, (string)abort["op"]!, Merged(Named(ListOf(abort.GetValueOrDefault("args"))),
                         abort.GetValueOrDefault("action") is { } action ? Map(("$action", action)) : null), ctrl);
                     return null;
                 case "abort":

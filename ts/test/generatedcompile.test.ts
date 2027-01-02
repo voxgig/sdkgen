@@ -7270,6 +7270,16 @@ const FILE_CORPUS_LANES: FileCorpusLane[] = [
     beyond: ['connect and idle hold the request for the file', 'write: connect and idle hold the request for the file',
       'tus: a session that does not answer in time is given up on'],
   },
+  {
+    target: 'csharp',
+    needs: 'dotnet',
+    runners: {
+      LinkCorpus: 'test/feature/binary/LinkCorpus.cs',
+      PartsCorpus: 'test/feature/binary/PartsCorpus.cs',
+    },
+    prepare: (sdkroot) => CLEAN_LANES.find((l) => 'csharp' === l.target)!.prepare!(sdkroot),
+    command: (name) => csharpClasses([name]),
+  },
 ]
 
 describe('the file sections of the corpus run from a generated SDK', () => {
@@ -22502,7 +22512,7 @@ const LINK_SESSION_LINE = /binary: linked sessions ran (\d+) case\(s\), (\d+) fa
 
 // The targets whose handles move a file by a link that an API hands out: their
 // lanes' model holds such links and turns the plugin on.
-const INDIRECT_TARGETS = ['go', 'js', 'lua', 'perl', 'php', 'py', 'rb', 'ts']
+const INDIRECT_TARGETS = ['csharp', 'go', 'js', 'lua', 'perl', 'php', 'py', 'rb', 'ts']
 
 // Those whose generated SDK this process can load.
 const LOADED_TARGETS = INDIRECT_TARGETS.filter((target) => ['js', 'ts'].includes(target))
@@ -22844,6 +22854,61 @@ public class BinaryOffProbe
         var line = "BINARY-OFF " + string.Join(",", codes);
         Console.WriteLine(line);
         _out.WriteLine(line);
+    }
+}
+`
+
+
+// LINK_OFF_PROBE, in C#.
+const LINK_OFF_PROBE_CSHARP = `using Xunit;
+using Xunit.Abstractions;
+
+using DemoSdk;
+
+namespace DemoSdk.Test;
+
+public class BinaryOffProbe
+{
+    private readonly ITestOutputHelper _out;
+
+    public BinaryOffProbe(ITestOutputHelper output)
+    {
+        _out = output;
+    }
+
+    [Fact]
+    public void Probe()
+    {
+        const string url = "http://127.0.0.1:1/take";
+        static Dictionary<string, object?> Map(string name, object? value) => new() { [name] = value };
+        var record = new Dictionary<string, object?> { ["id"] = "c01", ["link"] = Map("href", url) };
+        Func<string, Dictionary<string, object?>, Dictionary<string, object?>> fetch = (_, _) => new()
+        {
+            ["status"] = 200,
+            ["headers"] = Map("content-type", "application/json"),
+            ["json"] = (Func<object?>)(() => record),
+        };
+        var client = new DemoSDK(new Dictionary<string, object?>
+        {
+            ["base"] = "http://127.0.0.1:1",
+            ["system"] = Map("fetch", fetch),
+        });
+        var clip = (DemoSdk.Entity.ClipEntity)client.Clip();
+        clip.Match(Map("id", "c01"));
+        var audio = clip.Binary("audio");
+        var codes = new Action[]
+        {
+            () => audio.Bytes(), () => audio.Save("x"), () => audio.Put(new byte[1]),
+            () => audio.Link("read"), () => audio.Link("write"), () => BinarySource.Link(client, url),
+        }.Select(call =>
+        {
+            try { call(); return "none"; }
+            catch (DemoError e) { return e.Message.Contains("indirect plugin") ? e.Code : e.Message; }
+        }).ToList();
+        var answered = (DemoEntityBase)client.Clip().Load(
+            new Dictionary<string, object?> { ["id"] = "c01", ["$action"] = "audio" })!;
+        var link = (Dictionary<string, object?>)((Dictionary<string, object?>)answered.Data()!)["link"]!;
+        _out.WriteLine("LINK-OFF " + string.Join(",", codes) + (url.Equals(link["href"]) ? " true" : " false"));
     }
 }
 `
@@ -23509,19 +23574,12 @@ const BINARY_LANES: BinaryLane[] = [
         sdkroot, undefined, 30 * 60 * 1000)
       return built.ok ? null : 'the generated csharp test project does not build:\n' + tail(built.out)
     },
-    command: () => {
-      const dotnet = toolchain('dotnet')
-      return null == dotnet ? null : {
-        bin: dotnet,
-        args: ['test', '--nologo', '--no-build', '-v', 'quiet',
-          '--logger', 'console;verbosity=detailed',
-          '--filter', 'FullyQualifiedName~BinaryTest', 'test'],
-      }
-    },
+    command: () => csharpClasses(['BinaryTest', 'LinkTest', 'LinkSessionTest', 'PartsSessionTest']),
     // Its own probe, a test of the generated SDK: the script given is js.
-    probe: (sdkroot) => {
+    probe: (sdkroot, script) => {
       const dotnet = toolchain('dotnet')!
-      Fs.writeFileSync(Path.join(sdkroot, 'test', 'BinaryOffProbe.cs'), BINARY_OFF_PROBE_CSHARP.replace(
+      const probe = LINK_OFF_PROBE === script ? LINK_OFF_PROBE_CSHARP : BINARY_OFF_PROBE_CSHARP
+      Fs.writeFileSync(Path.join(sdkroot, 'test', 'BinaryOffProbe.cs'), probe.replace(
         '        var line = "BINARY-OFF',
         '        if (client.GetType().GetMethod("Upload")?.Invoke(client, new object?[] { null }) is IBinarySession up)\n' +
         '        {\n' +

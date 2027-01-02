@@ -281,7 +281,11 @@ public partial class BinaryTest
             while (true)
             {
                 var b = stream.ReadByte();
-                if (b < 0 || b == '\n')
+                if (b < 0)
+                {
+                    throw new IOException("the client went before its request was whole");
+                }
+                if (b == '\n')
                 {
                     break;
                 }

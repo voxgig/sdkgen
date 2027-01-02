@@ -107,12 +107,12 @@ internal abstract class PartsApi : PartsUploads
             .OrderByDescending(point => Asks(point).Count).FirstOrDefault() ?? new();
     }
 
-    private static List<object?> Asks(Dictionary<string, object?> point) => ListOf(MapOf(point, "select").GetValueOrDefault("exist"));
+    internal static List<object?> Asks(Dictionary<string, object?> point) => ListOf(MapOf(point, "select").GetValueOrDefault("exist"));
 
     private static object? Declared(Dictionary<string, object?> point, string kind, string name) =>
         ListOf(MapOf(point, "args").GetValueOrDefault(kind)).Find(arg => name.Equals(Member(arg, "name")));
 
-    private static string WireOf(object arg, string name) => Member(arg, "orig") as string ?? name;
+    internal static string WireOf(object arg, string name) => Member(arg, "orig") as string ?? name;
 
     private Dictionary<string, object?> Tags(int n) =>
         TextsOf(Complete.GetValueOrDefault("item")).Where(path => path.StartsWith("header:", StringComparison.Ordinal))

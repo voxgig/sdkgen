@@ -928,6 +928,6 @@ internal sealed class PartsWay : IBinarySessionWay
         var status = StatusOf(refusal);
         return new ProjectNameError("binary_parts_incomplete", "The API does not hold these parts of the upload: " +
             string.Join(", ", _lacked.Select(index => _first + index)) + ". It refused to complete it (HTTP " + status +
-            "), " + why + ".", Ctx, refusal) { Status = status };
+            "), " + why + ".", Ctx) { Status = status, Cause = refusal };
     }
 }

@@ -111,7 +111,7 @@ public sealed class BinaryFsPlugin : IBinaryFsPlugin
         return ctx.MakeError("binary_exists", "The destination exists; pass overwrite: true to replace it.");
     }
 
-    private static readonly Regex PartTail = new("^[0-9a-f]{16}\\.part$");
+    private static readonly Regex PartTail = new("^[0-9a-f]{16}\\.part\\z");
 
     private const int Chunk = 65536;
 

@@ -722,6 +722,31 @@ public class FeatureTimeoutTest
         Assert.Equal(1, f.Count);
     }
 
+    // What runs beneath a deadline ends with it: its request, and a retry, which
+    // would ask again for a call that has its answer.
+    [Fact]
+    public void ADeadlineEndsTheRetryBeneathIt()
+    {
+        if (Fh.SkipWithout("timeout", "retry")) return;
+        var asked = 0;
+        using var ended = new ManualResetEventSlim();
+        var h = Fh.Make((_, _, def) =>
+        {
+            Interlocked.Increment(ref asked);
+            if (((CancellationToken)def["signal"]!).WaitHandle.WaitOne(20000))
+            {
+                ended.Set();
+            }
+            throw new Exception("the request was ended");
+        }, (new RetryFeature(), new Dictionary<string, object?> { ["minDelay"] = 1, ["jitter"] = false }),
+            (new TimeoutFeature(), new Dictionary<string, object?> { ["ms"] = 30 }));
+        var res = h.Op(new FhOpSpec { Op = "load" });
+        Assert.Equal("timeout", Fh.ErrCode(res.Err));
+        Assert.True(ended.Wait(20000), "its signal was never done");
+        Thread.Sleep(200);
+        Assert.Equal(1, asked);
+    }
+
     // An answer no one waits for any more is let go, now or when it lands: one
     // late by the clock, one after the deadline, one after the caller's cancel,
     // each from a transport that does not heed the cancel.
@@ -1001,8 +1026,14 @@ public class FeatureTimeoutBodyTest
             {
                 var stream = conn.GetStream();
                 var head = new StreamReader(stream);
-                while (await head.ReadLineAsync() is { Length: > 0 })
+                var line = await head.ReadLineAsync();
+                while (line is { Length: > 0 })
                 {
+                    line = await head.ReadLineAsync();
+                }
+                if (line == null)
+                {
+                    return;
                 }
                 var (kind, parts, ms) = _answer(Interlocked.Increment(ref Sent));
                 await stream.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 " + kind.Status +

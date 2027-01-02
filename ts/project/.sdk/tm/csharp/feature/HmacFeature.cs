@@ -25,7 +25,7 @@ public class HmacFeature : BaseFeature
     public int Signed;
     public int Refused;
 
-    private static readonly Regex Hex = new("^(?:[0-9a-fA-F]{2})+$", RegexOptions.Compiled);
+    private static readonly Regex Hex = new("^(?:[0-9a-fA-F]{2})+\\z", RegexOptions.Compiled);
 
     public HmacFeature()
     {

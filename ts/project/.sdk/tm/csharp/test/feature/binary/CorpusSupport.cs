@@ -38,11 +38,14 @@ internal abstract class CorpusSupport : CorpusWire
 
     protected abstract List<string> Outcome(Dictionary<string, object?> told, object? got, Dictionary<string, object?>? token);
 
-    // Calls an operation of the entity by its name.
-    protected object? Operate(string op, Dictionary<string, object?> args, Dictionary<string, object?> ctrl) =>
+    // Calls an operation of an entity by its name.
+    internal static object? Operate(ProjectNameEntityBase ent, string op, Dictionary<string, object?> args,
+        Dictionary<string, object?>? ctrl) =>
         typeof(ProjectNameEntityBase).GetMethod(char.ToUpperInvariant(op[0]) + op[1..],
             new[] { typeof(Dictionary<string, object?>), typeof(Dictionary<string, object?>) })!
-            .Invoke(Ent, new object?[] { args, ctrl });
+            .Invoke(ent, new object?[] { args, ctrl });
+
+    internal static bool Featured(string name) => MapOf(Config, "feature").ContainsKey(name);
 
     private void OpenClient(Dictionary<string, object?> how)
     {
@@ -194,7 +197,7 @@ internal abstract class CorpusSupport : CorpusWire
         return plugins.Concat(ListOf(held.GetValueOrDefault("plugin")).Cast<string>())
                 .FirstOrDefault(plugin => !BinaryTest.Has(plugin)) ??
             clients.SelectMany(client => ListOf(client.GetValueOrDefault("feature")).Select(one => (string)Member(one, "name")!))
-                .FirstOrDefault(name => !MapOf(Config, "feature").ContainsKey(name)) ??
+                .FirstOrDefault(name => !Featured(name)) ??
             clients.SelectMany(client => MapOf(client, "options").Keys)
                 .FirstOrDefault(id => SdkOption.OPTION[id]?.Retired != null);
     }

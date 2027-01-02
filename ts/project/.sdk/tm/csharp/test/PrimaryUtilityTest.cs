@@ -734,8 +734,12 @@ public class PrimaryUtilityTest
             var first = (reader.ReadLine() ?? "").Split(' ');
             var path = 1 < first.Length ? first[1] : "";
             var headers = new Dictionary<string, string>();
-            for (var line = reader.ReadLine(); !string.IsNullOrEmpty(line); line = reader.ReadLine())
+            for (var line = reader.ReadLine(); "" != line; line = reader.ReadLine())
             {
+                if (line == null)
+                {
+                    return;
+                }
                 var colon = line.IndexOf(':');
                 if (0 < colon)
                 {
@@ -774,7 +778,7 @@ public class PrimaryUtilityTest
     // and as a value to clean where this SDK binds none.
     private static (Dictionary<string, object?> Res, List<Arrival> Arrived) RedirectFetch(
         string method, string path, string? body = null, string? type = null,
-        Dictionary<string, object?>? options = null)
+        Dictionary<string, object?>? options = null, Dictionary<string, object?>? more = null)
     {
         var arrived = new List<Arrival>();
         using var other = new RedirectOrigin("other", arrived, _ => null);
@@ -787,6 +791,7 @@ public class PrimaryUtilityTest
             "/in303" => "303 X\r\nLocation: /landed",
             "/round" => "302 X\r\nLocation: /round",
             "/open" => "302 X\r\nLocation: /landed",
+            "/kept" => "302 X\r\nLocation: /%7Elanded%2F1?sig=%7e%41",
             _ => null,
         });
 
@@ -815,6 +820,10 @@ public class PrimaryUtilityTest
             ["x-acme-auth"] = "v1 " + RedirectSecret,
             ["x-tenant"] = "acme",
         };
+        foreach (var kv in more ?? new Dictionary<string, object?>())
+        {
+            headers[kv.Key] = kv.Value;
+        }
         var fetchdef = new Dictionary<string, object?> { ["method"] = method, ["headers"] = headers };
         if (body != null)
         {
@@ -840,6 +849,24 @@ public class PrimaryUtilityTest
         Assert.True(!sent.Any(), "another origin was sent " + string.Join(", ", sent));
         Assert.Equal("acme", arrived[1].Headers.GetValueOrDefault("x-tenant"));
         Assert.DoesNotContain(arrived[1].Headers.Values, value => value.Contains(RedirectSecret));
+    }
+
+    // .NET holds these with the content of a request, and one without a body has none.
+    [Fact]
+    public void FetcherSendsEachHeaderOfTheContent()
+    {
+        var more = new Dictionary<string, object?>
+        {
+            ["allow"] = "GET", ["content-disposition"] = "attachment; filename=\"take.wav\"", ["content-encoding"] = "br",
+            ["content-language"] = "en", ["content-location"] = "/take", ["content-md5"] = "1B2M2Y8AsgTpgAmY7PhCfg==",
+            ["content-range"] = "bytes 0-5/9", ["expires"] = "0", ["last-modified"] = "Fri, 01 Jan 2027 00:00:00 GMT",
+        };
+        foreach (var (method, body) in new[] { ("PUT", "BODY-1"), ("POST", null), ("GET", null) })
+        {
+            var (_, arrived) = RedirectFetch(method, "/landed", body, "audio/wav", more: more);
+            var lost = more.Where(kv => !kv.Value!.Equals(arrived[0].Headers.GetValueOrDefault(kv.Key)));
+            Assert.True(!lost.Any(), method + " lost " + string.Join(", ", lost.Select(kv => kv.Key)));
+        }
     }
 
     [Fact]
@@ -911,6 +938,47 @@ public class PrimaryUtilityTest
         Assert.Equal(200, res["status"]);
         Assert.Equal(new[] { "api /open", "api /landed" }, arrived.Select(a => a.At).ToArray());
         Assert.True(began.ElapsedMilliseconds < 10000, "followed after " + began.ElapsedMilliseconds + " ms");
+    }
+
+    [Fact]
+    public void FetcherRedirectGoesToItsUrlAsItIsWritten()
+    {
+        var (_, arrived) = RedirectFetch("GET", "/kept");
+        Assert.Equal(new[] { "api /kept", "api /%7Elanded%2F1?sig=%7e%41" }, arrived.Select(a => a.At).ToArray());
+    }
+
+    // System.Uri unescapes some of it, and refuses the rest.
+    [Fact]
+    public void AUrlIsReadAsABrowserReadsIt()
+    {
+        var from = new Uri("https://api.example.test/v1/assets/a1?x=1");
+        const string Far = "https://files.example.test";
+        foreach (var (text, want) in new[]
+        {
+            ("HTTPS://Files.Example.Test:443/a b/\u00e9\\take?by='\"\u00e9&sig=Ab%2Bc#f g",
+                Far + "/a%20b/%C3%A9/take?by=%27%22%C3%A9&sig=Ab%2Bc"),
+            (Far, Far + "/"), (Far + "?a=1", Far + "/?a=1"), (Far + ":8443/x?", Far + ":8443/x?"),
+            ("http://files.example.test:80/x", "http://files.example.test/x"),
+            ("http://files.example.test:443/x", "http://files.example.test:443/x"),
+            (" \u0001" + Far + "/a\nb\t/c \n", Far + "/ab/c"),
+            (Far + "/a//b/./c/../d/%2E%2e/e/.", Far + "/a//b/e/"),
+            (Far + "/a|b[1]{2}^`?q={\"a\":[1|2]}^`\\", Far + "/a|b[1]%7B2%7D%5E%60?q={%22a%22:[1|2]}^`\\"),
+            (Far + "/%7Ea%2fb%41/100%?d=5%&e=%zz%7e", Far + "/%7Ea%2fb%41/100%?d=5%&e=%zz%7e"),
+            ("//files.example.test/x", Far + "/x"), ("\\\\files.example.test\\x", Far + "/x"),
+            ("/files//1?sig=2", "https://api.example.test/files//1?sig=2"),
+            ("files//1", "https://api.example.test/v1/assets/files//1"),
+            ("../../../files/1", "https://api.example.test/files/1"),
+            ("?sig=2", "https://api.example.test/v1/assets/a1?sig=2"),
+            ("", "https://api.example.test/v1/assets/a1?x=1"), ("mailto:a@b", "mailto:a@b"),
+        })
+        {
+            Assert.Equal(want, SdkUtility.ReadUrl(from, text)?.AbsoluteUri);
+        }
+        foreach (var none in new[] { "https://", "https:/x", "https://h h/x", "https://h:99999/x" })
+        {
+            Assert.True(null == SdkUtility.ReadUrl(from, none), none);
+        }
+        Assert.Null(SdkUtility.ReadUrl(null, "/x"));
     }
 
     [Fact]

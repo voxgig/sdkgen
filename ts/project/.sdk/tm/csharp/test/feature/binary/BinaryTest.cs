@@ -167,7 +167,11 @@ public partial class BinaryTest
             while (true)
             {
                 var b = stream.ReadByte();
-                if (b < 0 || b == '\n')
+                if (b < 0)
+                {
+                    throw new IOException("the client went before its request was whole");
+                }
+                if (b == '\n')
                 {
                     break;
                 }
@@ -333,7 +337,7 @@ public partial class BinaryTest
         }
     }
 
-    private static string Sha(string alg, byte[] body)
+    internal static string Sha(string alg, byte[] body)
     {
         var hash = "sha-512" == alg ? SHA512.HashData(body) : SHA256.HashData(body);
         return alg + "=:" + Convert.ToBase64String(hash) + ":";
@@ -541,10 +545,15 @@ public partial class BinaryTest
             ent.Data(HeldBy(slot));
         }
         ent.Match(match ?? HeldBy(slot));
+        return (ent, SlotOf(ent, slot.Name));
+    }
+
+    internal static IBinaryHandle SlotOf(ProjectNameEntityBase ent, string slot)
+    {
         var binary = ent.GetType().GetMethod("Binary")!;
         var args = 0 == binary.GetParameters().Length ? Array.Empty<object?>()
-            : new object?[] { "" == slot.Name ? null : slot.Name };
-        return (ent, (IBinaryHandle)binary.Invoke(ent, args)!);
+            : new object?[] { "" == slot ? null : slot };
+        return (IBinaryHandle)binary.Invoke(ent, args)!;
     }
 
     internal static Exception Unwrapped(Exception err) =>

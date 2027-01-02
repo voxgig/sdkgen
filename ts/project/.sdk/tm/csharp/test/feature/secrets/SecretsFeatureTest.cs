@@ -2351,8 +2351,12 @@ public class SecretsFeatureTest
             var reader = new StreamReader(stream);
             var first = (reader.ReadLine() ?? "").Split(' ');
             var length = 0;
-            for (var line = reader.ReadLine(); !string.IsNullOrEmpty(line); line = reader.ReadLine())
+            for (var line = reader.ReadLine(); "" != line; line = reader.ReadLine())
             {
+                if (line == null)
+                {
+                    return;
+                }
                 var colon = line.IndexOf(':');
                 if (0 < colon && "content-length" == line.Substring(0, colon).Trim().ToLowerInvariant())
                 {
