@@ -1223,7 +1223,8 @@ private fun sendGivenUp(s: LinkSite) {
   val by = s.plan().on(late)
   givenUpAsItAnswers(s, late)
   refused("request_aborted") { by.put(file(), null, s.ctrl()) }
-  assertEquals(1, s.took().size)
+  // A request of the streams above can be this late.
+  assertEquals(1, s.took().count { whole() == it.sum })
 }
 
 private fun sendEnd(s: LinkSite) {

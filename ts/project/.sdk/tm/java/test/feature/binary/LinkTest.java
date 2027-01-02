@@ -1398,7 +1398,8 @@ public class LinkTest {
     Moves by = s.plan().on(late);
     givenUpAsItAnswers(s, late);
     refused(() -> by.put(file(), null, s.ctrl()), "request_aborted");
-    assertEquals(1, s.took().size());
+    // A request of the streams above can be this late.
+    assertEquals(1, s.took().stream().filter((req) -> whole().equals(req.sum)).count());
   }
 
   private static void sendEnd(LinkSite s) throws Exception {

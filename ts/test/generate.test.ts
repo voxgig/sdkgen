@@ -673,7 +673,7 @@ describe('generate', () => {
         { source: [], slots: ['content'] }, target)
       // The last of them in code, which each language writes in its own way.
       const words = [/Microsoft Graph/, /of Google/, /`tus` 1\.0\.0/, /Resumable Uploads for HTTP/,
-        /binary_session_conflict/, /\bresume\W{1,6}token\b/, /\babort\(.*\btoken\b/i]
+        /binary_session_conflict/, /\bresume\b.{1,10}\btoken\b/, /\babort\(.*\btoken\b/i]
       for (const page of ['README.md', 'REFERENCE.md']) {
         const text = files.find(([path]) => target + '/' + page === path)![1]
         deepStrictEqual(words.filter((word) => word.test(text)), speaks ? words : [], target + ' ' + page)
@@ -716,7 +716,7 @@ describe('generate', () => {
     // Each section of an upload in parts in a reference, by its entity.
     const sections = (out: Record<string, string>, target: string) => Object.fromEntries(
       out[target + '/REFERENCE.md'].split(/^## /m).filter((text) => /^connection, in numbered parts\.$/m.test(text))
-        .map((text) => [text.split(/ ?entity\n/i)[0], text.slice(text.indexOf('### Upload session'))]))
+        .map((text) => [text.split(/ ?entity\n|\n/i)[0], text.slice(text.indexOf('### Upload session'))]))
     const all = ['Batch', 'Bundle', 'Crate', 'Relay', 'Tape']
 
     test('is one in a target that ships its plugin, and an ordinary entity in every other', async () => {

@@ -1089,7 +1089,8 @@ object SdkLinkTestMain {
     val by = s.plan().on(late)
     givenUpAsItAnswers(s, late)
     refused("request_aborted")(by.put(file(), ctrl = s.ctrl()))
-    expect(1, s.took().size)
+    // A request of the streams above can be this late.
+    expect(1, s.took().count(req => whole() == req.sum))
   }
 
   private def sendEnd(s: LinkSite): Unit = {
