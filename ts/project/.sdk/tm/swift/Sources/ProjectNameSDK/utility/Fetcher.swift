@@ -27,6 +27,15 @@ func cookielessConfiguration(bare: Bool = false) -> URLSessionConfiguration {
   return cfg
 }
 
+// What a session calls back on. Without one, Linux does it on the global queue,
+// whose every thread can be held by a caller that waits for the callback.
+private func callbackQueue() -> OperationQueue {
+  let queue = OperationQueue()
+  queue.maxConcurrentOperationCount = 1
+  queue.underlyingQueue = DispatchQueue(label: "sdk.callbacks")
+  return queue
+}
+
 // The delegate of a session that requests share, for its pooled connections:
 // what comes in for a task goes to the exchange that started it. Every 3xx
 // comes back as a response: defaultHttpFetch follows redirects.
@@ -81,7 +90,7 @@ private class SharedDelegate: NSObject, URLSessionDataDelegate {
 
 private let manualRedirectSession = URLSession(
   configuration: cookielessConfiguration(),
-  delegate: SharedDelegate(), delegateQueue: nil)
+  delegate: SharedDelegate(), delegateQueue: callbackQueue())
 
 // The tls option: a SHA-256 pin, bare or colon-paired, and a PEM trusted as
 // the authority. Empty is unset; nil for neither.
@@ -186,7 +195,8 @@ private func sessionFor(_ trust: TlsTrust?) throws -> URLSession {
     return session
   }
   let session = URLSession(
-    configuration: cookielessConfiguration(), delegate: TrustDelegate(trust), delegateQueue: nil)
+    configuration: cookielessConfiguration(), delegate: TrustDelegate(trust),
+    delegateQueue: callbackQueue())
   trustSessions[trust] = session
   return session
 }
@@ -835,7 +845,8 @@ extension Response {
         #endif
       }
       let own = shared ? nil : URLSession(
-        configuration: cookielessConfiguration(bare: bare), delegate: self, delegateQueue: nil)
+        configuration: cookielessConfiguration(bare: bare), delegate: self,
+        delegateQueue: callbackQueue())
       let started = own?.dataTask(with: request)
         ?? (common.delegate as! SharedDelegate).begin(common, request, self)
       lock.lock()

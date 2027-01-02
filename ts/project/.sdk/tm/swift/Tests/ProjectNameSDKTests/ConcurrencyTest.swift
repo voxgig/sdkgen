@@ -42,10 +42,12 @@ final class ConcurrencyTest: XCTestCase {
       left -= 1
     }
 
-    var registering: Bool {
+    var registering: Bool { 0 < remaining }
+
+    var remaining: Int {
       lock.lock()
       defer { lock.unlock() }
-      return 0 < left
+      return left
     }
   }
 
@@ -69,7 +71,9 @@ final class ConcurrencyTest: XCTestCase {
 
   // Runs body on width threads, released once every one is waiting; a
   // thread's error is noted.
-  private static func atOnce(_ outcome: Outcome, _ body: @escaping (Int) throws -> Void) {
+  private static func atOnce(
+    _ outcome: Outcome, _ width: Int = ConcurrencyTest.width, _ body: @escaping (Int) throws -> Void
+  ) {
     let ready = DispatchSemaphore(value: 0)
     let start = DispatchSemaphore(value: 0)
     let done = DispatchGroup()
@@ -558,7 +562,76 @@ final class ConcurrencyTest: XCTestCase {
     return client
   }
 
-  // An attempt the deadline gave up on runs on, on a queue of its own, and
+  // More requests than the global queue has threads.
+  private static let crowd = 64
+
+  // A live client whose requests go out to base, or to fetch where one is given.
+  private static func crowdClient(_ base: String, _ timeout: VMap, _ fetch: SystemFetch? = nil) throws
+    -> ProjectNameSDK
+  {
+    let features = bare()
+    features.entries["retry"] = .map(vm(("active", .bool(false))))
+    features.entries["timeout"] = .map(timeout)
+    return try ProjectNameSDK(SdkRunner.atPath(vm(
+      ("auth", .map(vm(("active", .bool(false))))),
+      ("base", .string(base)),
+      ("allow", .map(vm(("op", .list(VList([.string("direct")])))))),
+      ("feature", .map(features)),
+      ("system", .map(fetch.map { vm(("fetch", .nat($0))) } ?? VMap())))))
+  }
+
+  // Requests answered once all of them are sent: none reaches its limit while
+  // its attempt waits for a thread.
+  func testConcurrentAttemptsAreSentAtOnce() throws {
+    guard let entry = OPTION["feature.timeout.ms"], nil == entry.retired else {
+      throw XCTSkip("this SDK takes no feature.timeout.ms option")
+    }
+    let crowd = ConcurrencyTest.crowd
+    let (sent, every) = (Outcome(registering: crowd), Latch())
+    let client = try ConcurrencyTest.crowdClient("http://concurrency.test/api",
+      vm(("active", .bool(true)), ("ms", .int(5000)))) { url, fetchdef in
+      sent.registered()
+      if !sent.registering {
+        every.open()
+      }
+      every.wait()
+      return ConcurrencyTest.featureFetch("")(url, fetchdef)
+    }
+    let answered = Outcome(registering: crowd)
+    ConcurrencyTest.atOnce(answered, crowd) { n in
+      let res = client.direct(vm(("path", .string("p\(n)"))))
+      if gp(res, "ok") == .bool(true) {
+        answered.registered()
+      }
+    }
+    every.open()
+    print("attempts: \(crowd - answered.remaining) of \(crowd) sent at once")
+    XCTAssertEqual(answered.remaining, 0, "attempts that waited for a thread")
+  }
+
+  // Requests from the global queue by the SDK's own transport: each is
+  // answered, though its callers can hold every thread of that queue.
+  func testConcurrentRequestsFromTheGlobalQueueAreAnswered() throws {
+    let crowd = ConcurrencyTest.crowd
+    let server = OriginListener { _ in (200, nil) }
+    defer { server.stop() }
+    let client = try ConcurrencyTest.crowdClient(
+      "http://127.0.0.1:\(server.port)", vm(("active", .bool(false))))
+    let (answered, done) = (Outcome(registering: crowd), DispatchGroup())
+    for n in 0..<crowd {
+      DispatchQueue.global().async(group: done) {
+        let res = client.direct(vm(("path", .string("p\(n)"))))
+        if gp(res, "ok") == .bool(true) {
+          answered.registered()
+        }
+      }
+    }
+    _ = done.wait(timeout: .now() + 20)
+    print("callbacks: \(crowd - answered.remaining) of \(crowd) calls from the global queue answered")
+    XCTAssertEqual(answered.remaining, 0, "calls without an answer")
+  }
+
+  // An attempt the deadline gave up on runs on, on a thread of its own, and
   // nothing it writes then reaches the caller. What an attempt taken in time
   // wrote does.
   func testConcurrentAbandonedAttemptLeavesItsCallAlone() throws {
