@@ -7,6 +7,7 @@ use File::Basename ();
 use Cwd ();
 use Hash::Util::FieldHash ();
 use Scalar::Util ();
+use Time::Local ();
 
 my $__dir;
 BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
@@ -21,6 +22,8 @@ package ProjectNameUtilities;
 # The data key holding a raw request body. Like `$action`, it can never be a
 # declared argument name.
 our $RAW_BODY = '$body';
+
+my @MONTHS = qw(Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec);
 
 # A body's text as the JSON parser takes it, without a byte-order mark at its
 # start, be the text bytes or characters.
@@ -135,6 +138,32 @@ sub header_integer {
   return safe_digits($text) ? (0 + $text, 0) : (undef, 1);
 }
 
+# Stands for digits that do not fit a safe integer.
+our $UNFIT = 'unfit';
+
+# (HashRef $headers, Str $name) -> Int|Str|undef, $UNFIT for digits that do not fit
+sub stated_integer {
+  my ($number, $unfit) = header_integer(@_);
+  return $unfit ? $UNFIT : $number;
+}
+
+# RFC 9110 Retry-After: delay-seconds or an IMF-fixdate, else undef.
+# (Str $value, Int $now) -> Int|undef
+sub retry_after_ms {
+  my ($value, $now) = @_;
+  (my $s = $value) =~ s/\A[ \t]+|[ \t]+\z//g;
+  return $s * 1000 if $s =~ /\A[0-9]+\z/;
+  my @m = $s =~ /\A(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), ([0-9]{2}) ([A-Z][a-z]{2}) ([0-9]{4}) ([0-9]{2}):([0-9]{2}):([0-9]{2}) GMT\z/;
+  return undef unless @m;
+  my ($month) = grep { $MONTHS[$_] eq $m[1] } 0 .. 11;
+  my ($day, $year, $hour, $min, $sec) = map { 0 + $_ } @m[0, 2, 3, 4, 5];
+  return undef if !defined $month || $day < 1 || $day > 31 || $hour > 23 || $min > 59 || $sec > 60;
+  my $at = eval { Time::Local::timegm($sec > 59 ? 59 : $sec, $min, $hour, $day, $month, $year) };
+  return undef unless defined $at;
+  $at = ($at + ($sec > 59 ? 1 : 0)) * 1000;
+  return $at > $now ? $at - $now : 0;
+}
+
 # Every response type a point declares, in model order.
 # (HashRef|undef $point) -> ArrayRef[Str]
 sub declared_media {
@@ -232,17 +261,6 @@ sub media_headers {
   }
 
   return $headers;
-}
-
-# A string of bytes, a character string (sent as UTF-8), or a filehandle. A
-# filehandle can be read once, so it is read here, before the first attempt,
-# and a retry sends the same bytes again.
-# (ArrayRef $values) -> Any
-sub raw_body {
-  my ($values, $max) = @_;
-  my $body = ref $values eq 'HASH' ? $values->{$RAW_BODY} : undef;
-  my $next = chunk_reader($body);
-  return $next ? read_within($next, $max) : $body;
 }
 
 # A stream as a coderef that answers its next chunk, undef at the end; undef for

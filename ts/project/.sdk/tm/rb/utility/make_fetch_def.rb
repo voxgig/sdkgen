@@ -5,6 +5,7 @@ require_relative 'binary'
 require_relative 'param'
 require_relative 'plain'
 require_relative 'prepare_headers'
+require_relative 'transfer'
 require_relative '../core/result'
 module ProjectNameUtilities
   # @param ctx [ProjectNameContext]
@@ -30,10 +31,10 @@ module ProjectNameUtilities
     ProjectNameUtilities.drop_unused_type(ctx, spec)
 
     fetchdef = { "url" => url, "method" => spec.method, "headers" => spec.headers }
-    fetchdef["transfer"] = ctx.transfer unless ctx.transfer.nil?
+    transfer = ProjectNameUtilities.transfer_of(ctx)
+    fetchdef["transfer"] = transfer unless transfer.nil?
 
     # The core read of a file asks for its bytes as stored.
-    transfer = ctx.transfer
     if transfer.is_a?(Hash) && transfer["direction"] == "read" && !transfer["receive"].respond_to?(:call)
       headers = (spec.headers || {}).reject { |k, _| k.to_s.downcase == "accept-encoding" }
       headers["accept-encoding"] = "identity"

@@ -6,9 +6,11 @@
 -- milliseconds, and as `deadline`, an instant of socket.gettime() that the
 -- SDK's own transport holds every wait to. A `system.fetch` runs to its end:
 -- an attempt that the injectable `now` clock finds past the deadline is a
--- `timeout` error, and its response is let go.
+-- `timeout` error, and its response is let go. The definition's signal is done
+-- past the deadline, which a retry beneath ends at.
 
 local BaseFeature = require("feature.base_feature")
+local Control = require("core.control")
 
 local TimeoutFeature = {}
 TimeoutFeature.__index = TimeoutFeature
@@ -73,6 +75,10 @@ function TimeoutFeature:_with_timeout(ctx, fullurl, fetchdef, inner)
   local gettime = self._gettime
   local until_at = gettime ~= nil and gettime() + ms / 1000 or nil
   def["deadline"] = until_at
+  local signal = fetchdef["signal"]
+  def["signal"] = function()
+    return until_at ~= nil and until_at <= gettime() or Control.cancelled(signal)
+  end
 
   local start = self:_now()
   local res, err = inner(ctx, fullurl, def)

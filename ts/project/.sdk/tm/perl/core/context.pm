@@ -44,6 +44,7 @@ sub new {
   $self->{ctrl} = ProjectNameControl->new();
   my $ctrl_raw = $gcp->($ctxmap, 'ctrl');
   if (Voxgig::Struct::ismap($ctrl_raw)) {
+    $self->{ctrl}{heard} = $ctrl_raw->{$ProjectNameControl::HEARD};
     $self->{ctrl}{throw_err} = $ctrl_raw->{throw} if exists $ctrl_raw->{throw};
     $self->{ctrl}{explain} = $ctrl_raw->{explain} if Voxgig::Struct::ismap($ctrl_raw->{explain});
     $self->{ctrl}{actor} = $ctrl_raw->{actor} if exists $ctrl_raw->{actor};

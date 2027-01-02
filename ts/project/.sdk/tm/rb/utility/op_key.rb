@@ -12,20 +12,41 @@ module ProjectNameUtilities
     action.is_a?(String) && !action.empty? ? action : nil
   end
 
+  # @param ctx [ProjectNameContext]
+  # @return [Hash] the operation's "op" and "action"
+  def self.op_called(ctx)
+    { "op" => op_key_part(ctx&.op&.name) || "_", "action" => op_action(ctx) }
+  end
+
+  # A file that a link moves is filed as its slot's own operation.
+  # @param ctx [ProjectNameContext]
+  # @return [Hash]
+  def self.op_filed(ctx)
+    transfer = ctx.respond_to?(:transfer) ? ctx.transfer : nil
+    filed = transfer.is_a?(Hash) ? transfer["filed"] : nil
+    op = filed.is_a?(Hash) ? op_key_part(filed["op"]) : nil
+    op.nil? ? op_called(ctx) : { "op" => op, "action" => op_key_part(filed["action"]) }
+  end
+
+  # @param ctx [ProjectNameContext]
+  # @return [Array<Hash>]
+  def self.ops_held(ctx)
+    [op_called(ctx), op_filed(ctx)]
+  end
+
   # The keys an operation is looked up and filed by, most specific first:
   # `<entity>.<op>:<action>`, `<entity>.<op>`, `<op>`, `*`.
   # @param ctx [ProjectNameContext]
+  # @param filed [Hash]
   # @return [Array<String>]
-  def self.op_keys(ctx)
-    op = ctx&.op
-    name = op_key_part(op&.name) || "_"
-    entity = op_key_part(op&.entity)
+  def self.op_keys(ctx, filed = op_called(ctx))
+    entity = op_key_part(ctx&.op&.entity)
     if entity.nil? && ctx&.entity.respond_to?(:get_name)
       entity = op_key_part(ctx.entity.get_name)
     end
-    base = "#{entity || '_'}.#{name}"
-    action = op_action(ctx)
-    action.nil? ? [base, name, "*"] : ["#{base}:#{action}", base, name, "*"]
+    op, action = filed.values_at("op", "action")
+    base = "#{entity || '_'}.#{op}"
+    action.nil? ? [base, op, "*"] : ["#{base}:#{action}", base, op, "*"]
   end
 
   # The key a call is filed under where a consumer reads it: the first key,
@@ -34,8 +55,9 @@ module ProjectNameUtilities
   # @param ctx [ProjectNameContext]
   # @return [String]
   def self.op_file_key(ctx)
-    keys = op_keys(ctx)
-    action = op_action(ctx)
+    filed = op_filed(ctx)
+    keys = op_keys(ctx, filed)
+    action = filed["action"]
     return keys[0] if action.nil?
     clean = ctx.utility.respond_to?(:clean) ? ctx.utility.clean : nil
     out = clean.respond_to?(:call) ? clean.call(ctx, { "action" => action }) : nil

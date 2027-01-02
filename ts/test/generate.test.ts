@@ -716,7 +716,7 @@ describe('generate', () => {
     // Each section of an upload in parts in a reference, by its entity.
     const sections = (out: Record<string, string>, target: string) => Object.fromEntries(
       out[target + '/REFERENCE.md'].split(/^## /m).filter((text) => /^connection, in numbered parts\.$/m.test(text))
-        .map((text) => [text.split('Entity\n')[0], text.slice(text.indexOf('### Upload session'))]))
+        .map((text) => [text.split(/ ?entity\n/i)[0], text.slice(text.indexOf('### Upload session'))]))
     const all = ['Batch', 'Bundle', 'Crate', 'Relay', 'Tape']
 
     test('is one in a target that ships its plugin, and an ordinary entity in every other', async () => {
@@ -842,6 +842,40 @@ describe('generate', () => {
     })
 
 
+    // What each of them writes of the bundle, which a record of another entity completes,
+    // where the names of its example would meet.
+    test('in a script language its send() answers that record too, under a name that nothing else has', async () => {
+      const taken = model.replace(/\bfilm\b/g, 'content').replace(/BasicFilmFlow/g, 'BasicContentFlow')
+      for (const [target, file, sends, returns, example] of [
+        ['rb', 'entity/bundle_entity.rb', /# @return \[ContentEntity\]\n +def send\(source,/,
+          '| `send(source, opts = nil, ctrl = nil)` | `ContentEntity` | Sends a source in parts, completes the upload, and ' +
+          'returns the `Content` that the completion answered. ',
+          'bundle = client.Bundle.create({ "film_id" => "film_id", "size" => 4 })\n\nbegin\n  content_ = bundle.send(content)\n' +
+          'rescue DemoError\n  token = bundle.token\n  content_ = client.Bundle.resume(token).send(content)\nend\n' +
+          'puts content_.data_get\n'],
+        ['perl', 'entity/bundle_entity.pm', /returns\n# the Content entity that holds the answer\. [^\n]*\n[^\n]*\nsub send \{/,
+          '| `send($source, $opts, $ctrl)` | `ContentEntity` | Sends a source in parts, completes the upload, and returns ' +
+          'the `Content` that the completion answered. ',
+          "my $bundle = $client->Bundle->create({ 'film_id' => 'film_id', 'size' => 4 });\n\n" +
+          'my $content_ = eval { $bundle->send($content) };\nif ($@) {\n    my $token = $bundle->token;\n' +
+          '    $content_ = $client->Bundle->resume($token)->send($content);\n}\nprint $content_->data_get->{id}, "\\n";\n'],
+        ['lua', 'demo_sdk/entity/bundle_entity.lua',
+          /returns\n-- the Content entity that holds the answer\.\n(?:---@return [^\n]*\n)+function BundleEntity:send\(/,
+          '| `send(source, opts?, ctrl?)` | `ContentEntity, err` | Sends a source in parts, completes the upload, and returns ' +
+          'the `Content` that the completion answered. ',
+          'local bundle = assert(client:Bundle():create({ film_id = "film_id", size = 4 }))\n\n' +
+          'local content_, err = bundle:send(content)\nif err ~= nil then\n  local token = assert(bundle:token())\n' +
+          '  local resumed = assert(client:Bundle():resume(token))\n  content_ = assert(resumed:send(content))\nend\n' +
+          'print(content_:data_get().id)\n'],
+      ] as [string, string, RegExp, string, string][]) {
+        const out = await generate([target], undefined, taken, undefined, features)
+        const { Bundle } = sections(out, target)
+        ok(sends.test(out[target + '/' + file]), target + ':\n' + out[target + '/' + file])
+        ok(Bundle.includes(returns) && Bundle.includes(example), target + ':\n' + Bundle)
+      }
+    })
+
+
     test('is an ordinary entity where the model switches off what takes or completes it, with a warning', async () => {
       const off = (paths: string[]) => paths.map((path) => `\nmain: kit: entity: ${path}: active: false`).join('')
       for (const target of ['ts', 'js']) {
@@ -871,10 +905,10 @@ describe('generate', () => {
       const codecs = Object.entries(await generate([target], undefined, model))
         .filter(([path]) => path.includes('/utility/codec/'))
       return [codecs.some(([path, text]) => /\/(index|__init__)\.\w+$/i.test(path) &&
-        /\bmultipart['"]?(:| =>) *\W*(encode_?multipart|\w*MultipartCodec\b.*encode)/i.test(text)),
-        codecs.some(([path]) => /\/multipart_?codec\./i.test(path))]
+        /\bmultipart['"]?(:| =>?) *\W*(multipart\.)?(encode_?multipart|\w*MultipartCodec\b.*encode)/i.test(text)),
+        codecs.some(([path]) => /\/multipart(_?codec)?\./i.test(path))]
     }
-    for (const target of ['ts', 'js', 'go', 'py', 'php']) {
+    for (const target of ['ts', 'js', 'go', 'py', 'php', 'rb', 'perl', 'lua']) {
       deepStrictEqual([await encodes(target, INDIRECT_MODEL), await encodes(target, formless)],
         [[true, true], [false, false]], target)
     }

@@ -15,7 +15,8 @@ local FINAL = {
   binary_truncated = true, binary_too_large = true, binary_digest_mismatch = true,
   binary_type_unexpected = true, binary_changed = true, binary_range_ignored = true,
   binary_resume_invalid = true, binary_path_refused = true, binary_exists = true,
-  request_aborted = true,
+  request_aborted = true, request_status = true, binary_link_refused = true,
+  binary_link_missing = true, binary_link_expired = true, binary_link_failed = true,
 }
 
 local SHA256 = "^" .. string.rep("[%w%+/]", 43) .. "=$"
@@ -51,23 +52,6 @@ local function continues(env, res, offset, total, etag)
 end
 
 
-local function canonical(value)
-  if type(value) ~= "table" then
-    return type(value) .. ":" .. ascii.text(value)
-  end
-  local keys = {}
-  for k in pairs(value) do
-    keys[#keys + 1] = k
-  end
-  table.sort(keys, function(a, b) return ascii.less(tostring(a), tostring(b)) end)
-  local parts = {}
-  for _, k in ipairs(keys) do
-    parts[#parts + 1] = string.format("%q", tostring(k)) .. "=" .. canonical(value[k])
-  end
-  return "{" .. table.concat(parts, ",") .. "}"
-end
-
-
 local function copy(value)
   if type(value) ~= "table" then
     return value
@@ -91,6 +75,20 @@ local function code_of(err)
 end
 
 
+-- A link signed anew names its file by another query. The token an error
+-- carries holds the masked text of its URL.
+local function same_link(ctx, held, url)
+  if held == nil or url == nil then
+    return held == url
+  end
+  if held == url or held == ctx.utility.clean(ctx, url) then
+    return true
+  end
+  local from, to = type(held) == "string" and xfer.parse_url(held) or nil, xfer.parse_url(url)
+  return from ~= nil and to ~= nil and from.path == to.path and xfer.url_origin(from) == xfer.url_origin(to)
+end
+
+
 -- A token the caller kept, checked against the call that would use it.
 local function check(ctx, token, call)
   if type(token) ~= "table" or token["binary$"] ~= "resume" then
@@ -99,10 +97,11 @@ local function check(ctx, token, call)
   if token.entity ~= call.entity or token.slot ~= call.slot then
     error(invalid(ctx, "it is for another entity or slot"), 0)
   end
-  -- The token an error carries is a cleaned copy, its match too.
-  local match, named = call.match or {}, canonical(token.match or {})
-  if named ~= canonical(match) and named ~= canonical(ctx.utility.clean(ctx, match)) then
+  if not xfer.same_match(ctx, token.match, call.match) then
     error(invalid(ctx, "it is for another record"), 0)
+  end
+  if not same_link(ctx, token.url, call.url) then
+    error(invalid(ctx, "it is for a file at another link"), 0)
   end
   if not strong(token.etag) then
     error(invalid(ctx, "it holds no strong validator"), 0)
@@ -152,6 +151,7 @@ local function receive(feature, env, ctx, response, transfer, expect, out)
   -- A continuation's own digest: of its part, never of the file.
   local part = nil
   local settled = false
+  local owner = transfer.owner or ctx.entity
 
   -- An answer is let go once, whoever asks for it first.
   local gone = setmetatable({}, { __mode = "k" })
@@ -174,15 +174,18 @@ local function receive(feature, env, ctx, response, transfer, expect, out)
       local token = {
         ["binary$"] = "resume", entity = transfer.record.entity, match = copy(transfer.record.match),
         slot = transfer.slot, part = out.part, offset = offset, size = total, etag = etag,
-        sha256 = out.sha256(),
+        sha256 = out.sha256(), url = transfer.record.url,
       }
-      feature:_keep_token(ctx.entity, transfer.slot, token)
+      for _, form in ipairs(token.url ~= nil and xfer.capability_forms(ctx, token.url) or {}) do
+        ctx.utility.clean_add(ctx, form)
+      end
+      feature:_keep_token(owner, transfer.slot, token)
       if type(err) == "table" then
         err.resume = copy(token)
       end
     else
       pcall(out.abort)
-      feature:_drop_token(ctx.entity, transfer.slot, out.part)
+      feature:_drop_token(owner, transfer.slot, out.part)
     end
     error(err, 0)
   end
@@ -226,7 +229,7 @@ local function receive(feature, env, ctx, response, transfer, expect, out)
         total = from.size
         digest = nil
         if expect.coded ~= true then
-          digest = env.offered_digest(env.header_value(res.headers, "repr-digest"))
+          digest = transfer.digest or env.offered_digest(env.header_value(res.headers, "repr-digest"))
         end
         if digest ~= nil and digest.invalid then
           fail(ctx:make_error("binary_digest_mismatch", "The server's " .. digest.algorithm ..
@@ -325,8 +328,18 @@ local function receive(feature, env, ctx, response, transfer, expect, out)
       return e ~= nil and (shorts[e] == true or not FINAL[code_of(e)]) and not aborted()
     end
 
-    -- The rest of the file asked again, from what is verified so far.
+    -- The rest of the file asked again, from what is verified so far: by its
+    -- link where it has one.
     local function again()
+      local range = "bytes=" .. string.format("%d", offset) .. "-" ..
+        (total == nil and "" or string.format("%d", total - 1))
+      if type(transfer.again) == "function" then
+        local aok, answer = pcall(transfer.again, ctx, { range = range, ["if-range"] = etag })
+        if not aok then
+          return nil, answer
+        end
+        return answer, nil
+      end
       local step = type(ctx.spec) == "table" and ctx.spec.step or nil
       local def, derr = ctx.utility.make_fetch_def(ctx)
       if type(ctx.spec) == "table" then
@@ -342,11 +355,12 @@ local function receive(feature, env, ctx, response, transfer, expect, out)
           headers[name] = value
         end
       end
-      headers["range"] = "bytes=" .. string.format("%d", offset) .. "-" ..
-        (total == nil and "" or string.format("%d", total - 1))
+      headers["range"] = range
       headers["if-range"] = etag
       def.headers = headers
-      local fok, got, ferr = pcall(ctx.utility.fetcher, ctx, def.url, def)
+      local fok, got, ferr = pcall(feature._ready, feature, ctx, transfer, def.method, function()
+        return ctx.utility.fetcher(ctx, def.url, def)
+      end)
       if not fok then
         return nil, got
       end
@@ -360,7 +374,7 @@ local function receive(feature, env, ctx, response, transfer, expect, out)
       return got, nil
     end
 
-    local attempt = 1
+    local attempt = 1 + (transfer.attempt or 0)
     transfer.attempt = attempt
     local failure = drain()
     while failure ~= nil do
@@ -369,9 +383,9 @@ local function receive(feature, env, ctx, response, transfer, expect, out)
       end
 
       while true do
-        attempt = attempt + 1
-        transfer.attempt = attempt
+        transfer.attempt = 1 + attempt
         local nxt, nerr = again()
+        attempt = transfer.attempt
         if nxt == nil then
           if attempts <= attempt or (nerr ~= nil and not resumable(nerr)) then
             fail(nerr or failure)
@@ -385,7 +399,7 @@ local function receive(feature, env, ctx, response, transfer, expect, out)
           end
           total = stop
           transfer.total = total
-          local _, refusal = xfer.answered_file(ctx, nxt.headers, opts.identity ~= false)
+          local _, refusal = xfer.answered_file(ctx, nxt.headers, opts.identity ~= false, transfer.media)
           if refusal ~= nil then
             fail(refusal)
           end
@@ -412,7 +426,7 @@ local function receive(feature, env, ctx, response, transfer, expect, out)
           if not wok then
             -- Raised as it is: the unsettled exit lets the answer and the
             -- partial go, and a token naming the partial goes too.
-            feature:_drop_token(ctx.entity, transfer.slot, out.part)
+            feature:_drop_token(owner, transfer.slot, out.part)
             error(werr, 0)
           end
           expect = ex
@@ -455,7 +469,7 @@ local function receive(feature, env, ctx, response, transfer, expect, out)
       pcall(out.abort)
       error(cerr, 0)
     end
-    feature:_drop_token(ctx.entity, transfer.slot, out.part)
+    feature:_drop_token(owner, transfer.slot, out.part)
   end)
 
   if not ok then

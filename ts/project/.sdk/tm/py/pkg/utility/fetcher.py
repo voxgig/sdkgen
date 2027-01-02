@@ -1,7 +1,7 @@
 # ProjectName SDK utility: fetcher
 
 from __future__ import annotations
-from typing import TYPE_CHECKING, Any, Callable, cast
+from typing import TYPE_CHECKING, Any, Callable, Iterator, cast
 import base64
 import http.client
 import io
@@ -30,7 +30,7 @@ from projectname_sdk.core.control import signal_set
 from projectname_sdk.core.error import ProjectNameError
 from projectname_sdk.utility.result_body import event_answer, max_buffer
 from projectname_sdk.utility.transfer import (
-    cancel_body, check_empty, hop_refusal, redirect_refused, register_capability, resend_body,
+    PIECE, cancel_body, check_empty, hop_refusal, redirect_refused, register_capability, resend_body,
     timed_transfer, transfer_of, watch_signal)
 
 if TYPE_CHECKING:
@@ -563,6 +563,28 @@ class _TimedReads(io.RawIOBase):
         super().close()
 
 
+# What a server said before it closed on a request it had not read whole, as one
+# that refuses a file does. It has arrived by then, so none is waited for, and
+# no failure of this look replaces why the sending failed.
+def _early_answer(conn: http.client.HTTPConnection) -> http.client.HTTPResponse | None:
+    try:
+        if not _dropped(conn):
+            return None
+        conn.sock.settimeout(1)
+        return conn.getresponse()
+    except Exception:
+        return None
+
+
+# What a file transfer holds in memory, in pieces: the clock is told of each,
+# and a socket's limit is that of one.
+def _pieces(data: bytes, moved: Callable[[], None]) -> Iterator[memoryview]:
+    whole = memoryview(data)
+    for at in range(0, len(whole), PIECE):
+        moved()
+        yield whole[at:at + PIECE]
+
+
 # One request and its response, read whole, on a pooled connection; an answer
 # `unread` names keeps its body unread. A timeout is seconds, or a pair: the
 # connect's, then each read's. Both are cut to what is left until a deadline.
@@ -570,8 +592,11 @@ def _exchange(method: str, url: str, data: Any, headers: dict[str, Any], proxy: 
               timeout: Any, trust: tuple[bytes | None, str] | None = None,
               unread: Callable[[http.client.HTTPResponse], bool] | None = None,
               bound: int | None = None,
-              until: float | None = None) -> tuple[http.client.HTTPResponse, bytes | _StreamBody]:
+              until: float | None = None,
+              moved: Callable[[], None] | None = None,
+              ) -> tuple[http.client.HTTPResponse, bytes | _StreamBody]:
     connect_t, read_t = timeout if isinstance(timeout, tuple) else (timeout, timeout)
+    told = moved if isinstance(data, bytes) and data else None
 
     def within(limit: Any) -> Any:
         return limit if until is None else _time_left(until)
@@ -585,6 +610,8 @@ def _exchange(method: str, url: str, data: Any, headers: dict[str, Any], proxy: 
     key = (parts.scheme, parts.hostname, parts.port, proxy, trust)
     target = (parts.path or "/") + ("?" + parts.query if parts.query else "")
     sent = dict(headers)
+    if told is not None and not any("content-length" == name.lower() for name in sent):
+        sent["Content-Length"] = str(len(data))
     if proxy is not None and "https" != parts.scheme:
         via = urlsplit(proxy if "://" in proxy else "http://" + proxy)
         target = parts.scheme + "://" + parts.netloc.rsplit("@", 1)[-1] + target
@@ -606,9 +633,16 @@ def _exchange(method: str, url: str, data: Any, headers: dict[str, Any], proxy: 
                 except TimeoutError as e:
                     raise _ConnectTimeout(str(e) or "connect timed out") from e
             conn.sock.settimeout(within(read_t))
-            conn.request(method, target, body=data, headers=sent)
             sock = conn.sock
-            resp = conn.getresponse()
+            early = None
+            try:
+                conn.request(method, target, body=data if told is None else _pieces(data, told),
+                             headers=sent)
+            except (ConnectionError, ssl.SSLEOFError):
+                early = _early_answer(conn)
+                if early is None:
+                    raise
+            resp = early or conn.getresponse()
             if unread is not None and unread(resp):
                 return resp, _StreamBody(resp, conn, sock)
             if bound is not None and 400 <= resp.status:
@@ -625,7 +659,7 @@ def _exchange(method: str, url: str, data: Any, headers: dict[str, Any], proxy: 
         except BaseException:
             conn.close()
             raise
-        if resp.will_close:
+        if early is not None or resp.will_close:
             conn.close()
         else:
             _checkin(key, conn)
@@ -760,6 +794,7 @@ def _default_http_fetch(fullurl: str, fetchdef: dict[str, Any],
     if timeout is None and isinstance(fetchdef.get("limits"), tuple):
         timeout = fetchdef["limits"]
     until = fetchdef.get("deadline")
+    moved = fetchdef["timed"] if callable(fetchdef.get("timed")) else None
 
     pin, ca, untrusted = _tls_trust(ctx)
     if ctx is not None and untrusted is not None:
@@ -790,7 +825,7 @@ def _default_http_fetch(fullurl: str, fetchdef: dict[str, Any],
                 trust_holds(ctx, url, first or fullurl, fetchdef) else None
             proxy = _proxy_for(url, fetchdef, trust is None)
             resp, raw = _exchange(method, url, data, headers, proxy, timeout, trust, unread, bound,
-                                  until)
+                                  until, moved)
             resp_headers = _headers_of(resp)
             location = resp_headers.get("location")
             if not follow or resp.status not in _REDIRECT_STATUS or not location:
@@ -836,7 +871,7 @@ def _default_http_fetch(fullurl: str, fetchdef: dict[str, Any],
         if isinstance(raw, _StreamBody):
             raw.close()
         # The limits of a timed transfer read the kind of a timeout from it.
-        if fetchdef.get("timed") is True and "Timeout" in type(e).__name__:
+        if fetchdef.get("timed") is not None and "Timeout" in type(e).__name__:
             return None, e
         return None, str(e) or e.__class__.__name__
 
@@ -1025,7 +1060,8 @@ def fetcher_util(ctx: ProjectNameContext, fullurl: str,
     if transfer_of(ctx, fetchdef) is None:
         out: tuple[dict[str, Any] | None, Any] = send(ctx, fetchdef)
         return out
-    return watch_signal(fetchdef.get("signal"), *timed_transfer(ctx, fetchdef, send))
+    return watch_signal(fetchdef.get("signal"),
+                        *timed_transfer(ctx, fetchdef, send, tells=sys_fetch is None))
 
 
 # The one way to send a request to another origin: bare, with the headers

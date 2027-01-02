@@ -747,6 +747,21 @@ if (has_feature('timeout')) {
     ok($h->op->{ok}, 'timeout inactive does not wrap');
   }
 
+  if (has_feature('retry')) {
+    require Time::HiRes;
+    my $asked = 0;
+    # As HTTP::Tiny does, it answers the alarm's die as an error of its own.
+    my $server = sub {
+      $asked++;
+      my $end = Time::HiRes::time() + 5;
+      eval { Time::HiRes::sleep(0.005) while Time::HiRes::time() < $end && !$_[2]{signal}->(); 1 };
+      return (undef, 'the request was ended');
+    };
+    my $h = harness([fspec('retry', 'minDelay' => 1), fspec('timeout', 'ms' => 30)], server => $server);
+    is($h->op->{error}{code}, 'timeout', 'timeout: a call that a retry goes on with has its deadline');
+    is($asked, 1, 'timeout: a deadline ends the retry beneath it');
+  }
+
   {
     require Time::HiRes;
     my $clock = HarnessClock->new;
@@ -888,11 +903,12 @@ if (has_feature('timeout')) {
       ok($took < 4, "$says a call in a callback leaves the limit around it: $took seconds for 0.3");
     }
 
-    # A refresh of the secrets feature may outlive the limit of its call.
+    # A refresh of the secrets feature may outlive the limit of its call. One that the
+    # alarm ends is given long, since a busy machine can ring late.
     for my $dies (0, 1) {
       local $SIG{ALRM} = sub { $rang++; die "theirs\n" if $dies };
       $rang = 0;
-      my $ends = Time::HiRes::time() + 0.3;
+      my $ends = Time::HiRes::time() + ($dies ? 5 : 1);
       my $refresh = sub { while (0 < (my $wait = $ends - Time::HiRes::time())) { select(undef, undef, undef, $wait) } };
       Time::HiRes::alarm(0.15);
       my $timely = eval {
@@ -1052,6 +1068,15 @@ if (has_feature('cache')) {
     $h->op('path' => '/w');
     is(scalar @$calls, 2, 'cache does not cache a non-2xx');
     is($h->track('_cache')->{bypass}, 2, 'cache tracked 2 bypasses');
+  }
+  {
+    my ($server) = recording_server(sub {
+      return (make_response(202, { 'n' => $_[0] }, 2 == $_[0] ? {} : { 'Retry-After' => '1' }), undef);
+    });
+    my $h = harness([fspec('cache')], server => $server);
+    is_deeply([map { $h->op('path' => '/w')->{data}{n} } 1 .. 3], [1, 2, 2],
+      'cache: an answer that says to ask again is not stored');
+    is_deeply($h->track('_cache'), { 'hit' => 1, 'miss' => 1, 'bypass' => 1 }, 'cache counted one of each');
   }
 
   my $written = sub { Voxgig::Struct::jsonify($_[0], { 'indent' => 0 }) };

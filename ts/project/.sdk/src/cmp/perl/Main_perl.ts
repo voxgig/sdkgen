@@ -7,6 +7,7 @@ import {
   inactiveFeatureExcludes,
   pluginExcludes,
   codecExcludes,
+  linkedSlotOptions,
   targetFeatures,
   TEST_CONTROL_EXCLUDE,
   TargetLicense,
@@ -65,7 +66,7 @@ const Main = cmp(async function Main(props: any) {
     from: 'tm/' + target.name,
     exclude: [LICENSE_EXCLUDE, /src\//, TEST_CONTROL_EXCLUDE,
       ...inactiveFeatureExcludes(props.ctx$, target), ...pluginExcludes(model),
-      ...codecExcludes(model)],
+      ...codecExcludes(model, linkedSlotOptions(model, target))],
     replace: {
       ...props.ctx$.stdrep,
     }

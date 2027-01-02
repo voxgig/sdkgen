@@ -1,6 +1,7 @@
 -- ProjectName SDK utility: transfer
 
 local vs = require("utility.struct.struct")
+local Control = require("core.control")
 local media = require("utility.media")
 local optionmod = require("utility.option")
 local ascii = require("utility.ascii")
@@ -16,6 +17,7 @@ local LOOPBACK = { ["127.0.0.1"] = true, ["[::1]"] = true, ["::1"] = true, local
 
 -- The shortest text in a URL's query that is taken for a secret by its length.
 local SECRET_LENGTH = 16
+local STATED_LENGTH = 8
 
 local MEDIA_TYPE = { application = true, audio = true, font = true, image = true, message = true,
   model = true, multipart = true, text = true, video = true }
@@ -27,7 +29,8 @@ local LIMITS = setmetatable({}, { __mode = "k" })
 
 
 -- The transfer record a request carries: the fetch definition's mark, else
--- the call's own.
+-- the call's own. A call by a link also sends the request that asks for the
+-- link, which carries none: its record is the leg's, while one is on its way.
 ---@param ctx ProjectNameContext?
 ---@param fetchdef table?
 ---@return table?
@@ -35,13 +38,25 @@ function M.transfer_of(ctx, fetchdef)
   if type(fetchdef) == "table" and type(fetchdef["transfer"]) == "table" then
     return fetchdef["transfer"]
   end
-  if type(ctx) == "table" then
-    if type(ctx.transfer) == "table" then
-      return ctx.transfer
-    end
-    if type(ctx.ctrl) == "table" and type(ctx.ctrl.transfer) == "table" then
-      return ctx.ctrl.transfer
-    end
+  local own = M.call_transfer(ctx)
+  if own ~= nil and own.via == "link" and not own.leg then
+    return nil
+  end
+  return own
+end
+
+
+---@param ctx ProjectNameContext?
+---@return table?
+function M.call_transfer(ctx)
+  if type(ctx) ~= "table" then
+    return nil
+  end
+  if type(ctx.transfer) == "table" then
+    return ctx.transfer
+  end
+  if type(ctx.ctrl) == "table" and type(ctx.ctrl.transfer) == "table" then
+    return ctx.ctrl.transfer
   end
   return nil
 end
@@ -197,24 +212,28 @@ end
 
 
 -- What a file answer must be before a byte of it is taken: uncoded where
--- `identity` holds, and of a type the operation declares. Its essence, else
+-- `identity` holds, and of a type the operation, or its link, declares. A link
+-- that takes any type takes a file whose server states none. Its essence, else
 -- nil and the error.
 ---@param ctx ProjectNameContext
 ---@param headers table?
 ---@param identity boolean
+---@param linked string?
 ---@return string?
 ---@return ProjectNameError?
-function M.answered_file(ctx, headers, identity)
+function M.answered_file(ctx, headers, identity, linked)
   local coding = M.content_coding(headers)
   if coding ~= "" and identity then
     return nil, ctx:make_error("binary_type_unexpected", "The server answered a file compressed " ..
       "(content-encoding " .. coding .. "), which a file transfer never decodes.")
   end
   local mtype = M.essence(media.header_value(headers, "content-type"))
-  if not M.declared_type(ctx.point, mtype) then
+  local point = linked ~= nil and { response = { media = linked } } or ctx.point
+  if linked ~= "*/*" and not M.declared_type(point, mtype) then
     return nil, ctx:make_error("binary_type_unexpected", "The server answered " ..
-      (mtype == "" and "no media type" or mtype) .. " where the operation declares " ..
-      M.essence(vs.getpath(ctx.point, "response.media")) .. ".")
+      (mtype == "" and "no media type" or mtype) .. " where the " ..
+      (linked ~= nil and "link" or "operation") .. " declares " ..
+      M.essence(vs.getpath(point, "response.media")) .. ".")
   end
   return mtype, nil
 end
@@ -274,22 +293,24 @@ end
 ---@param ctx ProjectNameContext
 ---@return table?
 function M.moved(ctx)
-  local transfer = M.transfer_of(ctx)
-  if type(transfer) ~= "table" then
+  local transfer = M.call_transfer(ctx)
+  if transfer == nil then
     return nil
   end
+  local moved = { slot = tostring(transfer.slot or ""), direction = tostring(transfer.direction or ""),
+    via = transfer.via == "link" and "link" or nil }
   -- A stream handed to the caller is read after the record: it has no count.
   if transfer.streamed == true then
-    return { slot = tostring(transfer.slot or ""), direction = tostring(transfer.direction or ""),
-      streamed = true }
+    moved.streamed = true
+    return moved
   end
   local bytes = transfer.count
   if type(bytes) ~= "number" then
     local body = transfer.direction == "read" and transfer.bytes or (ctx.spec and ctx.spec.body)
     bytes = type(body) == "string" and #body or 0
   end
-  return { slot = tostring(transfer.slot or ""), direction = tostring(transfer.direction or ""),
-    bytes = bytes }
+  moved.bytes = bytes
+  return moved
 end
 
 
@@ -365,10 +386,10 @@ end
 
 -- By its name, or as text too long for a word. A signed URL states plain values
 -- too, such as `host` and `3600`, which a mask would hide wherever they occur.
-local function secret_value(ctx, name, value)
+local function secret_value(ctx, name, value, length)
   local secret = ctx.utility.clean_secret
   return type(secret) == "function" and secret(ctx, name, "") == true
-    or (SECRET_LENGTH <= (utf8.len(value) or #value) and not string.find(value, "[ \t-\r]")
+    or ((length or SECRET_LENGTH) <= (utf8.len(value) or #value) and not string.find(value, "[ \t-\r]")
       and not MEDIA_TYPE[string.match(value, "^(%l+)/")])
 end
 
@@ -414,6 +435,34 @@ function M.register_capability(ctx, u)
 end
 
 
+-- What a link states as a header or a form field is a secret of its call too,
+-- but for a media type, a short word, or a number whose name does not say so.
+---@param ctx ProjectNameContext
+---@param stated table?
+function M.register_stated(ctx, stated)
+  local add = type(ctx) == "table" and type(ctx.utility) == "table" and ctx.utility.clean_add_call or nil
+  if type(add) ~= "function" then
+    return
+  end
+  for name, given in pairs(type(stated) == "table" and stated or {}) do
+    local value = ascii.text(given)
+    local held = {}
+    for part in string.gmatch(value, "[^ \t-\r]+") do
+      local number = string.match(part, "^%d+$") or string.match(part, "^%d+%.%d+$")
+      if secret_value(ctx, name, part, number and math.huge or STATED_LENGTH) then
+        held[#held + 1] = part
+      end
+    end
+    if 0 < #held then
+      add(ctx, value)
+      for _, part in ipairs(held) do
+        add(ctx, part)
+      end
+    end
+  end
+end
+
+
 -- A Location an answer gives on another origin than the request's names a
 -- resource there, such as an upload session: a capability from the moment
 -- the answer arrives.
@@ -442,6 +491,53 @@ function M.cancel_body(res)
 end
 
 
+---@param ctx ProjectNameContext
+---@param u table
+---@return boolean
+function M.host_listed(ctx, u)
+  for _, h in ipairs(M.hosts(ctx)) do
+    if h == u.hostname or h == u.host then
+      return true
+    end
+  end
+  return false
+end
+
+
+-- Why a file transfer may not go from one URL to another by its scheme, each
+-- given as parse_url reads it.
+---@param from table?
+---@param to table?
+---@return string?
+local function scheme_refusal(from, to)
+  if to == nil or (to.scheme ~= "http" and to.scheme ~= "https") then
+    return "it leaves http and https"
+  end
+  if from ~= nil and from.scheme == "https" and to.scheme == "http" then
+    return "it leaves https for http"
+  end
+  return nil
+end
+
+
+-- Why a file transfer may not reach a URL on another origin.
+---@param ctx ProjectNameContext
+---@param from table?
+---@param to table
+---@return string?
+local function host_refusal(ctx, from, to)
+  local listed = M.host_listed(ctx, to)
+  if not listed and 0 < #M.hosts(ctx) then
+    return "its host is not one the binary feature's hosts option names"
+  end
+  if to.scheme == "http" and not listed
+      and not (from ~= nil and LOOPBACK[from.hostname] and LOOPBACK[to.hostname]) then
+    return "another origin is reached only over https"
+  end
+  return nil
+end
+
+
 -- Why a file transfer may not take a redirect hop, or nil.
 ---@param ctx ProjectNameContext
 ---@param transfer table?
@@ -451,32 +547,68 @@ end
 ---@return string?
 function M.hop_refusal(ctx, transfer, fetchdef, fromurl, tourl)
   local from, to = M.parse_url(fromurl), M.parse_url(tourl)
-  if to == nil or (to.scheme ~= "http" and to.scheme ~= "https") then
-    return "it leaves http and https"
+  local scheme = scheme_refusal(from, to)
+  if scheme ~= nil or url_origin(from) == url_origin(to) then
+    return scheme
   end
-  if from.scheme == "https" and to.scheme == "http" then
-    return "it leaves https for http"
-  end
-  if url_origin(from) == url_origin(to) then
-    return nil
-  end
-  local hosts = M.hosts(ctx)
-  local listed = false
-  for _, h in ipairs(hosts) do
-    if h == to.hostname or h == to.host then
-      listed = true
-    end
-  end
-  if M.is_upload(transfer, fetchdef) and not listed then
+  if M.is_upload(transfer, fetchdef) and not M.host_listed(ctx, to) then
     return "an upload never follows a redirect to another origin"
   end
-  if #hosts > 0 and not listed then
-    return "its host is not one the binary feature's hosts option names"
+  return host_refusal(ctx, from, to)
+end
+
+
+-- Why a file transfer may not go to the URL a link states, or nil. `fromurl` is
+-- the request that answered the link, where its URL can be read. An upload may
+-- go to another origin: the API's own answer names it.
+---@param ctx ProjectNameContext
+---@param fromurl string?
+---@param tourl string
+---@return string?
+function M.link_refusal(ctx, fromurl, tourl)
+  local from, to = fromurl ~= nil and M.parse_url(fromurl) or nil, M.parse_url(tourl)
+  local scheme = scheme_refusal(from, to)
+  if scheme ~= nil then
+    return scheme
   end
-  if to.scheme == "http" and not listed and not (LOOPBACK[from.hostname] and LOOPBACK[to.hostname]) then
-    return "another origin is reached only over https"
+  if string.find(string.match(tourl, "^[^:]*://([^/?#]*)@") or "", "[^:]") then
+    return "it holds a user name or a password"
   end
-  return nil
+  if from ~= nil and url_origin(from) == url_origin(to) then
+    return nil
+  end
+  return host_refusal(ctx, from, to)
+end
+
+
+-- Matches compare by the text of each value: a number may since read as text.
+local function equal(a, b)
+  if type(a) ~= "table" or type(b) ~= "table" then
+    return type(a) ~= "table" and type(b) ~= "table" and ascii.text(a) == ascii.text(b)
+  end
+  for k, v in pairs(a) do
+    if not equal(v, b[k]) then
+      return false
+    end
+  end
+  for k in pairs(b) do
+    if a[k] == nil then
+      return false
+    end
+  end
+  return true
+end
+
+
+-- Whether a token's match is the call's. The token that an error carries is a
+-- cleaned copy, its match too.
+---@param ctx ProjectNameContext
+---@param held any
+---@param match table?
+---@return boolean
+function M.same_match(ctx, held, match)
+  held, match = held or {}, match or {}
+  return equal(held, match) or equal(held, ctx.utility.clean(ctx, match))
 end
 
 
@@ -546,7 +678,7 @@ function M.body_spent(ctx, res, err, again)
     or ("status " .. tostring(res and res["status"]))
   local spent = ctx:make_error("binary_source_spent", "The request failed (" .. why ..
     ") and is not " .. again .. ": its body is a stream, which cannot be sent again.")
-  spent.cause = err or res
+  if type(spent.cause) == "function" then spent:cause(err or res) else spent.cause = err or res end
   return spent
 end
 
@@ -648,18 +780,44 @@ function M.held_create(create, until_at)
 end
 
 
+-- A source whose every chunk moves the transfer on that it is sent for.
+---@param source function
+---@param limits table?
+---@return function
+function M.moving(source, limits)
+  if limits == nil then
+    return source
+  end
+  return function(...)
+    local chunk, err = source(...)
+    if limits.moved then
+      limits.moved()
+    else
+      limits.phase = "idle"
+    end
+    return chunk, err
+  end
+end
+
+
 -- A socket under a transfer's limits: the connect limit until the first byte
 -- moves either way (a request body chunk pulled or a response byte read),
 -- then the idle limit on every read and write. luasocket bounds each socket
 -- call, so the limits are socket timeouts; the phase a timeout falls in is
--- kept on the limits for the error.
----@param create fun(): any, any
+-- kept on the limits for the error. A connection and its handshake, which
+-- `create` is given the time for, have the connect limit between them.
+---@param create fun(left?: fun(): number, string): any, any
 ---@param limits table
 ---@return fun(): any, any
 function M.timed_create(create, limits)
   local seconds = function(ms) return ms > 0 and ms / 1000 or nil end
+  local gettime = require("socket").gettime
   return function()
-    local sock, err = create()
+    local until_at = limits.connect > 0 and gettime() + limits.connect / 1000 or nil
+    local left = until_at and function()
+      return math.max(until_at - gettime(), 0) + STEP, "t"
+    end or nil
+    local sock, err = create(left)
     if sock == nil then
       return nil, err
     end
@@ -679,8 +837,20 @@ function M.timed_create(create, limits)
       return 1
     end
     proxy.connect = function(_, host, port)
-      sock:settimeout(seconds(limits.connect))
-      return sock:connect(host, port)
+      if left then
+        sock:settimeout(left())
+      end
+      local ok, made, why = pcall(sock.connect, sock, host, port)
+      if ok and made then
+        sock:settimeout(nil, "t")
+        sock:settimeout(seconds(limits.connect))
+      elseif until_at ~= nil and until_at <= gettime() then
+        limits.expired = limits.expired or "connect"
+      end
+      if not ok then
+        error(made, 0)
+      end
+      return made, why
     end
     proxy.receive = function(_, ...)
       local data, rerr, partial = sock:receive(...)
@@ -718,26 +888,20 @@ function M.timed_transfer(ctx, fetchdef, send)
     return send(fetchdef)
   end
   local limits = { connect = connect, idle = idle, phase = "connect" }
-  local tick = function(source)
-    return function(...)
-      local chunk, err = source(...)
-      if limits.moved then
-        limits.moved()
-      else
-        limits.phase = "idle"
-      end
-      return chunk, err
-    end
-  end
   local def = {}
   for k, v in pairs(fetchdef) do
     def[k] = v
   end
   if type(fetchdef["body"]) == "function" then
-    def["body"] = tick(fetchdef["body"])
+    def["body"] = M.moving(fetchdef["body"], limits)
   end
   if type(fetchdef["reopen"]) == "function" then
-    def["reopen"] = function() return tick(fetchdef["reopen"]()) end
+    def["reopen"] = function() return M.moving(fetchdef["reopen"](), limits) end
+  end
+  -- A retry beneath ends with the limit.
+  local signal = fetchdef["signal"]
+  def["signal"] = function()
+    return limits.expired ~= nil or Control.cancelled(signal)
   end
   LIMITS[def] = limits
 

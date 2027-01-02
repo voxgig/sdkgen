@@ -114,8 +114,9 @@ module ProjectNameBinary
   end
 end
 
-# A client's source constructors. Those beyond bytes belong to a plugin of
-# the binary feature, reached through the client while it is active.
+# A client's source constructors, the file at a link, and the end of an upload
+# session. Those beyond bytes belong to a plugin of the binary feature,
+# reached through the client while it is active.
 class ProjectNameBinaryMaker
   # @param client [Object]
   # @return [void]
@@ -142,6 +143,23 @@ class ProjectNameBinaryMaker
   # @return [ProjectNameBinarySourceBase]
   def path(path, opts = {})
     make("fs plugin", "path", path, opts)
+  end
+
+  # A file at a URL the caller holds, moved as a slot handle moves an entity's.
+  # @param url [String]
+  # @param opts [Hash] "method", "headers", "type", "digest", "expires", and
+  #   "session", the kind of upload session that the URL opens
+  # @return [Object]
+  def link(url, opts = {})
+    make("indirect plugin", "link", url, opts)
+  end
+
+  # Ends the upload session that a slot's token names, with what it holds.
+  # @param token [Hash]
+  # @param ctrl [Hash]
+  # @return [nil]
+  def abort(token, ctrl = {})
+    make("indirect plugin", "abort", token, ctrl)
   end
 
   # @return [String]
@@ -244,7 +262,8 @@ class ProjectNameBodyPlan
 end
 
 # One attempt's request body, read as the transport sends it: the IO a
-# Net::HTTP body_stream reads, one part at a time, counted into the transfer.
+# Net::HTTP body_stream reads, one part at a time. Counts the bytes of its
+# sources into the transfer, not those of a form around them.
 class ProjectNameBodyReader
   # @param plan [ProjectNameBodyPlan]
   # @param ctx [ProjectNameContext]
@@ -329,7 +348,7 @@ class ProjectNameBodyReader
       if part.is_a?(ProjectNameBinarySourceBase)
         @reader = part.open(@ctx)
       elsif 0 < part.bytesize
-        return count(part.b)
+        return part.b
       end
     end
   rescue StandardError => e
@@ -415,6 +434,15 @@ module ProjectNameUtilities
   # @return [Boolean]
   def self.source?(value)
     value.is_a?(ProjectNameBinarySourceBase)
+  end
+
+  # What a write was handed, as a source; nil for what is none, such as a bare
+  # stream.
+  # @param value [Object]
+  # @return [ProjectNameBinarySourceBase, nil]
+  def self.as_source(value)
+    return value if source?(value)
+    value.is_a?(String) ? ProjectNameBinary.bytes(value) : nil
   end
 
   # A caller's cancellation, checked between chunks.

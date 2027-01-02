@@ -9,6 +9,10 @@ module ProjectNameUtilities
   # a declared argument name.
   RAW_BODY = "$body"
 
+  MONTHS = %w[Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec].freeze
+
+  IMF_FIXDATE = /\A(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{2}) ([A-Z][a-z]{2}) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT\z/
+
   # A body's text as the JSON parser takes it, without a byte-order mark at
   # its start.
   # @param text [String]
@@ -87,6 +91,22 @@ module ProjectNameUtilities
     return "" unless headers.is_a?(Hash)
     pair = headers.find { |key, _| key.to_s.downcase == name }
     pair ? pair[1].to_s : ""
+  end
+
+  # RFC 9110 Retry-After: delay-seconds or an IMF-fixdate, else nil.
+  # @param value [String]
+  # @param now [Integer]
+  # @return [Integer, nil]
+  def self.retry_after_ms(value, now)
+    s = value.gsub(/\A[ \t]+|[ \t]+\z/, "")
+    return s.to_i * 1000 if s.match?(/\A[0-9]+\z/)
+    m = IMF_FIXDATE.match(s)
+    return nil if m.nil? || !MONTHS.include?(m[2])
+    day, year, hour, min, sec = [1, 3, 4, 5, 6].map { |i| m[i].to_i }
+    return nil if day < 1 || day > 31 || hour > 23 || min > 59 || sec > 60
+    at = Time.utc(year, MONTHS.index(m[2]) + 1, day, hour, min, [sec, 59].min).to_i * 1000
+    at += 1000 if sec == 60
+    [0, at - now].max
   end
 
   # A server's event stream: text, and no record. A 204 or a 304 has no body.

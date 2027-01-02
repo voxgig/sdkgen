@@ -5,6 +5,10 @@ use warnings;
 
 package ProjectNameControl;
 
+# A control's own member, a hash that takes what its call was answered: a key
+# that no caller writes.
+our $HEARD = "\0heard";
+
 sub new {
   my ($class, $opts) = @_;
   $opts = {} unless defined $opts && ref($opts) eq 'HASH';
@@ -26,7 +30,17 @@ sub new {
     accept    => $opts->{accept},
     # Headers for this call alone, over the client's headers option.
     headers   => $opts->{headers},
+    heard     => undef,
   }, $class;
+}
+
+# What a call failed with, for its features and for what started it.
+# (HashRef $ctrl, Any $err) -> undef
+sub failed {
+  my ($ctrl, $err) = @_;
+  $ctrl->{err} = $err;
+  $ctrl->{heard}{err} = $err if $ctrl->{heard};
+  return;
 }
 
 1;

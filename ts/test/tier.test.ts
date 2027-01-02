@@ -280,7 +280,7 @@ describe('codec tier', () => {
   }
 
   test('the targets that move a file by a link', () => {
-    deepStrictEqual(Object.keys(BINARY_FEATURE.plugin[INDIRECT_PLUGIN].def).sort(), ['go', 'js', 'php', 'py', 'ts'])
+    deepStrictEqual(Object.keys(BINARY_FEATURE.plugin[INDIRECT_PLUGIN].def).sort(), ['go', 'js', 'lua', 'perl', 'php', 'py', 'rb', 'ts'])
   })
 
   for (const t of SDK_TARGETS) {
@@ -320,7 +320,7 @@ describe('codec tier', () => {
       const files = walk(Path.join(TM, t))
       const named = LINK_SESSION_PLUGINS.filter((name) => null != BINARY_FEATURE.plugin[name].def[t])
       deepStrictEqual(shippedPlugins(files, LINK_SESSION_PLUGINS), named)
-      const lines = files.filter((f) => f.split('/').includes('binary') && f.startsWith('test/'))
+      const lines = files.filter((f) => f.split('/').includes('binary') && /^t(est)?\//.test(f))
         .map((f) => readFileSync(Path.join(TM, t, f), 'utf8')).filter((text) => text.includes('linked sessions'))
       strictEqual(lines.length, 0 < named.length ? 1 : 0, t + ': the suite of sessions at a link')
     })
@@ -337,7 +337,7 @@ describe('codec tier', () => {
       const files = walk(Path.join(TM, t))
       const named = null != BINARY_FEATURE.plugin[PARTS_PLUGIN].def[t]
       deepStrictEqual(shippedPlugins(files, [PARTS_PLUGIN]), named ? [PARTS_PLUGIN] : [])
-      const suites = files.filter((f) => f.split('/').includes('binary') && f.startsWith('test/'))
+      const suites = files.filter((f) => f.split('/').includes('binary') && /^t(est)?\//.test(f))
         .map((f) => readFileSync(Path.join(TM, t, f), 'utf8')).filter((text) => text.includes('uploads in parts'))
       strictEqual(suites.length, named ? 1 : 0, t + ': the suite of uploads in parts')
     })

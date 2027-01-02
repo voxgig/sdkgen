@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, each, camelify, names,
   File, Content, Folder, Fragment, Line, FeatureHook, Slot,
-  entityClassName, entityCollection, entitySlots, entitySession,
+  entityClassName, entityCollection, entitySlots, linkedSlotOptions, entitySession,
 } from '@voxgig/sdkgen'
 
 import {
@@ -32,13 +32,14 @@ const Entity = cmp(function Entity(props: any) {
   names(entrep, entity.Name, 'EntityName')
 
   // The entity's binary slots, by name; '' is its own bytes, reached with no name.
-  const slots = entitySlots(entity)
-  const session = entitySession(entity)
-  const slotDefs = Object.fromEntries(slots.map((slot: any) => [slot.name, {
-    action: slot.action,
-    ...(null == slot.read ? {} : { read: slot.read }),
-    ...(null == slot.write ? {} : { write: slot.write }),
-  }]))
+  const slotOptions = linkedSlotOptions(model, target)
+  const slots = entitySlots(entity, slotOptions)
+  const session = entitySession(entity, slotOptions)
+  // The class of the record that completes an upload in parts, which send() answers.
+  const answers = null != session && 'complete' in session ? session.complete : undefined
+  const sentCls = null == answers?.entity ? cls :
+    entityClassName({ name: answers.entity, Name: answers.accessor }, entityColl)
+  const slotDefs = Object.fromEntries(slots.map(({ name, ...def }: any) => [name, def]))
   const named = slots.map((slot: any) => slot.name).filter((name: string) => '' !== name)
   const param = 0 === named.length ? '' : named.length < slots.length ? '(slot = nil)' : '(slot)'
   const slotDoc = 0 === named.length ? '' :
@@ -91,7 +92,8 @@ ${slotDoc}    # @return [${model.const.Name}BinaryHandle]
       ${model.const.Name}BinaryHandle.new(self, BINARY_SLOTS${'' === param ? '' : ', slot'})
     end`,
 
-          '# #SessionDriver': null == session ? '' : sessionDriver(entity, session, cls),
+          '# #SessionDriver': null == session ? '' :
+            sessionDriver(entity, session, cls, sentCls),
 
           ...opfrags,
         }
@@ -103,13 +105,17 @@ ${slotDoc}    # @return [${model.const.Name}BinaryHandle]
 
 
 
-function sessionDriver(entity: any, session: any, cls: string): string {
-  return `BINARY_SESSION = ${rbHash(session, '    ')}.freeze
+function sessionDriver(entity: any, session: any, cls: string, sentCls: string): string {
+  const parts = 'parts' === session.dialect
+  return `BINARY_SESSION = ${rbHash(parts ? { dialect: session.dialect } : session, '    ')}.freeze
 
-    # An upload session: send() moves a whole source through the entity's own
-    # operations, from the offset the server holds. It takes the name of
+    ${parts ?
+`# An upload in parts: send() moves a whole source in numbered parts, each by an
+    # operation of the API, and then completes the upload. It takes the name of` :
+`# An upload session: send() moves a whole source through the entity's own
+    # operations, from the offset the server holds. It takes the name of`}
     # Object#send, which a Symbol still reaches, as do public_send and __send__.
-    # @return [${cls}]
+    # @return [${sentCls}]
     def send(source, *rest, &block)
       return super if source.is_a?(Symbol)
       opts, ctrl = rest
@@ -141,6 +147,9 @@ function sessionDriver(entity: any, session: any, cls: string): string {
 function rbHash(value: any, indent: string): string {
   if ('object' !== typeof value || null == value) {
     return JSON.stringify(value)
+  }
+  if (Array.isArray(value)) {
+    return '[' + value.map((item) => rbHash(item, indent)).join(', ') + ']'
   }
   const keys = Object.keys(value)
   if (0 === keys.length) {

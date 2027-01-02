@@ -51,24 +51,60 @@ sub _http_client {
     return bless $handle, 'ProjectNameHTTPHandle';
   }
 
+  # A bare request carries the headers it states, and none that HTTP::Tiny adds
+  # of its own: a signature may cover each one that is sent. HTTP::Tiny dies of a
+  # stated host: each request goes under that of its URL.
+  sub _prepare_headers_and_cb {
+    my ($self, $request, $args, @more) = @_;
+    my %stated = %{ $args->{headers} || {} };
+    delete @stated{ grep { 'host' eq lc } keys %stated };
+    $args = { %$args, headers => \%stated };
+    my $done = $self->SUPER::_prepare_headers_and_cb($request, $args, @more);
+    $request->{cb} = _told(\$args->{content}, $ProjectNameHTTPHandle::MOVED)
+      if $request->{cb} && !ref $args->{content} && $ProjectNameHTTPHandle::MOVED;
+    return $done unless $ProjectNameHTTPHandle::BARE;
+    delete @{ $request->{headers} }{qw(user-agent content-type)};
+    $request->{headers}{lc $_} = $args->{headers}{$_} for keys %{ $args->{headers} || {} };
+    return $done;
+  }
+
+  # A transfer's body held in memory, in pieces: its clock is told of each.
+  sub _told {
+    my ($content, $moved) = @_;
+    my $at = 0;
+    return sub {
+      $moved->();
+      my $piece = $at < length $$content ? substr($$content, $at, $ProjectNameUtilities::PIECE) : '';
+      $at += length $piece;
+      return $piece;
+    };
+  }
+
   # HTTP::Tiny tries once more by itself where a connection broke, as the start
-  # of its error says. A body already asked for is part read: it goes once.
+  # of its error says. A body already asked for is part read, and a request that
+  # was answered has arrived: either goes once.
   sub _request {
     my ($self, $method, $url, $args) = @_;
     my $body = $args->{content};
-    return $self->SUPER::_request($method, $url, $args) unless ref $body eq 'CODE';
-    my $asked;
-    local $args->{content} = sub { $asked = 1; return $body->(@_) };
+    local $ProjectNameHTTPHandle::ONCE;
+    local $args->{content} = sub { $ProjectNameHTTPHandle::ONCE = 1; return $body->(@_) }
+      if ref $body eq 'CODE';
     my $response;
     return $response if eval { $response = $self->SUPER::_request($method, $url, $args); 1 };
     my $err = $@;
-    die ref $err || !$asked ? $err : "The connection failed: $err";
+    die ref $err || !$ProjectNameHTTPHandle::ONCE ? $err : "The connection failed: $err";
   }
 
   package ProjectNameHTTPHandle;
   our @ISA = ('HTTP::Tiny::Handle');
   # The rule of the request that runs: the most bytes to read of an answer.
   our $MOST;
+  # Whether the request that runs is bare.
+  our $BARE;
+  # What to call as each piece of the request that runs goes.
+  our $MOVED;
+  # Whether the request that runs is not to go again by itself.
+  our $ONCE;
   # The deadline of the request that runs, an instant of Time::HiRes::time().
   our $UNTIL;
   # A wait lasts this much longer than what is left of the deadline, so that
@@ -91,6 +127,32 @@ sub _http_client {
       $timeout = _until(defined $timeout && 0 <= $timeout ? $timeout : undef);
     }
     return $self->SUPER::_do_timeout($type, $timeout);
+  }
+
+  # A server can answer and close before it has read all of a request, as where it
+  # refuses a file: why the sending ended is kept, and stands where no answer comes.
+  sub write {
+    my $self = shift;
+    my $sent = eval { $self->SUPER::write(@_) };
+    return $sent if defined $sent;
+    $self->{broke} = $@ if $@ =~ /\A(?:Socket closed|Could not write)/;
+    die $@;
+  }
+
+  sub write_request {
+    my ($self, $request) = @_;
+    delete $self->{broke};
+    eval { $self->SUPER::write_request($request); 1 } or defined $self->{broke} or die $@;
+    return;
+  }
+
+  sub read_response_header {
+    my ($self) = @_;
+    return $self->SUPER::read_response_header unless defined $self->{broke};
+    my $response = eval { $self->SUPER::read_response_header } or die $self->{broke};
+    $ONCE = 1;
+    $response->{headers}{connection} = 'close';
+    return $response;
   }
 
   # Answers whether the connection stands at the body's end, and can be kept.
@@ -231,6 +293,15 @@ sub carries_file {
   return ref $ctx && ref $ctx->{sources} eq 'HASH' && %{ $ctx->{sources} } ? 1 : 0;
 }
 
+# Whether a request's body is a file, its operation's or one written by a link.
+# (ProjectNameContext $ctx, HashRef $fetchdef) -> Bool
+sub sends_file {
+  my ($ctx, $fetchdef) = @_;
+  return 1 if carries_file($ctx);
+  my $transfer = transfer_of($ctx, $fetchdef);
+  return defined $fetchdef->{body} && $transfer && 'write' eq ($transfer->{direction} // '') ? 1 : 0;
+}
+
 # A transfer, or a request whose body was built from a binary source.
 # (ProjectNameContext $ctx, HashRef $fetchdef) -> Bool
 sub governed {
@@ -315,6 +386,7 @@ sub follow_redirects {
   my ($ctx, $fetch, $fullurl, $fetchdef) = @_;
   my $url = $fullurl;
   my $def = { %$fetchdef, redirect => 'manual' };
+  my $link = link_of($ctx, $fetchdef);
   my $left = 0;
   for (my $hops = 0; ; $hops++) {
     my ($res, $err) = $fetch->($url, $def);
@@ -349,11 +421,11 @@ sub follow_redirects {
       : ('POST' eq $method && 307 != $status && 308 != $status);
     my $cross = origin_of($next) ne origin_of($url);
     # A credential crosses origins only between two of the API's own.
-    my $leaves = $cross && !(api_origin($ctx, $url) && api_origin($ctx, $next));
+    my $leaves = $cross && !(api_origin($ctx, $url, $link) && api_origin($ctx, $next, $link));
     my $body = $toget ? undef : $def->{body};
 
     return $unfollowed->('it would send the request again without its file')
-      if $toget && 303 != $status && carries_file($ctx);
+      if $toget && 303 != $status && sends_file($ctx, $def);
 
     # A file transfer, or a body that carries a file, decides each hop for itself.
     my $transfer = transfer_of($ctx, $def)
@@ -440,7 +512,11 @@ sub _send_once {
   }
   # The transport contract's request reader: HTTP::Tiny reads it as it sends.
   elsif (ref $body eq 'CODE') {
-    $opts->{content} = $body;
+    my $signal = $fetchdef->{signal};
+    $opts->{content} = sub {
+      die "request aborted\n" if ProjectNameHelpers::cancelled($signal);
+      return $body->();
+    };
   }
   # HTTP::Tiny states the length of a POST or a PUT without a body alone.
   elsif (!defined $body && 'PATCH' eq uc $method) {
@@ -449,8 +525,9 @@ sub _send_once {
 
   # Stated, as HTTP::Tiny before 0.083 verifies no certificate unasked.
   my %new_args = (max_redirect => 0, verify_SSL => 1);
-  # Both keys: HTTP::Tiny lets the environment override its generic proxy.
-  $new_args{http_proxy} = $new_args{https_proxy} = "$fetchdef->{proxy}"
+  # Both keys, and no host left out: HTTP::Tiny lets the environment override its
+  # generic proxy, and name hosts that a request asked by this one would pass by.
+  @new_args{qw(http_proxy https_proxy no_proxy)} = (("$fetchdef->{proxy}") x 2, '')
     if defined $fetchdef->{proxy} && !ref $fetchdef->{proxy}
       && length $fetchdef->{proxy};
   # A bound in milliseconds, for a caller beneath the timeout feature.
@@ -460,8 +537,8 @@ sub _send_once {
 
   $new_args{SSL_options} = _tls_options($trust) if $trust;
 
-  my $transfer = $fetchdef->{transfer};
-  my $download = ref $transfer eq 'HASH' && 'read' eq ($transfer->{direction} // '');
+  my $transfer = ref $fetchdef->{transfer} eq 'HASH' ? $fetchdef->{transfer} : {};
+  my $download = 'read' eq ($transfer->{direction} // '');
   # A transfer's limits where no alarm holds them: a download waits for its
   # headers within connect, an upload's every socket wait is within idle.
   my $limits = ref $fetchdef->{limits} eq 'HASH' ? $fetchdef->{limits} : {};
@@ -469,8 +546,16 @@ sub _send_once {
   $new_args{timeout} = $bound / 1000 if defined $bound && $bound > 0;
 
   my $tiny = _http_client(%new_args);
-  return _stream_once($tiny, $method, $fullurl, $opts, $fetchdef->{signal}, $limits->{idle})
-    if $download && $tiny->can('_open_handle') && $tiny->can('_prepare_headers_and_cb');
+  local $ProjectNameHTTPHandle::BARE = is_bare($fetchdef);
+  my ($moved, $signal) = @{$fetchdef}{qw(moved signal)};
+  local $ProjectNameHTTPHandle::MOVED = $moved && sub {
+    die "request aborted\n" if ProjectNameHelpers::cancelled($signal);
+    return $moved->();
+  };
+  # A file sent to a link is answered as a stream too: little of its answer is read.
+  return _stream_once($tiny, $method, $fullurl, $opts, $fetchdef->{signal}, $limits->{idle}, !$download)
+    if ($download || 'link' eq ($transfer->{via} // ''))
+      && $tiny->can('_open_handle') && $tiny->can('_prepare_headers_and_cb');
 
   # A request that got no answer fails the operation.
   my $res = eval {
@@ -648,12 +733,11 @@ sub _body_chunks {
 
 # A file transfer's download, read as it is taken: the transport contract's
 # response `stream`, a coderef answering the next chunk and undef at the end,
-# with the headers known before the first byte. HTTP::Tiny's public request
-# reads a whole body before it returns, so this drives its connection
-# methods itself, as its own `request` does, and reads one socket read at a
-# time. `cancel` closes the connection.
+# with the headers known before the first byte. HTTP::Tiny's public request reads
+# a whole body before it returns, so this drives its connection methods itself.
+# `cancel` closes the connection. `$plain` takes a content coding off.
 sub _stream_once {
-  my ($tiny, $method, $url, $args, $signal, $idle) = @_;
+  my ($tiny, $method, $url, $args, $signal, $idle, $plain) = @_;
   my ($handle, $res);
   my $sent = eval {
     my ($scheme, $host, $port, $path_query, $auth) = $tiny->_split_url($url);
@@ -681,6 +765,13 @@ sub _stream_once {
   my $headers = _joined_headers($res->{headers});
   my $done = 'HEAD' eq $method || $res->{status} =~ /^[23]04$/ ? 1 : 0;
   my $next = _body_chunks($handle, $headers, $signal, sub { $handle->close });
+  # A file is handed on as it comes, and what a refusal says is no file.
+  $plain ||= 400 <= $res->{status};
+  if ($plain && ($headers->{'content-encoding'} // '') =~ /\A\s*(gzip|x-gzip|deflate)\s*\z/i) {
+    delete $headers->{'content-encoding'};
+    my ($coded, $decode) = ($next, _decoder(lc $1));
+    $next = sub { my $chunk = $coded->(); my $text = $decode->($chunk); defined $chunk ? $text : undef };
+  }
 
   return ({
     'status' => int($res->{status} || 0),
@@ -762,7 +853,7 @@ $REGISTRY{fetcher} = sub {
     my $follows = $governed && (!defined $def->{redirect} || 'follow' eq $def->{redirect});
     return $follows ? follow_redirects($ctx, $base, $fullurl, $def) : $base->($fullurl, $def);
   };
-  return defined transfer_of($ctx, $fetchdef) ? timed_transfer($ctx, $fetchdef, $send)
+  return defined transfer_of($ctx, $fetchdef) ? timed_transfer($ctx, $fetchdef, $send, !defined $sys_fetch)
     : $send->($fetchdef);
 };
 
@@ -784,19 +875,21 @@ sub bare_request {
   my $method = defined $spec->{method} && !ref $spec->{method} ? uc "$spec->{method}" : '';
   my $fetchdef = { method => ('' eq $method ? 'GET' : $method), headers => \%headers,
     credentials => 'omit' };
-  for my $key (qw(body signal transfer)) {
+  for my $key (qw(body signal transfer reopen)) {
     $fetchdef->{$key} = $spec->{$key} if defined $spec->{$key};
   }
   my $record = mark_bare($fullurl, $fetchdef)->{bare};
-  my $calls = $ctx->{out}{bare} = Voxgig::Struct::islist($ctx->{out}{bare}) ? $ctx->{out}{bare} : [];
-  push @$calls, $record;
-  my @out;
-  my $sent = eval { @out = $ctx->{utility}{fetcher}->($ctx, $fullurl, $fetchdef); 1 };
+  my $out = $ctx->{out};
+  $out->{bare} = [(Voxgig::Struct::islist($out->{bare}) ? @{ $out->{bare} } : ()), $record];
+  # What bare_of asks once this has returned: the last request to each URL.
+  $out->{bared} = [(grep { $_->{url} ne "$fullurl" }
+    Voxgig::Struct::islist($out->{bared}) ? @{ $out->{bared} } : ()), $record];
+  my @got;
+  my $sent = eval { @got = $ctx->{utility}{fetcher}->($ctx, $fullurl, $fetchdef); 1 };
   my $died = $@;
-  my ($at) = grep { $calls->[$_] == $record } 0 .. $#$calls;
-  splice @$calls, $at, 1 if defined $at;
+  $out->{bare} = [grep { $_ != $record } @{ $out->{bare} }];
   die $died unless $sent;
-  return @out;
+  return @got;
 }
 
 # The whole value, and the token after a scheme word.

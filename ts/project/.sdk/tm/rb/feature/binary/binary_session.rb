@@ -1,25 +1,42 @@
 # ProjectName SDK binary feature: upload sessions
 #
-# send() is a loop over the entity's own operations, reading the offset and
-# appending from it in chunks, each one run of the pipeline; the dialect's
-# plugin, read from the feature's plugin table, says what goes on the wire.
+# send() is a loop that reads the offset and appends from it in chunks,
+# whichever way the session is reached; the dialect's plugin, read from the
+# feature's plugin table, says what goes on the wire.
 require 'digest'
 require 'json'
 require 'uri'
+require_relative '../../core/control'
 require_relative '../../utility/binary'
 require_relative '../../utility/media'
+require_relative '../../utility/option'
 require_relative '../../utility/transfer'
 require_relative '../../utility/origin'
+require_relative '../../utility/plain'
+require_relative '../../utility/prepare_headers'
 
 module ProjectNameBinarySession
-  PLUGIN = { "tus" => "session-tus", "ietf" => "session-rufh" }.freeze
+  PLUGIN = {
+    "tus" => "session-tus", "ietf" => "session-rufh",
+    "graph" => "session-graph", "google" => "session-google",
+  }.freeze
+  # An upload in parts is reached by its entity's operations alone, and never at a link.
+  PARTS = "parts"
+  PARTS_PLUGIN = "session-parts"
   CHUNK = 8388608
   ATTEMPTS = 5
-  PROGRESS_INTERVAL = 0.1
   TOKEN = "session"
   # The least a server may hold an append to while more than that is left.
   APPEND_FLOOR = 1024
   DIGEST = %r{\A[A-Za-z0-9+/]{43}=\z}
+  # The refusals that say how long to wait before another request.
+  WAITED = [429, 503].freeze
+  # The SDK's own refusals, which another request would meet again.
+  REFUSAL = /\A(binary|cost|fetch|hmac|spec|url)_/.freeze
+  # Begins the path of a value that stands in a header of the answer.
+  HEADER = "header:"
+  # What a control says of its own call alone.
+  OWN_CTRL = %w[accept explain progress].freeze
   # What the SDK knows of one session is kept on its entity instance, as the
   # feature's slot records are: it goes when the instance does.
   STATE = :@_binary_session
@@ -37,15 +54,23 @@ module ProjectNameBinarySession
     opts.key?(key) ? opts[key] : opts[key.to_sym]
   end
 
-  def self.gone(ctx, status)
+  # The HTTP status that an error states, -1 for none.
+  def self.status_of(err)
+    err.respond_to?(:status) ? err.status.to_i : -1
+  end
+
+  # `sent` says that the file's last bytes went to the session before.
+  def self.gone(ctx, status, sent)
     err = ctx.make_error("binary_session_expired", "The upload session is gone (HTTP #{status}): " \
-      "it expired or was abandoned; open a new one.")
+      "it expired or was abandoned; open a new one." + (sent ? " The last bytes of the file had " \
+      "been sent to it, so the file may have arrived." : ""))
     err.status = status
     err
   end
 
   def self.unfit(ctx)
-    conflict(ctx, "answered an offset or a length that does not fit a safe integer")
+    conflict(ctx, "answered no offset that can be read, or an offset or a length that does not fit " \
+      "a safe integer")
   end
 
   def self.conflict(ctx, why)
@@ -77,13 +102,55 @@ module ProjectNameBinarySession
     hosts.include?(host) || hosts.include?("#{host}:#{uri.port}")
   end
 
+  def self.header_map(headers)
+    (headers.is_a?(Hash) ? headers : {}).to_h { |name, value| [name.to_s.downcase, value.to_s] }
+  end
+
+  # The value at a path of an answer: in its record, or among its headers.
+  def self.value_at(path, record, headers)
+    return nil if !path.is_a?(String) || path.empty?
+    if path.start_with?(HEADER)
+      value = ProjectNameUtilities.header_value(headers, path.delete_prefix(HEADER).downcase)
+      return value.empty? ? nil : value
+    end
+    path.split(".", -1).reduce(record) { |at, name| member(at, name) }
+  end
+
+  def self.member(at, name)
+    return at[name.to_i] if at.is_a?(Array) && name.match?(/\A\d+\z/)
+    at.is_a?(Hash) ? opt(at, name) : nil
+  end
+
+  def self.key_header(ctx)
+    named = ProjectNameUtilities.feature_option(ctx, "idempotency", "header").to_s
+    named.empty? ? "Idempotency-Key" : named
+  end
+
+  # What the caller's control says to a call that the SDK makes for another one:
+  # all but what is that one's own, such as its idempotency key.
+  def self.inner_ctrl(ctx, ctrl)
+    passed = (ctrl.is_a?(Hash) ? ctrl : {}).reject { |name, _| ProjectNameControl::HEARD.equal?(name) }
+    passed = ProjectNameUtilities.text_keys(passed).reject { |name, _| OWN_CTRL.include?(name) }
+    unless passed["headers"].nil?
+      passed["headers"] = (ProjectNameUtilities.name_map(passed["headers"]) || {}).dup
+      ProjectNameUtilities.drop_headers(passed["headers"], [key_header(ctx).downcase])
+    end
+    passed
+  end
+
+  # An instance with an entity's record and match, which a call changes in its place.
+  def self.copy_of(entity)
+    copy = entity.make
+    %i[@_data @_match].each do |held|
+      copy.instance_variable_set(held, ProjectNameStruct.clone(entity.instance_variable_get(held)))
+    end
+    copy
+  end
+
   # The record a session transfer's answer leaves for the driver.
   def self.answer(transfer, headers)
     session = transfer.is_a?(Hash) ? transfer["session"] : nil
-    return unless session.is_a?(Hash)
-    out = {}
-    (headers.is_a?(Hash) ? headers : {}).each { |k, v| out[k.to_s.downcase] = v.to_s }
-    session["answer"] = out
+    session["answer"] = header_map(headers) if session.is_a?(Hash)
   end
 end
 
@@ -108,6 +175,11 @@ class ProjectNameBinarySessionPrefix
   # The digest moves to a stated offset; false when the bytes up to it
   # cannot be read again.
   def settle(ctx, cursor, offset)
+    if offset == @at
+      @run = @base.dup
+      @run_at = offset
+      return true
+    end
     if offset != @run_at
       return false unless cursor.replayable
       from = offset < @at ? 0 : @at
@@ -137,11 +209,16 @@ end
 # be read again opens there afresh; a stream is read once, by every slice in
 # turn, and is spent the moment a slice it fed fails.
 class ProjectNameBinarySessionCursor
+  # Each of `taps` takes every byte once and in order, however often it is read.
   attr_reader :source
-  attr_accessor :prefix, :failed
+  attr_accessor :prefix, :failed, :taps
 
   def initialize(source)
     @source = source
+    @taps = []
+    @tapped = 0
+    @held = nil
+    @held_at = 0
     @reader = nil
     @pending = nil
     @at = 0
@@ -154,7 +231,31 @@ class ProjectNameBinarySessionCursor
   end
 
   def slice(start, length)
-    ProjectNameBinarySessionSlice.new(self, start, length, @source.type)
+    ProjectNameBinarySessionSlice.new(self, start, length, { "name" => @source.name, "type" => @source.type })
+  end
+
+  # The bytes of one append, which are kept until those of another are asked for.
+  def hold(ctx, start, length)
+    if !@held.nil? && start == @held_at && length == @held.bytesize
+      @prefix&.feed(start, @held)
+      return @held
+    end
+    @held = nil
+    bytes = String.new(capacity: length, encoding: Encoding::BINARY)
+    read(ctx, start, length).each { |chunk| bytes << chunk } if 0 < length
+    @held_at = start
+    @held = bytes
+  end
+
+  # Whether an append from this offset can be made again.
+  def again?(at)
+    replayable || (!@held.nil? && [@held_at, @held_at + @held.bytesize].include?(at))
+  end
+
+  # The digest of the bytes before an offset, for as long as one can be kept.
+  def settled(ctx, at)
+    @prefix = nil unless !@prefix.nil? && @prefix.settle(ctx, self, at)
+    @prefix&.digest
   end
 
   # No append reads a source that declares no bytes: what it gives is seen
@@ -172,7 +273,7 @@ class ProjectNameBinarySessionCursor
         if 0 < left
           @source.open_at(ctx, start).each do |chunk|
             part = chunk.bytesize > left ? chunk.byteslice(0, left) : chunk
-            @prefix&.feed(start + length - left, part)
+            feed(start + length - left, part)
             left -= part.bytesize
             out << part
             break if left <= 0
@@ -199,7 +300,7 @@ class ProjectNameBinarySessionCursor
             chunk = chunk.byteslice(0, left)
           end
           left -= chunk.bytesize
-          @prefix&.feed(@at, chunk)
+          feed(@at, chunk)
           @at += chunk.bytesize
           out << chunk
         end
@@ -219,13 +320,24 @@ class ProjectNameBinarySessionCursor
   rescue StandardError
     nil
   end
+
+  private
+
+  def feed(at, chunk)
+    @prefix&.feed(at, chunk)
+    finish = at + chunk.bytesize
+    return unless at <= @tapped && @tapped < finish
+    fresh = chunk.byteslice((@tapped - at)..)
+    @taps.each { |tap| tap.update(fresh) }
+    @tapped = finish
+  end
 end
 
 # One append's share of a source. It has no release of its own, so the end
 # of one append's body never lets the caller's stream go.
 class ProjectNameBinarySessionSlice < ProjectNameBinarySourceBase
-  def initialize(cursor, start, length, type)
-    super({ "type" => type })
+  def initialize(cursor, start, length, opts)
+    super(opts)
     @cursor = cursor
     @start = start
     @length = length
@@ -248,8 +360,108 @@ class ProjectNameBinarySessionSlice < ProjectNameBinarySourceBase
   end
 end
 
-# An upload session's driver: send(), token() and resume() of a session
-# entity, over the entity's own operations.
+# How the loop reaches a session. `offset` answers { offset, size, limit,
+# complete, own }: the offset is `own` where the SDK counted it, which says
+# nothing of a lost answer. `append` answers { offset, complete, err, after }: a
+# refusal, and the time that the refusal asks to wait.
+class ProjectNameBinarySessionWay
+  # The context and the call that the loop runs for, and whether the dialect
+  # says when an upload is complete.
+  attr_reader :ctx, :call_name, :signals
+
+  # Each append but the last is a multiple of `grain`, and none is over `most`.
+  def grain
+    1
+  end
+
+  def most
+    nil
+  end
+
+  # False where the dialect has no empty append.
+  def empty
+    true
+  end
+
+  # The size of each append but the last, where the way has a say in it.
+  def cut(_size, _chunk)
+    nil
+  end
+
+  # Told of each offset that the loop goes on from.
+  def keep(_state); end
+end
+
+# A session reached by its entity's own operations, each request one run of the
+# pipeline; the dialect's plugin says what goes on the wire.
+class ProjectNameBinaryEntityWay < ProjectNameBinarySessionWay
+  S = ProjectNameBinarySession
+  UNFIT = ProjectNameUtilities::UNFIT
+
+  def initialize(feature, entity, sdef, dialect, ctrl = nil)
+    super()
+    @feature = feature
+    @entity = entity
+    @def = sdef
+    @dialect = dialect
+    @ctrl = ctrl
+    @ctx = entity.get_client.get_root_ctx
+    @call_name = "send()"
+    @signals = dialect.key?("complete_of")
+  end
+
+  def offset
+    transfer = transfer("offset", @dialect["offset_headers"].call)
+    @entity.public_send(@def["offset"], {}, passed(transfer))
+    answer = transfer["session"]["answer"] || {}
+    record = @entity.data_get || {}
+    told = @dialect["offset_of"].call(answer)
+    stated = @dialect["size_of"].call(answer)
+    raise S.unfit(@ctx) if UNFIT == told || UNFIT == stated
+    {
+      "offset" => told.nil? ? whole(record["offset"]) || 0 : told,
+      "size" => stated.nil? ? whole(record["size"]) : stated,
+      "limit" => @dialect["limit_of"]&.call(answer),
+      "complete" => @dialect["complete_of"]&.call(answer),
+    }
+  end
+
+  def append(cursor, offset, length, final)
+    transfer = transfer("append", @dialect["append_headers"].call(offset, length, final))
+    transfer["total"] = length
+    err = nil
+    begin
+      @entity.public_send(@def["append"], { ProjectNameUtilities::RAW_BODY => cursor.slice(offset, length) },
+        passed(transfer))
+    rescue StandardError => e
+      err = e
+    end
+    answer = transfer["session"]["answer"] || {}
+    {
+      "offset" => @dialect["offset_of"].call(answer), "complete" => @dialect["complete_of"]&.call(answer),
+      "err" => err, "after" => answer["retry-after"],
+    }
+  end
+
+  private
+
+  def whole(n)
+    S.whole?(n) ? n : nil
+  end
+
+  def passed(transfer)
+    (@ctrl.is_a?(Hash) ? @ctrl : {}).merge("progress" => nil, "transfer" => transfer)
+  end
+
+  def transfer(phase, headers)
+    transfer = @feature._session_transfer
+    transfer["session"] = { "dialect" => @dialect["dialect"], "phase" => phase, "headers" => headers }
+    transfer
+  end
+end
+
+# An upload session's driver: send() is a loop that reads the offset and
+# appends from it in chunks, whichever way the session is reached.
 class ProjectNameBinarySessions
   S = ProjectNameBinarySession
 
@@ -258,7 +470,7 @@ class ProjectNameBinarySessions
   end
 
   def state(entity)
-    entity.instance_variable_get(S::STATE) || entity.instance_variable_set(S::STATE, {})
+    entity.instance_variable_get(S::STATE) || keep(entity, {})
   end
 
   def driver(entity, sdef)
@@ -269,27 +481,32 @@ class ProjectNameBinarySessions
     }
   end
 
-  # A create of a session entity says where the session is.
+  # A call that is one of a loop's says what it was answered, and a create of a
+  # session entity where the session is.
   def done(ctx)
-    entity = ctx.entity
     result = ctx.result
-    return unless ctx.op&.name == "create" && entity.respond_to?(:_binary_session, true) &&
-      !result.nil? && result.ok == true
-    state = state(entity)
-    from = URI.parse(ctx.spec&.url.to_s)
-    state["origin"] = ProjectNameUtilities.transfer_origin(from)
-    location = ProjectNameUtilities.header_value(result.headers, "location")
-    return if location.empty?
-    at = from.merge(location)
-    state["location"] = at.to_s
-    # The session keeps this URL, so its mask outlives the call that met it.
-    capability(ctx, { "url" => at.to_s }) if ProjectNameUtilities.transfer_origin(at) != state["origin"]
-  rescue URI::Error, ArgumentError
-    nil
+    ctx.ctrl.heard&.merge!({
+      "sent" => !ctx.out["fetchdef"].nil?, "status" => result&.status, "record" => result&.resdata,
+      "headers" => S.header_map(ctx.response&.headers),
+    })
+    entity = ctx.entity
+    return if !entity.respond_to?(:_binary_session, true) || result.nil? || result.ok != true
+    if S::PARTS == (ctx.config || {}).dig("entity", entity.get_name, "session", "dialect")
+      parts = @feature.plugins[S::PARTS_PLUGIN]
+      keep(entity, parts["found"].call(ctx, state(entity))) unless parts.nil?
+    elsif ctx.op&.name == "create"
+      located(ctx, state(entity))
+    end
   end
 
   def token(entity, sdef)
-    state = state(entity)
+    state = state_of(entity, sdef, "token()")
+    if S::PARTS == sdef["dialect"]
+      made = spoken(entity, sdef, "token()")["token"].call(entity, state)
+      capability(root(entity), { "match" => { "key" => made["key"] } })
+      return { "binary$" => S::TOKEN, "entity" => entity.get_name, "dialect" => sdef["dialect"] }
+          .merge(made["token"])
+    end
     record = entity.data_get || {}
     match = {}
     match["id"] = record["id"] unless record["id"].nil?
@@ -316,6 +533,9 @@ class ProjectNameBinarySessions
     invalid = ->(why) { ctx.make_error("binary_resume_invalid", "The resume token #{why}.") }
     token = token.transform_keys(&:to_s) if token.is_a?(Hash)
     raise invalid.call("is not an upload session's") unless token.is_a?(Hash) && S::TOKEN == token["binary$"]
+    if token.key?("slot")
+      raise invalid.call("is a binary slot's: give it to the slot's put() as its resume option")
+    end
     if entity.get_name != token["entity"] || sdef["dialect"] != token["dialect"]
       raise invalid.call("is for another entity or dialect")
     end
@@ -332,6 +552,12 @@ class ProjectNameBinarySessions
       raise invalid.call("holds a digest that is not a SHA-256 value")
     end
     raise invalid.call("is of an upload that was refused: open a new one") unless token["refused"].nil?
+    if S::PARTS == sdef["dialect"]
+      taken = spoken(entity, sdef, "resume()")["resume"].call(entity, token, invalid)
+      capability(ctx, { "match" => { "key" => taken["key"] } })
+      keep(taken["next"], taken["state"])
+      return taken["next"]
+    end
     url = nil
     unless token["url"].nil?
       url = begin
@@ -364,32 +590,39 @@ class ProjectNameBinarySessions
 
   def send_source(entity, sdef, source, opts, ctrl)
     ctx = root(entity)
-    name = S::PLUGIN[sdef["dialect"]]
-    dialect = name.nil? ? nil : @feature.plugins[name]
-    if dialect.nil?
-      raise ctx.make_error("binary_feature_inactive", "send() needs the binary feature's " \
-        "#{name || 'session'} plugin, which this SDK does not have active.")
-    end
+    dialect = spoken(entity, sdef, "send()")
     raise @feature._denied(ctx, "write") if @feature.options["write"] == false
 
-    state = state(entity)
+    state = state_of(entity, sdef, "send()")
     origins(ctx, state)
 
-    src = if ProjectNameUtilities.source?(source)
-            source
-          elsif source.is_a?(String)
-            ProjectNameBinary.bytes(source)
-          end
-    unless !src.nil? && src.respond_to?(:open_at)
+    src = ProjectNameUtilities.as_source(source)
+    unless src.respond_to?(:open_at)
       raise ctx.make_error("binary_source_refused", "send() takes bytes, a String or a source " \
         "built by client.binary.")
     end
-    cursor = ProjectNameBinarySessionCursor.new(src)
-    begin
-      run(ctx, entity, sdef, dialect, state, cursor, opts, ctrl)
-    ensure
-      cursor.release
+    unless state["answer"].nil?
+      ProjectNameBinarySessionCursor.new(src).release
+      return state["answer"]
     end
+    transfer = @feature._session_transfer(ctrl)
+    way = if S::PARTS == sdef["dialect"]
+            dialect["way"].call({ "feature" => @feature, "entity" => entity, "state" => state, "source" => src,
+              "transfer" => transfer, "ctrl" => ctrl })
+          else
+            ProjectNameBinaryEntityWay.new(@feature, entity, sdef, dialect, ctrl)
+          end
+    drive(way, state, src, transfer, opts, ctrl)
+    transfer["tick"].call(true)
+    state["answer"].nil? ? entity : state["answer"]
+  end
+
+  # Sends a source to a session, however it is reached, and lets the source go.
+  def drive(way, state, source, transfer, opts = nil, ctrl = nil)
+    cursor = ProjectNameBinarySessionCursor.new(source)
+    run(way, state, cursor, transfer, opts, ctrl)
+  ensure
+    cursor&.release
   end
 
   private
@@ -398,7 +631,43 @@ class ProjectNameBinarySessions
     entity.get_client.get_root_ctx
   end
 
-  def run(ctx, entity, sdef, dialect, state, cursor, opts, ctrl)
+  def keep(entity, state)
+    entity.instance_variable_set(S::STATE, state)
+  end
+
+  # An upload in parts counts for itself, and its plugin says of which record.
+  def state_of(entity, sdef, what)
+    state = state(entity)
+    return state unless S::PARTS == sdef["dialect"]
+    keep(entity, spoken(entity, sdef, what)["counted"].call(entity, state))
+  end
+
+  def spoken(entity, sdef, what)
+    name = S::PARTS == sdef["dialect"] ? S::PARTS_PLUGIN : S::PLUGIN[sdef["dialect"]]
+    dialect = name.nil? ? nil : @feature.plugins[name]
+    return dialect unless dialect.nil?
+    raise root(entity).make_error("binary_feature_inactive", "#{what} needs the binary feature's " \
+      "#{name || 'session'} plugin, which this SDK does not have active.")
+  end
+
+  def located(ctx, state)
+    from = URI.parse(ctx.spec&.url.to_s)
+    state["origin"] = ProjectNameUtilities.transfer_origin(from)
+    location = ProjectNameUtilities.header_value(ctx.result.headers, "location")
+    return if location.empty?
+    at = ProjectNameUtilities.joined(from, location)
+    state["location"] = at.to_s
+    # The session keeps this URL, so its mask outlives the call that met it.
+    capability(ctx, { "url" => at.to_s }) if ProjectNameUtilities.transfer_origin(at) != state["origin"]
+  rescue URI::Error, ArgumentError
+    nil
+  end
+
+  # The transfer is the whole upload's: what it has moved is what was acknowledged.
+  def run(way, state, cursor, transfer, opts, ctrl)
+    ctx = way.ctx
+    signals = way.signals
+    signal = ProjectNameUtilities.binary_opt(ctrl, "signal")
     unless state["refused"].nil?
       raise S.conflict(ctx, "ended with HTTP #{state['refused']} and takes no more bytes: open a new one")
     end
@@ -406,30 +675,21 @@ class ProjectNameBinarySessions
     attempts = ProjectNameUtilities.numeric_option(options["attempts"], S::ATTEMPTS, 1)
     chunk = ProjectNameUtilities.numeric_option(S.opt(opts, "chunk"),
       ProjectNameUtilities.numeric_option(options["chunk"], S::CHUNK, 1), 1)
-    signals = dialect.key?("complete_of")
-    signal = ProjectNameUtilities.binary_opt(ctrl, "signal")
 
-    progress = ProjectNameUtilities.binary_opt(ctrl, "progress")
-    last = nil
-    attempt = 1
-    # A report to the caller never changes the upload it reports on.
-    report = lambda do |offset, size, final|
-      now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      next unless progress.respond_to?(:call) && (final || last.nil? || S::PROGRESS_INTERVAL <= now - last)
-      last = now
-      begin
-        progress.call({ "slot" => "", "direction" => "write", "count" => offset, "total" => size,
-          "attempt" => attempt, "restarted" => 1 < attempt })
-      rescue StandardError
-        nil
-      end
+    # Whether the session may hold the file's last bytes: they were sent to it.
+    tail = S.whole?(state["size"], 1) && state["size"] == state["offset"]
+    read = lambda do
+      way.offset
+    rescue StandardError => e
+      status = S.status_of(e)
+      raise [404, 410].include?(status) ? S.gone(ctx, status, tail) : e
     end
 
-    first = offset_read(ctx, entity, sdef, dialect, ctrl)
+    first = read.call
     known = [S.opt(opts, "size"), cursor.source.size, state["size"], first["size"]].select { |n| S.whole?(n) }
     if known.empty?
-      raise ctx.make_error("binary_source_refused", "send() needs the size of what it sends: give " \
-        "a source that knows it, or the size option.")
+      raise ctx.make_error("binary_source_refused", "#{way.call_name} needs the size of what it " \
+        "sends: give a source that knows it, or the size option.")
     end
     size = known.first
     if known.any? { |n| n != size }
@@ -448,17 +708,23 @@ class ProjectNameBinarySessions
       end
       chunk = [chunk, limit].min
     end
+    chunk = [chunk, way.most].compact.min
+    chunk = way.cut(size, chunk) || [way.grain, chunk - chunk % way.grain].max
     state["size"] = size
 
     verify(ctx, state, cursor, first["offset"])
     cursor.check_empty(ctx)
+    way.keep(state)
 
     offset = first["offset"]
     acked = offset
     sent = offset
+    attempt = 1
     failures = 0
     rewinds = 0
     complete = false
+    refusal = nil
+    counted = -> { transfer.merge!("count" => offset, "total" => size, "attempt" => attempt) }
 
     # An offset the server states: whole, within what was sent and the size;
     # one behind what it acknowledged is a rewind, which no later success
@@ -486,44 +752,44 @@ class ProjectNameBinarySessions
       complete = offset == size && (!signals || said == true)
     end
     settle = lambda do |at|
+      digest = cursor.settled(ctx, at)
       offset = at
-      state["offset"] = at
-      prefix = cursor.prefix
-      state["sha256"] = !prefix.nil? && prefix.settle(ctx, cursor, at) ? prefix.digest : nil
-      cursor.prefix = nil if state["sha256"].nil?
+      state.merge!("offset" => at, "sha256" => digest)
+      way.keep(state)
     end
     reread = lambda do
-      read = offset_read(ctx, entity, sdef, dialect, ctrl)
-      settle.call(stated.call(read["offset"]))
-      judge.call(read["complete"])
+      again = read.call
+      settle.call(stated.call(again["offset"]))
+      judge.call(again["complete"])
+      tail = offset == size || (again["own"] == true && tail)
     end
     judge.call(first["complete"])
 
     until complete
       length = [chunk, size - offset].min
+      if length.zero? && way.empty == false
+        raise refusal || S.conflict(ctx, "holds the whole file and has not completed it")
+      end
       finish = offset + length
       final = finish == size
+      before = tail
+      tail ||= final
       sent = [sent, finish].max
-      transfer = transfer(dialect, "append", dialect["append_headers"].call(offset, length, final))
-      failed = nil
-      begin
-        append(entity, sdef, transfer, cursor, offset, length, ctrl)
-      rescue StandardError => e
-        failed = e
-      end
-      answer = transfer["session"]["answer"] || {}
+      said = way.append(cursor, offset, length, final)
+      failed = said["err"]
+      confirms = said["complete"]
 
       unless failed.nil?
         code = failed.respond_to?(:code) ? failed.code : nil
         raise failed if code == "request_aborted" || ProjectNameControl.cancelled?(signal)
-        status = failed.respond_to?(:status) ? failed.status.to_i : -1
+        status = S.status_of(failed)
         # The upload is whole, and what it was for refused it: no append changes that.
-        if 400 <= status && signals && dialect["complete_of"].call(answer) == true
+        if 400 <= status && confirms == true
           state["refused"] = status
           raise failed
         end
-        raise S.gone(ctx, status) if [404, 410].include?(status)
-        unless cursor.replayable
+        raise S.gone(ctx, status, before) if [404, 410].include?(status)
+        unless cursor.again?(offset)
           cursor.failed = true
           raise failed if code == "binary_source_spent"
           raise S.spent(ctx)
@@ -531,12 +797,13 @@ class ProjectNameBinarySessions
         failures += 1
         attempt += 1
         raise failed if attempts <= failures
+        refusal = 400 <= status ? failed : nil
+        wait(ctx, status, said["after"], signal)
         reread.call
         next
       end
 
-      moved = dialect["offset_of"].call(answer)
-      confirms = signals ? dialect["complete_of"].call(answer) : nil
+      moved = said["offset"]
       # An answer that says only whether the upload is complete took the whole append.
       moved = finish if moved.nil? && !final && !confirms.nil?
       if moved.nil?
@@ -569,11 +836,19 @@ class ProjectNameBinarySessions
       else
         failures = 0
       end
-      report.call(offset, size, false)
+      counted.call["tick"].call(false)
     end
+    counted.call
+  end
 
-    report.call(offset, size, true)
-    entity
+  # The time that a refusal names passes before the session is asked again, by a
+  # request that fails at once where the call was given up on.
+  def wait(ctx, status, after, signal)
+    return unless S::WAITED.include?(status)
+    asked = ProjectNameUtilities.retry_after_ms(after.to_s, (Time.now.to_f * 1000).to_i)
+    @feature._pause(ctx, asked, signal) unless asked.nil?
+  rescue ProjectNameError
+    nil
   end
 
   # A source that can be read from its start must begin with the bytes the
@@ -586,9 +861,7 @@ class ProjectNameBinarySessions
           "holds: its first #{state['offset']} bytes differ.")
       end
     end
-    state["offset"] = offset
-    state["sha256"] = cursor.prefix.settle(ctx, cursor, offset) ? cursor.prefix.digest : nil
-    cursor.prefix = nil if state["sha256"].nil?
+    state.merge!("offset" => offset, "sha256" => cursor.settled(ctx, offset))
   end
 
   # A session URL is a capability and no request follows it. One on another
@@ -608,45 +881,5 @@ class ProjectNameBinarySessions
       ProjectNameUtilities.capability_forms(ctx, URI.parse(token["url"])).each { |form| add.call(ctx, form) }
     end
     (token["match"] || {}).each_value { |value| add.call(ctx, value) if value.is_a?(String) }
-  end
-
-  def transfer(dialect, phase, headers)
-    transfer = @feature._session_transfer
-    transfer["session"] = { "dialect" => dialect["dialect"], "phase" => phase, "headers" => headers }
-    transfer
-  end
-
-  # The caller's control for one run of an operation, less its progress,
-  # which only send() reports to.
-  def call_ctrl(ctrl, transfer)
-    (ctrl.is_a?(Hash) ? ctrl : {}).merge("progress" => nil, "transfer" => transfer)
-  end
-
-  def offset_read(ctx, entity, sdef, dialect, ctrl)
-    transfer = transfer(dialect, "offset", dialect["offset_headers"].call)
-    begin
-      entity.public_send(sdef["offset"], {}, call_ctrl(ctrl, transfer))
-    rescue StandardError => e
-      status = e.respond_to?(:status) ? e.status.to_i : -1
-      raise S.gone(ctx, status) if [404, 410].include?(status)
-      raise
-    end
-    answer = transfer["session"]["answer"] || {}
-    record = entity.data_get || {}
-    told = dialect["offset_of"].call(answer)
-    given = dialect["size_of"].call(answer)
-    raise S.unfit(ctx) if told == ProjectNameUtilities::UNFIT || given == ProjectNameUtilities::UNFIT
-    {
-      "offset" => told.nil? ? (S.whole?(record["offset"]) ? record["offset"] : 0) : told,
-      "size" => given.nil? ? (S.whole?(record["size"]) ? record["size"] : nil) : given,
-      "limit" => dialect.key?("limit_of") ? dialect["limit_of"].call(answer) : nil,
-      "complete" => dialect.key?("complete_of") ? dialect["complete_of"].call(answer) : nil,
-    }
-  end
-
-  def append(entity, sdef, transfer, cursor, offset, length, ctrl)
-    body = cursor.slice(offset, length)
-    transfer["total"] = length
-    entity.public_send(sdef["append"], { ProjectNameUtilities::RAW_BODY => body }, call_ctrl(ctrl, transfer))
   end
 end

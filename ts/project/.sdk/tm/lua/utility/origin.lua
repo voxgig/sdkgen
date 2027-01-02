@@ -2,6 +2,7 @@
 
 local optionmod = require("utility.option")
 local ascii = require("utility.ascii")
+local transfermod = require("utility.transfer")
 
 local option = optionmod.option
 local OPTION = optionmod.OPTION
@@ -169,6 +170,17 @@ local function api_origin(ctx, url, link)
 end
 
 
+-- The link whose URL a transfer is at: its definition's, else its call's.
+---@param ctx ProjectNameContext?
+---@param fetchdef any
+---@return table?
+local function link_of(ctx, fetchdef)
+  local own = type(fetchdef) == "table" and fetchdef["transfer"] or nil
+  local transfer = type(own) == "table" and own or transfermod.call_transfer(ctx)
+  return transfer ~= nil and transfer.link or nil
+end
+
+
 -- luasocket sends each string or number value its headers yield in pairs,
 -- under the name lower-cased; a name spelled twice is read joined, in the
 -- byte order of the names as given.
@@ -251,20 +263,21 @@ end
 
 
 -- The client's own tls trust judges the API's origins, and where a request that
--- is not bare began, as its credentials went there.
+-- is not bare began.
 ---@param ctx ProjectNameContext?
 ---@param url string
 ---@param first string
 ---@param fetchdef any
 ---@return boolean
 local function trust_holds(ctx, url, first, fetchdef)
-  return (not is_bare(fetchdef) and origin_of(first) == origin_of(url)) or api_origin(ctx, url)
+  return (not is_bare(fetchdef) and origin_of(first) == origin_of(url))
+    or api_origin(ctx, url, link_of(ctx, fetchdef))
 end
 
 
--- The record of a bare request: its definition's, else its call's for the URL.
--- While a call has one on its way, a request to neither its URL nor one of the
--- API's origins is that request with its URL changed.
+-- The record of a bare request: its definition's, else its call's latest for the
+-- URL, an ended one too: an attempt given up on can still come. One to neither
+-- such a URL nor one of the API's origins is bare with its URL changed.
 ---@param ctx ProjectNameContext?
 ---@param url string
 ---@param fetchdef any
@@ -273,17 +286,22 @@ local function bare_of(ctx, url, fetchdef)
   if is_bare(fetchdef) then
     return fetchdef["bare"]
   end
-  local out = type(ctx) == "table" and ctx.out or nil
-  local calls = type(out) == "table" and type(out.bare) == "table" and out.bare or {}
-  for _, record in ipairs(calls) do
-    if url == record.url then
-      return record
+  local out = type(ctx) == "table" and type(ctx.out) == "table" and ctx.out or {}
+  local live = type(out.bare) == "table" and out.bare or {}
+  local ended = type(out.bared) == "table" and out.bared or {}
+  for _, calls in ipairs({ live, ended }) do
+    for i = #calls, 1, -1 do
+      if url == calls[i].url then
+        return calls[i]
+      end
     end
   end
-  if #calls == 0 or api_origin(ctx, url) then
+  local latest = live[#live] or ended[#ended]
+  if latest == nil or api_origin(ctx, url, link_of(ctx, fetchdef))
+      or (#live == 0 and url_origin(url) == nil) then
     return nil
   end
-  return calls[#calls]
+  return latest
 end
 
 
@@ -379,6 +397,7 @@ return {
   bare_of = bare_of,
   bare_refusal = bare_refusal,
   is_bare = is_bare,
+  link_of = link_of,
   link_origins = link_origins,
   mark_bare = mark_bare,
   origin_of = origin_of,

@@ -8,6 +8,7 @@ from enum import Enum
 from ipaddress import IPv4Address, IPv4Network, IPv6Address, IPv6Network
 from itertools import chain, islice
 import json
+import math
 from numbers import Integral, Number, Rational, Real
 import os
 from typing import Any
@@ -241,6 +242,12 @@ def json_number(val: Any) -> Any:
     if isinstance(val, Real) and not isinstance(val, Rational):
         return float(str(val))
     return val
+
+
+# What a text of digits states: int() refuses more than 4,300 of them.
+def digits_number(text: str) -> Any:
+    digits = text.lstrip("0") or "0"
+    return int(digits) if len(digits) < 4300 else math.inf
 
 
 # A value JSON has no form for, as the server that gets it reads it: a number, or text.

@@ -221,7 +221,7 @@ sub stream {
       };
       if (my $operr = $@) {
         $src = sub { return undef };
-        $ctx->{ctrl}{err} = $operr;
+        ProjectNameControl::failed($ctx->{ctrl}, $operr);
 
         # What a hook dies with here must not escape the cleaning below.
         my $fired = eval {
@@ -231,7 +231,7 @@ sub stream {
         };
         if (!$fired) {
           $operr = $@;
-          $ctx->{ctrl}{err} = $operr;
+          ProjectNameControl::failed($ctx->{ctrl}, $operr);
         }
 
         my $e = $self->_unexpected($ctx, $operr);
@@ -315,7 +315,7 @@ sub _run_op {
     $out;
   };
   if (my $operr = $@) {
-    $ctx->{ctrl}{err} = $operr;
+    ProjectNameControl::failed($ctx->{ctrl}, $operr);
 
     # What a hook dies with here must not escape the cleaning below.
     my $fired = eval {
@@ -327,7 +327,7 @@ sub _run_op {
     };
     if (!$fired) {
       $operr = $@;
-      $ctx->{ctrl}{err} = $operr;
+      ProjectNameControl::failed($ctx->{ctrl}, $operr);
     }
 
     my $e = $self->_unexpected($ctx, $operr);
@@ -350,7 +350,7 @@ sub _late_done {
   };
   return if $fired;
   my $hookerr = $@;
-  $ctx->{ctrl}{err} = $hookerr;
+  ProjectNameControl::failed($ctx->{ctrl}, $hookerr);
   my $e = $self->_unexpected($ctx, $hookerr);
   die $e if defined $e;
   return;

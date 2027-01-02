@@ -731,7 +731,7 @@ end
 -- The options of a client that sets none, read once.
 local started
 
-local function turned_on(opts, name)
+function runner.turned_on(opts, name)
   local path = runner.path_of("feature." .. name .. ".active")
   local on = runner.walk(opts, path)
   if on == nil then
@@ -758,7 +758,7 @@ function runner.filled(opts, ...)
     end
     for _, entry in ipairs(asked) do
       if not left[entry.path] and vacant(out, entry.path)
-        and (entry.feature == nil or turned_on(out, entry.feature)) then
+        and (entry.feature == nil or runner.turned_on(out, entry.feature)) then
         local set = entry.id == "auth.scheme" and runner.set_of(out) or nil
         local name = set ~= nil and set.name ~= "" and set.name or nil
         put(out, keys_of(entry.path), copy(name or entry.example))
@@ -969,6 +969,9 @@ function runner.extended_client(opts, make)
 end
 
 
+-- The name of the set that options choose, by those options: a client says it.
+local chosen = {}
+
 -- The set a client of these options (at their paths) uses, and the scheme of
 -- a set of one. A set is chosen by the values its schemes' slots hold too.
 function runner.set_of(opts)
@@ -989,10 +992,15 @@ function runner.set_of(opts)
     local val = runner.walk(opts, runner.path_of(id))
     if val ~= nil then runner.place(scope, runner.path_of(id), val) end
   end
-  -- Options no client takes use no set; building the client says why.
-  local ok, client = pcall(require("project-name-_sdk").test, nil, scope)
-  if not ok then return nil end
-  local name = runner.walk(client:options(), runner.path_of("auth.scheme"))
+  local said, asked = pcall(json.encode, scope)
+  local name = said and chosen[asked] or nil
+  if name == nil then
+    -- Options no client takes use no set; building the client says why.
+    local ok, client = pcall(require("project-name-_sdk").test, nil, scope)
+    if not ok then return nil end
+    name = runner.walk(client:options(), runner.path_of("auth.scheme"))
+    if said then chosen[asked] = name end
+  end
   for _, set in ipairs(sets()) do
     if set.name == name then return set end
   end

@@ -13,7 +13,7 @@ from projectname_sdk.core.binary_source import read_once
 from projectname_sdk.core.control import signal_set
 from projectname_sdk.schema import OPTSPEC
 from projectname_sdk.utility.option import OPTION, option
-from projectname_sdk.utility.plain import json_body, unknown_body, whole_body
+from projectname_sdk.utility.plain import digits_number, json_body, unknown_body, whole_body
 
 if TYPE_CHECKING:
     from projectname_sdk.core.context import ProjectNameContext
@@ -64,7 +64,7 @@ _IMF_FIXDATE = re.compile(
 def retry_after_ms(value: str, now: float) -> Any:
     s = value.strip(" \t")
     if re.fullmatch(r"[0-9]+", s):
-        return int(s) * 1000
+        return digits_number(s) * 1000
     m = _IMF_FIXDATE.fullmatch(s)
     if m is None or m.group(2) not in _MONTHS:
         return None
